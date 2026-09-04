@@ -1451,6 +1451,8 @@ public:
   Value *getTHit() const { return getOperand(0); }
   Value *getHitKind() const { return getOperand(1); }
   Value *getAttributes() const { return getOperand(2); }
+  Value *getAttributesSize() const { return getOperand(3); }
+  Value *getAttributesAlignment() const { return getOperand(4); }
 };
 
 class SpillValueIntrinsic : public GenIntrinsicInst {

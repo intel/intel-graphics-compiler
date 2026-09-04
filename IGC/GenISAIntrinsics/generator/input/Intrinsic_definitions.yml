@@ -11848,6 +11848,14 @@ intrinsics:
                 type_definition: *p_any_
                 comment: "User defined intersection attributes struct"
                 param_attr: !ParamAttributeID "ByRef"
+            - !<ArgumentDefinition>
+                name: Arg3
+                type_definition: *i64
+                comment: "Size in bytes of the user defined intersection attributes struct"
+            - !<ArgumentDefinition>
+                name: Arg4
+                type_definition: *i32
+                comment: "ABI alignment in bytes of the user defined intersection attributes struct"
         attributes:
             - !AttributeID "NoUnwind"
     - !<IntrinsicDefinition>
