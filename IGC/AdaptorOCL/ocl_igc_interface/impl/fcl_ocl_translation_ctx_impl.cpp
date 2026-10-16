@@ -503,13 +503,7 @@ OclTranslationOutputBase *CIF_PIMPL(FclOclTranslationCtx)::TranslateCM(CIF::Vers
   if (isMemFile)
     InputArgs.InputText = src->GetMemory<char>();
 
-  // CM frontend option parser is not thread-safe, so guard the frontend call
-  // with a mutex.
-  auto FEOutput = [&]() {
-    static std::mutex M;
-    const std::lock_guard<std::mutex> Lock(M);
-    return FE.translate(InputArgs);
-  }();
+  auto FEOutput = FE.translate(InputArgs);
 
   if (!FEOutput) {
     ErrFn("Null output in CMFE");
