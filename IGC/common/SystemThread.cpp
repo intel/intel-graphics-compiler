@@ -52,6 +52,7 @@ SPDX-License-Identifier: MIT
 #include "common/SIPKernels/wmtp/XE3p64b_XPC_wmtp.h"
 #include "common/SIPKernels/Xe3PLPGSIPDebug64b_config1.h"
 #include "common/SIPKernels/Xe3PLPGSIPDebug64b_config2.h"
+#include "common/SIPKernels/Xe3PLPGSIPDebug64b_config3.h"
 
 
 using namespace llvm;
@@ -1689,6 +1690,9 @@ void populateSIPKernelInfo(
                           (void *)&Xe3PDebugHeaderV3_Legacy, (int)sizeof(Xe3PDebugHeaderV3_Legacy));
       SIPKernelInfo[XE3PLPG_DEBUG_E64] =
           std::make_tuple((void *)&Xe3PLPGSIPDebug64b_config2, (int)sizeof(Xe3PLPGSIPDebug64b_config2),
+                          (void *)&Xe3PDebugHeaderV3, (int)sizeof(Xe3PDebugHeaderV3));
+      SIPKernelInfo[XE3PLPG_DEBUG_E64_config3] =
+          std::make_tuple((void *)&Xe3PLPGSIPDebug64b_config3, (int)sizeof(Xe3PLPGSIPDebug64b_config3),
                           (void *)&Xe3PDebugHeaderV3, (int)sizeof(Xe3PDebugHeaderV3));
     } else // Assuming 8 threads per eu
     {
