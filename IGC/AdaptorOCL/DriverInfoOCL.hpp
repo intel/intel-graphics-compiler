@@ -72,6 +72,8 @@ public:
   bool supportsAtomicIaddToIncDec() const override { return false; }
 
   bool UsesUnsafeFpMathAttribute() const override { return true; }
+
+  bool supportsBranchToSelect() const override { return true; }
 };
 
 // In case some cpas are specific to NEO
