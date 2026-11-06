@@ -6245,6 +6245,7 @@ void CEncoder::Compile(bool hasSymbolTable, GenXFunctionGroupAnalysis *&pFGA) {
   pOutput->m_scratchSpaceUsedByGtpin = jitInfo->numBytesScratchGtpin;
 
   pOutput->m_offsetToSkipPerThreadDataLoad = jitInfo->offsetToSkipPerThreadDataLoad;
+  pOutput->m_UsesIndirectDataAddress = jitInfo->usesIndirectDataAddress;
 
   pOutput->m_offsetToSkipSetFFIDGP = jitInfo->offsetToSkipSetFFIDGP;
 

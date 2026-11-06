@@ -308,6 +308,9 @@ public:
   /// Enables the use of inline data on XeHP_SDV+
   virtual bool UseInlineData() const { return false; }
 
+  // Mesh inline payload layout is independent of vISA's payload loading mode.
+  virtual bool UseInlineMeshPayload() const { return UseInlineData(); }
+
   /// Use first VB to send vertex&base instance and second for draw index
   virtual bool UsesVertexBuffersToSendShaderDrawParameters() const { return false; }
 
@@ -423,7 +426,6 @@ public:
   virtual bool supportsDynamicPolyPackingPolicies() const { return true; }
   virtual bool supportsVRT() const { return true; }
   virtual bool usePrivateMemoryLimitWorkaround() const { return false; }
-  virtual bool allocateIndirectDataPtrUnconditionally() const { return false; }
 
   virtual bool supportsUniformPrivateMemorySpace() const { return false; }
   virtual bool disableOverfetching() const {
