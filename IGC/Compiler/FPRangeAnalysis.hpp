@@ -76,8 +76,13 @@ namespace IGC {
 // MayBeNaN == false is a proof the value is never NaN. getFull() sets it, which covers every give-up path
 // (unanalyzable leaf, depth cutoff, unsupported opcode). It is orthogonal to Kind: an nnan operation on unbounded
 // operands is Full yet never NaN. Operations that can generate NaN set it and the rest propagate it, except that
-// minnum/maxnum need only one non-NaN operand (IEEE 754-2008) and nnan on the consumer clears it. Patterns describe
-// exact arithmetic and never decide it, so computeFPRange keeps the instruction walk's value.
+// minnum/maxnum need only one non-NaN operand (IEEE 754-2008), a select does not pass on a NaN that its own fcmp keeps
+// it from choosing, and nnan on the consumer clears it. Patterns describe exact arithmetic and never decide it, so
+// computeFPRange keeps the instruction walk's value. The bounds cover the numeric values only, so a pattern whose
+// result for a NaN input is a number (select(v > c, v, c) gives c) has to include that number in its bounds.
+//
+// An infinite literal is Full yet non-NaN, so no operation may treat a Full operand as "NaN already accounted for":
+// 0 * Inf, Inf - Inf and Inf / Inf have to be checked whatever the Kind.
 //
 // Denormals
 // getRange pulls any bound in the denormal band to zero, so every bound is zero or normal. It has to happen at
@@ -138,6 +143,12 @@ public:
   static FPRange getRange(llvm::APFloat Lo, llvm::APFloat Hi) {
     IGC_ASSERT_MESSAGE(!Lo.isNaN() && !Hi.isNaN(), "Range bounds cannot be NaN");
     IGC_ASSERT_MESSAGE(Lo.compare(Hi) != llvm::APFloat::cmpGreaterThan, "Range lower bound cannot exceed upper bound");
+
+    // APFloat::compare with a NaN operand returns cmpUnordered, which the bound tests here and in the users
+    // (== cmpLessThan, != cmpGreaterThan) silently read as "not less" or "not greater". A NaN bound reaching here in a
+    // release build, where the assert is gone, would make those tests answer wrongly, so give up instead.
+    if (Lo.isNaN() || Hi.isNaN())
+      return getFull(Lo.getSemantics());
 
     // [-Inf, +Inf] is Full, but an interval holds no NaN.
     if (Lo.isInfinity() && Lo.isNegative() && Hi.isInfinity() && !Hi.isNegative())
@@ -517,9 +528,9 @@ public:
     llvm::APFloat Lo = (Lower.compare(Other.Lower) == llvm::APFloat::cmpGreaterThan) ? Lower : Other.Lower;
     llvm::APFloat Hi = (Upper.compare(Other.Upper) == llvm::APFloat::cmpLessThan) ? Upper : Other.Upper;
 
-    // Check if intersection is empty (Lo > Hi)
+    // Check if intersection is empty (Lo > Hi). No number is in both, but NaN still is if both may be NaN.
     if (Lo.compare(Hi) == llvm::APFloat::cmpGreaterThan)
-      return getEmpty(sem());
+      return getEmpty(sem()).withNaN(mayBeNaN);
 
     return getRange(std::move(Lo), std::move(Hi)).withNaN(mayBeNaN);
   }

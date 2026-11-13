@@ -298,31 +298,44 @@ static bool isSelectMinMaxPattern(Value *V, FPRangeCache *Cache, unsigned Depth,
     return false;
   }
 
-  // Get constant bound and variable range
+  // Get constant bound and variable range. A NaN literal decides the compare by itself and bounds nothing.
   APFloat Bound = ConstLHS ? ConstLHS->getValueAPF() : ConstRHS->getValueAPF();
+  if (Bound.isNaN())
+    return false;
   Value *Var = ConstLHS ? CmpRHS : CmpLHS;
   FPRange VarRange = computeFPRange(Var, Cache, Depth + 1);
 
+  // The min/max below covers the numeric values of Var. A NaN Var instead sends the select to a fixed side, the false
+  // one for an ordered predicate and the true one for an unordered one: select(v > 4, v, 4) is 4, not NaN, for a NaN
+  // v, whatever v's bounds are. When that side is the literal, Bound is a possible result too. When it is Var, the
+  // result is NaN, which the instruction walk reports.
+  Value *NaNSide = CmpInst::isUnordered(Pred) ? TrueVal : FalseVal;
+  const bool NaNPicksBound = VarRange.MayBeNaN && NaNSide != Var;
+
+  FPRange Numeric = FPRange::getEmpty(Sem);
   if (isMax) {
     // max(Var, Bound): result >= Bound
     if (VarRange.isFullSet()) {
-      Result = FPRange::getRange(Bound, APFloat::getInf(Sem, false)).withNaN(VarRange.MayBeNaN);
-    } else {
+      Numeric = FPRange::getRange(Bound, APFloat::getInf(Sem, false));
+    } else if (VarRange.isBounded()) {
       APFloat Lo = apfMax(VarRange.Lower, Bound);
       APFloat Hi = apfMax(VarRange.Upper, Bound);
-      Result = FPRange::getRange(std::move(Lo), std::move(Hi)).withNaN(VarRange.MayBeNaN);
+      Numeric = FPRange::getRange(std::move(Lo), std::move(Hi));
     }
   } else {
     // min(Var, Bound): result <= Bound
     if (VarRange.isFullSet()) {
-      Result = FPRange::getRange(APFloat::getInf(Sem, true), Bound).withNaN(VarRange.MayBeNaN);
-    } else {
+      Numeric = FPRange::getRange(APFloat::getInf(Sem, true), Bound);
+    } else if (VarRange.isBounded()) {
       APFloat Lo = apfMin(VarRange.Lower, Bound);
       APFloat Hi = apfMin(VarRange.Upper, Bound);
-      Result = FPRange::getRange(std::move(Lo), std::move(Hi)).withNaN(VarRange.MayBeNaN);
+      Numeric = FPRange::getRange(std::move(Lo), std::move(Hi));
     }
   }
+  if (NaNPicksBound)
+    Numeric = Numeric.unionWith(FPRange::getPoint(Bound));
 
+  Result = Numeric.withNaN(VarRange.MayBeNaN && !NaNPicksBound);
   return true;
 }
 
@@ -938,15 +951,17 @@ static FPRange analyzeIntrinsic(IntrinsicInst *II, FPRangeCache *Cache, unsigned
     }
     case Intrinsic::fma:
     case Intrinsic::fmuladd: {
-      // fma(a, b, c) = a*b + c - from contract optimization
-      FPRange A = computeFPRange(II->getArgOperand(0), Cache, Depth + 1);
-      FPRange B = computeFPRange(II->getArgOperand(1), Cache, Depth + 1);
-      FPRange C = computeFPRange(II->getArgOperand(2), Cache, Depth + 1);
-      if (A.isFullSet() || B.isFullSet() || C.isFullSet()) {
-        bool mayBeNaN = !FMF.noNaNs() && (A.MayBeNaN || B.MayBeNaN || C.MayBeNaN);
-        return FPRange::getFull(Sem).withNoInf(FMF.noInfs()).withNaN(mayBeNaN);
-      }
-      return A.mul(B, FMF).add(C, FMF);
+      // fma(a, b, c) = a*b + c, rounded once. Rounding each step outward covers that, and fmuladd split into fmul and
+      // fadd. There is no shortcut for Full operands: an infinite literal is Full yet non-NaN, and mul is what notices
+      // that 0 * Inf is NaN. ninf rules out infinite operands and an infinite result, but not an exact product beyond
+      // the largest float that c brings back, so the product and the sum are not clamped, only the result.
+      const bool NoInfs = FMF.noInfs();
+      FPRange A = computeFPRange(II->getArgOperand(0), Cache, Depth + 1).withNoInf(NoInfs);
+      FPRange B = computeFPRange(II->getArgOperand(1), Cache, Depth + 1).withNoInf(NoInfs);
+      FPRange C = computeFPRange(II->getArgOperand(2), Cache, Depth + 1).withNoInf(NoInfs);
+      FastMathFlags NaNOnly;
+      NaNOnly.setNoNaNs(FMF.noNaNs());
+      return A.mul(B, NaNOnly).add(C, NaNOnly).withNoInf(NoInfs);
     }
     case Intrinsic::powi: {
       FPRange Base = computeFPRange(II->getArgOperand(0), Cache, Depth + 1);
@@ -1007,11 +1022,16 @@ static FPRange analyzeBinaryOp(BinaryOperator *BO, FPRangeCache *Cache, unsigned
   }
   case Instruction::FDiv: {
     FPRange Quotient = widenApprox(L.div(R, FMF));
-    // fdiv is lowered to mul(x, inv(y)), and inv(y) flushes to zero once |y| exceeds 1 / smallest normal.
+    // fdiv is lowered to mul(x, inv(y)), and inv(y) flushes to zero once |y| exceeds 1 / smallest normal. That gives 0
+    // for a finite x, and Inf * 0 = NaN for an infinite one, where the exact quotient Inf / y is Inf.
     APFloat InvLimit = makeAPFloat(1.0, Sem);
     InvLimit.divide(APFloat::getSmallestNormalized(Sem), APFloat::rmTowardZero);
-    if (Quotient.isBounded() && maxAbsValue(R).compare(InvLimit) == APFloat::cmpGreaterThan)
-      Quotient = Quotient.unionWith(FPRange::getPoint(APFloat::getZero(Sem)));
+    if (maxAbsValue(R).compare(InvLimit) == APFloat::cmpGreaterThan) {
+      if (Quotient.isBounded())
+        Quotient = Quotient.unionWith(FPRange::getPoint(APFloat::getZero(Sem)));
+      if (!FMF.noNaNs() && !FMF.noInfs() && L.isUnbounded())
+        Quotient = Quotient.withNaN(true);
+    }
     return Quotient;
   }
   default:
@@ -1059,6 +1079,15 @@ static FPRange analyzeExtractElement(ExtractElementInst *EE, FPRangeCache *Cache
 static FPRange analyzeSelect(SelectInst *SI, FPRangeCache *Cache, unsigned Depth, const fltSemantics &Sem) {
   FPRange T = computeFPRange(SI->getTrueValue(), Cache, Depth + 1);
   FPRange F = computeFPRange(SI->getFalseValue(), Cache, Depth + 1);
+  // An ordered compare is true, and an unordered one false, only when neither operand is NaN. A compare operand chosen
+  // on that side is then a number: select(x > c, x, c) is not NaN for a numeric c, nor is select(x ord 0, x, 0).
+  if (auto *FCmp = dyn_cast<FCmpInst>(SI->getCondition())) {
+    auto IsCmpOperand = [&](Value *X) { return X == FCmp->getOperand(0) || X == FCmp->getOperand(1); };
+    if (CmpInst::isOrdered(FCmp->getPredicate()) && IsCmpOperand(SI->getTrueValue()))
+      T = T.withNaN(false);
+    if (CmpInst::isUnordered(FCmp->getPredicate()) && IsCmpOperand(SI->getFalseValue()))
+      F = F.withNaN(false);
+  }
   return T.unionWith(F);
 }
 

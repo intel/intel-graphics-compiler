@@ -181,16 +181,17 @@ define i1 @fold_through_logistic(float %logit) {
 }
 
 ; Without nnan anywhere the NaN %logit may hold reaches the compare, and a NaN
-; operand makes every ordered predicate false whatever the bounds.
+; operand makes every ordered predicate false whatever the bounds, while every
+; number in range is below 1e6.
 ; CHECK-LABEL: define i1 @keep_without_nnan(
-; CHECK:         fcmp ult float
+; CHECK:         fcmp olt float
 define i1 @keep_without_nnan(float %logit) {
   %e = fmul float %logit, 0xBFF7154760000000
   %ex = call float @llvm.exp2.f32(float %e)
   %d = fadd float %ex, 1.000000e+00
   %sig = fdiv float 1.000000e+00, %d
   %ang = fmul float 0x400921FB60000000, %sig
-  %c = fcmp ult float %ang, 1.000000e+06
+  %c = fcmp olt float %ang, 1.000000e+06
   ret i1 %c
 }
 

@@ -13,9 +13,12 @@ SPDX-License-Identifier: MIT
 // Folds any fcmp whose result is determined by the ranges of its operands, then deletes the control flow that makes
 // dead - typically a guard `fcmp %x, <threshold>` on a path %x can never reach.
 //
-// NaN: a NaN operand makes every ordered predicate false regardless of the bounds, so a fold needs MayBeNaN clear.
-// That is not implied by the range: an unbounded value can be non-NaN, and a non-NaN value (sitofp, a clamp) folds
-// with no fast-math flags at all.
+// NaN: a NaN operand makes every ordered predicate false and every unordered one true regardless of the bounds, and
+// the bounds only describe the numbers. So with MayBeNaN clear the bounds decide on their own, and with it set they
+// decide only when they give the NaN answer anyway: x < y folds to false when no number x is below any y, and
+// x u< y folds to true when every number x is below every y. ord and uno fold on MayBeNaN alone. MayBeNaN clear is
+// not implied by the range: an unbounded value can be non-NaN, and a non-NaN value (sitofp, a clamp) folds with no
+// fast-math flags at all.
 //
 // Margin: the analysis estimates what the hardware computes rather than giving a ULP-exact envelope - later passes
 // may contract or reassociate, an arcp fdiv becomes x * rcp(y), and transcendentals are approximated. So each
@@ -151,8 +154,11 @@ bool FoldProvableFCmp::tryFoldCompare(FCmpInst *FCmp, FPRangeCache &Cache, Small
   if (FCmp->getType()->isVectorTy())
     return false;
 
-  const unsigned Wanted = wantedRelations(FCmp->getPredicate());
-  if (Wanted == 0)
+  const CmpInst::Predicate Pred = FCmp->getPredicate();
+  const bool FoldMayBeNaN = IGC_IS_FLAG_ENABLED(EnableFoldProvableFCmpMayBeNaN);
+  const bool IsOrdTest = Pred == CmpInst::FCMP_ORD || Pred == CmpInst::FCMP_UNO;
+  const unsigned Wanted = wantedRelations(Pred);
+  if (Wanted == 0 && !(IsOrdTest && FoldMayBeNaN))
     return false;
 
   Value *LV = FCmp->getOperand(0);
@@ -160,14 +166,38 @@ bool FoldProvableFCmp::tryFoldCompare(FCmpInst *FCmp, FPRangeCache &Cache, Small
   const FPRange L = computeFPRange(LV, &Cache);
   const FPRange R = computeFPRange(RV, &Cache);
 
-  // A NaN operand makes every ordered predicate false and every unordered one true, independent of the bounds. Only
-  // the bounds are consulted below, so NaN has to be off the table first.
-  if (L.MayBeNaN || R.MayBeNaN)
+  // Empty means "no values", an unverified dead path, so it decides nothing.
+  if (L.isEmptySet() || R.isEmptySet())
     return false;
 
-  // Empty means "no values", an unverified dead path, so it decides nothing. Full carries no bound information, and
-  // can be non-NaN, so the check above does not exclude it.
-  if (L.isEmptySet() || R.isEmptySet() || L.isFullSet() || R.isFullSet())
+  const bool MayBeNaN = L.MayBeNaN || R.MayBeNaN;
+  auto Fold = [&](bool Known) {
+    LLVM_DEBUG(dbgs() << "igc-fold-provable-fcmp: " << (Known ? "true " : "false") << "  " << *FCmp << "\n    lhs " << L
+                      << "\n    rhs " << R << "\n");
+    Users.append(FCmp->user_begin(), FCmp->user_end());
+    FCmp->replaceAllUsesWith(ConstantInt::get(FCmp->getType(), Known));
+    return true;
+  };
+
+  // ord is true and uno false exactly when neither operand is NaN; the bounds do not matter.
+  if (IsOrdTest) {
+    if (MayBeNaN)
+      return false;
+    return Fold(Pred == CmpInst::FCMP_ORD);
+  }
+
+  // A NaN operand makes every ordered predicate false and every unordered one true, independent of the bounds, while
+  // the bounds below only describe the numbers. So with NaN possible, only the answer NaN would give anyway can fold.
+  if (MayBeNaN && !FoldMayBeNaN)
+    return false;
+
+  // Full carries no bound information, and can be non-NaN, so the check above does not exclude it.
+  if (L.isFullSet() || R.isFullSet())
+    return false;
+
+  // getRange never produces a NaN bound. If one slipped through anyway, APFloat::compare would answer cmpUnordered,
+  // which the overlap test below reads as Rel_EQ, so the compare would fold as if the operands were equal.
+  if (L.Lower.isNaN() || L.Upper.isNaN() || R.Lower.isNaN() || R.Upper.isNaN())
     return false;
 
   // Relax each bound by its margin.
@@ -195,12 +225,11 @@ bool FoldProvableFCmp::tryFoldCompare(FCmpInst *FCmp, FPRangeCache &Cache, Small
   else
     return false;
 
-  LLVM_DEBUG(dbgs() << "igc-fold-provable-fcmp: " << (Known ? "true " : "false") << "  " << *FCmp << "\n    lhs " << L
-                    << "\n    rhs " << R << "\n");
+  // With NaN possible the numbers decide only when they agree with NaN: false for ordered, true for unordered.
+  if (MayBeNaN && Known != CmpInst::isUnordered(Pred))
+    return false;
 
-  Users.append(FCmp->user_begin(), FCmp->user_end());
-  FCmp->replaceAllUsesWith(ConstantInt::get(FCmp->getType(), Known));
-  return true;
+  return Fold(Known);
 }
 
 void FoldProvableFCmp::simplifyUsers(SmallVectorImpl<WeakTrackingVH> &Worklist, const SimplifyQuery &Query,
