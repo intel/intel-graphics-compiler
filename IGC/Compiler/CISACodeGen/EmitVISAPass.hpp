@@ -178,6 +178,7 @@ public:
   void EmitPackBfnI64(const SSource sources[6], const bool isI64Half[6], const uint32_t extractIdx[6],
                       const uint8_t booleanFuncCtrl[2], const DstModifier &dstMod);
   void EmitUnpack4i8(const SSource &source, uint32_t index, bool isUnsigned, const DstModifier &dstMod);
+  void EmitUnpack4i8ToFP(const SSource &source, uint32_t index, bool isUnsigned, const DstModifier &dstMod);
   void EmitZExtByteLoad(llvm::LoadInst *loadInst, llvm::Instruction *zextInst, const DstModifier &dstMod);
   void EmitRepack4i8(const std::array<SSource, 4> &sources, const std::array<uint32_t, 4> &mappings,
                      const DstModifier &dstMod);

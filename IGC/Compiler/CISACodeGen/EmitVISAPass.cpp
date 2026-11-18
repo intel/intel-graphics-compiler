@@ -2884,6 +2884,36 @@ void EmitPass::EmitUnpack4i8(const SSource &source, uint32_t index, bool isUnsig
   m_encoder->Push();
 }
 
+// Emits a byte to float conversion for a byte of a packed <4 x i8> value.
+// A float destination does not allow the source byte to be at a different bit position than the destination
+// channel, so only byte 0 is converted directly. Other bytes go through a dword first.
+void EmitPass::EmitUnpack4i8ToFP(const SSource &source, uint32_t index, bool isUnsigned, const DstModifier &dstMod) {
+  auto byteType = isUnsigned ? ISA_TYPE_UB : ISA_TYPE_B;
+  CVariable *src = m_currShader->GetNewAlias(GetSrcVariable(source), byteType, 0, 0);
+  CVariable *dst = m_destination;
+
+  CVariable *cvtSrc = src;
+  if (index != 0) {
+    CVariable *tmp =
+        m_currShader->GetNewVariable(dst->GetNumberElement(), isUnsigned ? ISA_TYPE_UD : ISA_TYPE_D, EALIGN_GRF,
+                                     dst->IsUniform(), dst->GetNumberInstance(), CName(dst->getName(), "unpack4i8Tmp"));
+    m_encoder->SetSrcSubReg(0, index);
+    if (!src->IsUniform()) {
+      m_encoder->SetSrcRegion(0, 4, 1, 0);
+    }
+    m_encoder->Cast(tmp, src);
+    m_encoder->Push();
+    cvtSrc = tmp;
+  }
+
+  m_encoder->SetDstModifier(dstMod);
+  if (index == 0 && !src->IsUniform()) {
+    m_encoder->SetSrcRegion(0, 4, 1, 0);
+  }
+  m_encoder->Cast(dst, cvtSrc);
+  m_encoder->Push();
+}
+
 // When the source of a zext i8→i32 (or i16→i32) is a sub-dword load, the LSC
 // d8u32 / d16u32 load already produces a dword-typed zero-extended result.
 // This function remaps the zext's symbol to the load's dword gatherDst,
