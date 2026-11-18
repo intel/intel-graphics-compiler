@@ -56,6 +56,36 @@ DEBUG_COUNTER(MergeStoreCounter, "memopt-merge-store", "Controls count of merged
 // mixed-size load/store merging. E.g., <2 x half> can merge with i32 loads.
 static constexpr unsigned MaxSmallVecMergeElts = 2;
 
+// V dominates Ld and InsertPt is at/before Ld in the same BB.
+// Scan only this interval to avoid comesBefore()'s full-BB renumbering.
+static bool isAvailableAt(const Value *V, const Instruction *InsertPt, const Instruction *Ld) {
+  auto *I = dyn_cast<Instruction>(V);
+  if (!I || I->getParent() != InsertPt->getParent())
+    return true;
+  return llvm::none_of(llvm::make_range(InsertPt->getIterator(), Ld->getIterator()),
+                       [I](const Instruction &Between) { return &Between == I; });
+}
+
+// True if Ld's merge value is available at InsertPt or is a single
+// memory-free instruction that can be hoisted there.
+static bool canMakeMergeValueAvailableAt(const ALoadInst &Ld, const Instruction *InsertPt) {
+  const PredicatedLoadIntrinsic *PLI = Ld.getPredicatedLoadIntrinsic();
+  if (!PLI || isAvailableAt(PLI->getMergeValue(), InsertPt, Ld.inst()))
+    return true;
+  auto *MergeInst = cast<Instruction>(PLI->getMergeValue());
+  return !MergeInst->mayReadOrWriteMemory() && isSafeToSpeculativelyExecute(MergeInst) &&
+         llvm::all_of(MergeInst->operands(), [&](const Use &U) { return isAvailableAt(U.get(), InsertPt, Ld.inst()); });
+}
+
+// Hoists Ld's merge value before InsertPt. Call only once the merge is certain.
+static void makeMergeValueAvailableAt(const ALoadInst &Ld, Instruction *InsertPt) {
+  const PredicatedLoadIntrinsic *PLI = Ld.getPredicatedLoadIntrinsic();
+  if (!PLI || isAvailableAt(PLI->getMergeValue(), InsertPt, Ld.inst()))
+    return;
+  IGC_ASSERT(canMakeMergeValueAvailableAt(Ld, InsertPt));
+  IGCLLVM::moveBefore(cast<Instruction>(PLI->getMergeValue()), InsertPt);
+}
+
 namespace {
 // This pass merge consecutive loads/stores within a BB when it's safe:
 // - Two loads (one of them is denoted as the leading load if it happens
@@ -1229,6 +1259,9 @@ bool MemOpt::mergeLoad(ALoadInst &LeadingLoad, MemRefListTy::iterator aMI, MemRe
     if (NextLoad->getPredicate() != LeadingLoad.getPredicate())
       continue;
 
+    if (!canMakeMergeValueAvailableAt(*NextLoad, LeadingLoad.inst()))
+      continue;
+
     Type *NextLoadType = NextLoad->getType();
 
     // Skip if they have different sizes, unless mixed-size merging applies.
@@ -1479,6 +1512,8 @@ bool MemOpt::mergeLoad(ALoadInst &LeadingLoad, MemRefListTy::iterator aMI, MemRe
   Value *NewPointer = Builder.CreateBitCast(Ptr, NewPointerType);
 
   // Prepare Merge Value if needed:
+  for (auto &L : LoadsToMerge)
+    makeMergeValueAvailableAt(ALoadInst::get(std::get<0>(L)).value(), LeadingLoad.inst());
   Value *NewMergeValue = CreateNewMergeValue(Builder, NewLoadType, LoadsToMerge, LdScalarSize, NumElts);
 
   Instruction *NewLoad = FirstLoad.CreateAlignedLoad(Builder, NewLoadType, NewPointer, NewMergeValue);
@@ -3551,6 +3586,11 @@ void LdStCombine::combineLoads() {
                 break;
               }
 
+              if (!canMakeMergeValueAvailableAt(*ALoadInst::get(I), base)) {
+                LLVM_DEBUG(dbgs() << "- - Merge value not available at base load. Skip\n");
+                continue;
+              }
+
               Loads.push_back(LdStInfo(I, offset));
               LLVM_DEBUG(dbgs() << "- - Added to Loads\n");
             } else {
@@ -5066,9 +5106,11 @@ void LdStCombine::createCombinedLoads(BasicBlock *BB) {
     // Merge "merge values" of each predicated load in loadedValues to use in a new load.
     SmallVector<Value *, 16> mergeValues;
     for (auto load : loadedValues) {
-      PredicatedLoadIntrinsic *PLI = ALoadInst::get(load)->getPredicatedLoadIntrinsic();
+      ALoadInst Ld = ALoadInst::get(load).value();
+      PredicatedLoadIntrinsic *PLI = Ld.getPredicatedLoadIntrinsic();
       if (!PLI)
         break; // not a predicated load, no merge values
+      makeMergeValueAvailableAt(Ld, anchorLoad);
       mergeValues.push_back(PLI->getMergeValue());
     }
 
