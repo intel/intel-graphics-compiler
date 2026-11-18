@@ -188,9 +188,9 @@ struct IGCFlag {
     }
   }
 
-  bool IsNumber() { return type == IGCFlagType_int; }
+  bool IsNumber() const { return type == IGCFlagType_int; }
 
-  bool IsString() { return type == IGCFlagType_debugString; }
+  bool IsString() const { return type == IGCFlagType_debugString; }
 
   bool IsSetToNonDefaultValue() {
     if (IsString()) {
@@ -216,56 +216,63 @@ enum class IGCFlagIndex {
 using IGCFlagsArray = std::array<IGCFlag, static_cast<std::size_t>(IGCFlagIndex::IGCFlagIndexCount)>;
 extern IGCFlagsArray g_IGCFlagsArray;
 #define IGC_GET_REGKEY(name) (g_IGCFlagsArray[static_cast<std::size_t>(IGCFlagIndex::name)])
-bool CheckHashRange(IGCFlag &varname);
-bool CheckEntryPoint(IGCFlag &varname);
+struct SelectedIGCFlagValue {
+  bool applies;
+  unsigned value;
+  const char *string;
+};
+SelectedIGCFlagValue SelectIGCFlagValue(const IGCFlag &flag);
+inline SelectedIGCFlagValue SelectAvailableIGCFlagValue(IGCFlag &flag) {
+  SelectedIGCFlagValue selected = SelectIGCFlagValue(flag);
+  selected.applies &= flag.IsAvailable();
+  return selected;
+}
 void setImpliedRegkey(IGCFlag &name, const bool set, IGCFlag &subname, const unsigned value);
 
 inline bool doesRegexMatch(const std::string &src, const char *regex) {
   return (regex && *regex != '\0') ? std::regex_search(src, std::regex(regex)) : true;
 }
 
-template <bool AllowPerPsoUmdOverride> inline unsigned GetUmdAwareFlagValue(IGCFlag &flag, bool developerValueApplies) {
-  if (developerValueApplies && (flag.isSet || flag.m_Value != flag.defaultValue))
-    return flag.m_Value;
+template <bool AllowPerPsoUmdOverride>
+inline unsigned GetUmdAwareFlagValue(const IGCFlag &flag, SelectedIGCFlagValue selected) {
+  if (selected.applies && (flag.isSet || selected.value != flag.defaultValue))
+    return selected.value;
   return IGC::GetUmdOverrideOrDefault<AllowPerPsoUmdOverride>(flag.name, flag.defaultValue);
 }
 
 template <bool AllowPerPsoUmdOverride>
-inline const char *GetUmdAwareRegkeyString(IGCFlag &flag, bool developerValueApplies) {
-  if (developerValueApplies && (flag.isSet || flag.m_string[0] != '\0'))
-    return flag.m_string;
+inline const char *GetUmdAwareRegkeyString(const IGCFlag &flag, SelectedIGCFlagValue selected) {
+  if (selected.applies && (flag.isSet || selected.string[0] != '\0'))
+    return selected.string;
   return IGC::GetUmdOverrideOrDefault<AllowPerPsoUmdOverride>(flag.name, "");
 }
 
-template <bool AllowPerPsoUmdOverride> inline bool IsUmdAwareFlagSet(IGCFlag &flag, bool developerValueApplies) {
-  return (developerValueApplies && flag.isSet) || IGC::IsUmdRegkeySet<AllowPerPsoUmdOverride>(flag.name);
+template <bool AllowPerPsoUmdOverride>
+inline bool IsUmdAwareFlagSet(const IGCFlag &flag, SelectedIGCFlagValue selected) {
+  return (selected.applies && flag.isSet) || IGC::IsUmdRegkeySet<AllowPerPsoUmdOverride>(flag.name);
 }
 
 #if defined(LINUX_RELEASE_MODE)
 #define IGC_GET_FLAG_VALUE(name)                                                                                       \
-  (GetUmdAwareFlagValue<IGC::UmdRegkeyMetadata::name>(                                                                 \
-      IGC_GET_REGKEY(name), (CheckHashRange(IGC_GET_REGKEY(name)) || CheckEntryPoint(IGC_GET_REGKEY(name))) &&         \
-                                IGC_GET_REGKEY(name).IsAvailable()))
+  (GetUmdAwareFlagValue<IGC::UmdRegkeyMetadata::name>(IGC_GET_REGKEY(name),                                            \
+                                                      SelectAvailableIGCFlagValue(IGC_GET_REGKEY(name))))
 #define IGC_GET_REGKEYSTRING(name)                                                                                     \
-  (GetUmdAwareRegkeyString<IGC::UmdRegkeyMetadata::name>(                                                              \
-      IGC_GET_REGKEY(name), (CheckHashRange(IGC_GET_REGKEY(name)) || CheckEntryPoint(IGC_GET_REGKEY(name))) &&         \
-                                IGC_GET_REGKEY(name).IsAvailable()))
+  (GetUmdAwareRegkeyString<IGC::UmdRegkeyMetadata::name>(IGC_GET_REGKEY(name),                                         \
+                                                         SelectAvailableIGCFlagValue(IGC_GET_REGKEY(name))))
 #define IGC_IS_FLAG_SET(name)                                                                                          \
-  (IsUmdAwareFlagSet<IGC::UmdRegkeyMetadata::name>(IGC_GET_REGKEY(name), CheckHashRange(IGC_GET_REGKEY(name)) ||       \
-                                                                             CheckEntryPoint(IGC_GET_REGKEY(name))))
+  (IsUmdAwareFlagSet<IGC::UmdRegkeyMetadata::name>(IGC_GET_REGKEY(name), SelectIGCFlagValue(IGC_GET_REGKEY(name))))
 #else
 #define IGC_GET_FLAG_VALUE(name)                                                                                       \
-  (GetUmdAwareFlagValue<IGC::UmdRegkeyMetadata::name>(                                                                 \
-      IGC_GET_REGKEY(name), CheckHashRange(IGC_GET_REGKEY(name)) || CheckEntryPoint(IGC_GET_REGKEY(name))))
+  (GetUmdAwareFlagValue<IGC::UmdRegkeyMetadata::name>(IGC_GET_REGKEY(name), SelectIGCFlagValue(IGC_GET_REGKEY(name))))
 #define IGC_GET_REGKEYSTRING(name)                                                                                     \
-  (GetUmdAwareRegkeyString<IGC::UmdRegkeyMetadata::name>(                                                              \
-      IGC_GET_REGKEY(name), CheckHashRange(IGC_GET_REGKEY(name)) || CheckEntryPoint(IGC_GET_REGKEY(name))))
+  (GetUmdAwareRegkeyString<IGC::UmdRegkeyMetadata::name>(IGC_GET_REGKEY(name),                                         \
+                                                         SelectIGCFlagValue(IGC_GET_REGKEY(name))))
 #define IGC_IS_FLAG_SET(name)                                                                                          \
-  (IsUmdAwareFlagSet<IGC::UmdRegkeyMetadata::name>(IGC_GET_REGKEY(name), CheckHashRange(IGC_GET_REGKEY(name)) ||       \
-                                                                             CheckEntryPoint(IGC_GET_REGKEY(name))))
+  (IsUmdAwareFlagSet<IGC::UmdRegkeyMetadata::name>(IGC_GET_REGKEY(name), SelectIGCFlagValue(IGC_GET_REGKEY(name))))
 #endif
 
 #define IGC_GET_FLAG_DEFAULT_VALUE(name) (IGC_GET_REGKEY(name).defaultValue)
+// Hash and entry-point options take precedence over the global runtime value.
 #define IGC_SET_FLAG_VALUE(name, regkeyValue) (IGC_GET_REGKEY(name).m_Value = regkeyValue)
 #define IGC_SET_IMPLIED_REGKEY(name, setOnValue, subname, subvalue)                                                    \
   (setImpliedRegkey(IGC_GET_REGKEY(name), (IGC_GET_REGKEY(name).m_Value == setOnValue), IGC_GET_REGKEY(subname),       \
@@ -300,7 +307,9 @@ void InitializeRegKeys();
 void LoadRegistryKeys(const std::string &options = "", std::string *optionsParseError = nullptr);
 extern "C" bool ReadIGCRegistry(const char *pName, void *pValue, unsigned int size, IGCFlagType type);
 void SetCurrentDebugHash(const ShaderHash &hash);
+ShaderHash GetCurrentDebugHash();
 void SetCurrentEntryPoints(const std::vector<std::string> &entry_points);
+std::vector<std::string> GetCurrentEntryPoints();
 void ClearCurrentEntryPoints();
 IGCFlag *FindIGCFlagByName(const char *name);
 #undef LINUX_RELEASE_MODE
@@ -311,7 +320,9 @@ static inline void GetKeysSetExplicitly(std::string *KeyValuePairs, std::string 
 }
 static inline void LoadIGCFlagsFromRegistryAndGetString(std::string &outToken) { IGC_UNUSED(outToken); }
 static inline void SetCurrentDebugHash(const ShaderHash &hash) { IGC_UNUSED(hash); }
+static inline ShaderHash GetCurrentDebugHash() { return {}; }
 static inline void SetCurrentEntryPoints(const std::vector<std::string> &entry_points) { IGC_UNUSED(entry_points); }
+static inline std::vector<std::string> GetCurrentEntryPoints() { return {}; }
 static inline void InitializeRegKeys() {};
 static inline void LoadRegistryKeys(const std::string &options = "", std::string *optionsParseError = nullptr) {
   IGC_UNUSED(options);
@@ -343,6 +354,35 @@ public:
   }
 inline bool doesRegexMatch(const std::string &src, const char *regex) { return false; }
 #endif
+
+class ScopedCurrentEntryPoints {
+public:
+  explicit ScopedCurrentEntryPoints(const std::vector<std::string> &entry_points)
+      : m_PreviousEntryPoints(GetCurrentEntryPoints()) {
+    SetCurrentEntryPoints(entry_points);
+  }
+  ~ScopedCurrentEntryPoints() { SetCurrentEntryPoints(m_PreviousEntryPoints); }
+
+  ScopedCurrentEntryPoints(const ScopedCurrentEntryPoints &) = delete;
+  ScopedCurrentEntryPoints &operator=(const ScopedCurrentEntryPoints &) = delete;
+
+private:
+  std::vector<std::string> m_PreviousEntryPoints;
+};
+
+class ScopedCurrentDebugHash {
+public:
+  explicit ScopedCurrentDebugHash(const ShaderHash &hash) : m_PreviousHash(GetCurrentDebugHash()) {
+    SetCurrentDebugHash(hash);
+  }
+  ~ScopedCurrentDebugHash() { SetCurrentDebugHash(m_PreviousHash); }
+
+  ScopedCurrentDebugHash(const ScopedCurrentDebugHash &) = delete;
+  ScopedCurrentDebugHash &operator=(const ScopedCurrentDebugHash &) = delete;
+
+private:
+  ShaderHash m_PreviousHash;
+};
 
 #define IGC_IS_FLAG_ENABLED(name)                                                                                      \
   (IGC::UmdRegkeyMetadata::name##IsString ? IGC_GET_REGKEYSTRING(name)[0] != '\0' : IGC_GET_FLAG_VALUE(name) != 0)

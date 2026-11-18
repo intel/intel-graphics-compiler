@@ -883,6 +883,7 @@ static void setIGCKeyOnHash(std::vector<HashRange> &hashes, const unsigned value
   for (size_t i = 0; i < hashes.size(); i++) {
     var->hashes.push_back(hashes[i]);
     var->hashes.back().implied = true;
+    var->hashes.back().m_Value = value;
   }
   var->isSet = true;
   var->m_Value = value;
@@ -890,7 +891,10 @@ static void setIGCKeyOnHash(std::vector<HashRange> &hashes, const unsigned value
 
 static void setIGCKeyOnEntryPoints(std::vector<EntryPoint> &entry_points, const unsigned value, IGCFlag *var) {
   // hashes can be empty if the var is not set via Options.txt
-  var->entry_points.insert(var->entry_points.end(), entry_points.begin(), entry_points.end());
+  for (const auto &entry_point : entry_points) {
+    var->entry_points.push_back(entry_point);
+    var->entry_points.back().m_Value = value;
+  }
   var->isSet = true;
   var->m_Value = value;
 }
@@ -1097,10 +1101,15 @@ static thread_local std::vector<std::string> g_CurrentEntryPointNames;
 
 static thread_local ShaderHash g_CurrentShaderHash;
 void SetCurrentDebugHash(const ShaderHash &hash) { g_CurrentShaderHash = hash; }
+ShaderHash GetCurrentDebugHash() { return g_CurrentShaderHash; }
 
 // ray tracing shader can have multiple access point
 void SetCurrentEntryPoints(const std::vector<std::string> &entry_points) {
   g_CurrentEntryPointNames = entry_points;
+}
+
+std::vector<std::string> GetCurrentEntryPoints() {
+  return g_CurrentEntryPointNames;
 }
 
 void ClearCurrentEntryPoints() {
@@ -1143,75 +1152,61 @@ static bool markFirstUse(std::bitset<NumIGCFlags> &Set, const IGCFlag &Flag) {
   return true;
 }
 
-bool CheckHashRange(IGCFlag &varname) {
-  if (varname.hashes.empty()) {
-    if (varname.entry_points.empty()) {
-      return true;
-    } else {
-      return false;
-    }
-  }
-  HashLogState &LogState = getHashLogState();
-  if (!g_CurrentShaderHash.is_set() && markFirstUse(LogState.Warned, varname)) {
-    std::string msg = "Warning: hash not calculated yet; IGC_GET_FLAG_VALUE(" + std::string(varname.name) +
-                      ") returned default value";
-    appendToOptionsLogFile(msg);
-  }
+SelectedIGCFlagValue SelectIGCFlagValue(const IGCFlag &flag) {
+  if (flag.hashes.empty() && flag.entry_points.empty())
+    return {true, flag.IsNumber() ? flag.m_Value : 0, flag.IsString() ? flag.m_string : ""};
 
-  for (auto &it : varname.hashes) {
-    unsigned long long CurrHash = it.getHashVal(g_CurrentShaderHash);
-    if (CurrHash >= it.start && CurrHash <= it.end) {
-      memcpy_s(varname.m_string, sizeof(debugString), it.m_string, sizeof(debugString));
-      if (!it.implied && markFirstUse(LogState.Applied, varname)) {
-        std::ostringstream oss;
-        oss << "[apply] pHash=0x" << std::hex << std::setfill('0') << std::setw(16)
-            << g_CurrentShaderHash.getPipelineHash() << ", aHash=0x" << std::setw(16)
-            << g_CurrentShaderHash.getAsmHash() << std::dec << ": " << varname.name << "=";
-        if (varname.IsString()) {
-          oss << it.m_string;
-        } else {
-          oss << it.m_Value;
+  if (!flag.hashes.empty()) {
+    HashLogState &LogState = getHashLogState();
+    if (!g_CurrentShaderHash.is_set() && markFirstUse(LogState.Warned, flag)) {
+      std::string msg =
+          "Warning: hash not calculated yet; IGC_GET_FLAG_VALUE(" + std::string(flag.name) + ") returned default value";
+      appendToOptionsLogFile(msg);
+    }
+
+    for (const auto &it : flag.hashes) {
+      unsigned long long CurrHash = it.getHashVal(g_CurrentShaderHash);
+      if (CurrHash >= it.start && CurrHash <= it.end) {
+        if (!it.implied && markFirstUse(LogState.Applied, flag)) {
+          std::ostringstream oss;
+          oss << "[apply] pHash=0x" << std::hex << std::setfill('0') << std::setw(16)
+              << g_CurrentShaderHash.getPipelineHash() << ", aHash=0x" << std::setw(16)
+              << g_CurrentShaderHash.getAsmHash() << std::dec << ": " << flag.name << "=";
+          if (flag.IsString()) {
+            oss << it.m_string;
+          } else {
+            oss << it.m_Value;
+          }
+          appendToOptionsLogFile(oss.str());
         }
-        appendToOptionsLogFile(oss.str());
+        return {true, flag.IsNumber() ? it.m_Value : 0, flag.IsString() ? it.m_string : ""};
       }
-
-      return true;
     }
   }
-  return false;
-}
 
-bool CheckEntryPoint(IGCFlag &varname) {
-  // return false;
-  if (varname.entry_points.empty()) {
-    if (varname.hashes.empty()) {
-      return true;
-    } else {
-      return false;
-    }
-  }
+  if (flag.entry_points.empty())
+    return {false, 0, ""};
 
   if (g_CurrentEntryPointNames.size() == 0)
   {
-    std::string msg = "Warning: entry point not set yet; IGC_GET_FLAG_VALUE(" + std::string(varname.name) +
-                      ") returned default value";
+    std::string msg =
+        "Warning: entry point not set yet; IGC_GET_FLAG_VALUE(" + std::string(flag.name) + ") returned default value";
     appendToOptionsLogFile(msg);
   }
 
   {
     // looping entry point recorded by regkey metadata
-    for (auto &it : varname.entry_points) {
+    for (const auto &it : flag.entry_points) {
       // looping each entry point of current shader
       for (std::string &CurrEntryPoint : g_CurrentEntryPointNames)
       {
         if (CurrEntryPoint == it.entry_point_name) {
-          memcpy_s(varname.m_string, sizeof(debugString), it.m_string, sizeof(debugString));
-          return true;
+          return {true, flag.IsNumber() ? it.m_Value : 0, flag.IsString() ? it.m_string : ""};
         }
       }
     }
   }
-  return false;
+  return {false, 0, ""};
 }
 
 IGCFlag *FindIGCFlagByName(const char *name) {
