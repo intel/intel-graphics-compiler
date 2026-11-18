@@ -30,6 +30,7 @@ SPDX-License-Identifier: MIT
 #include "common/LLVMWarningsPop.hpp"
 #include "common/debug/Dump.hpp"
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 #include "Probe/Assertion.h"
@@ -768,7 +769,24 @@ static const SInstContext g_InitContext = {
 
 struct PSSignature;
 
+class DeferredCodeGenPasses {
+public:
+  void add(llvm::Pass *Pass) { Passes.emplace_back(Pass); }
+  void addTo(IGCPassManager &Manager) {
+    for (auto &Pass : Passes)
+      Manager.add(Pass.release());
+    Passes.clear();
+  }
+
+private:
+  llvm::SmallVector<std::unique_ptr<llvm::Pass>, 8> Passes;
+};
+
 void AddCodeGenPasses(CodeGenContext &ctx, CShaderProgram::KernelShaderMap &shaders, IGCPassManager &Passes,
+                      SIMDMode simdMode, bool canAbortOnSpill,
+                      ShaderDispatchMode shaderMode = ShaderDispatchMode::NOT_APPLICABLE,
+                      PSSignature *pSignature = nullptr);
+void AddCodeGenPasses(CodeGenContext &ctx, CShaderProgram::KernelShaderMap &shaders, DeferredCodeGenPasses &Passes,
                       SIMDMode simdMode, bool canAbortOnSpill,
                       ShaderDispatchMode shaderMode = ShaderDispatchMode::NOT_APPLICABLE,
                       PSSignature *pSignature = nullptr);
@@ -776,7 +794,11 @@ void AddCodeGenPasses(CodeGenContext &ctx, CShaderProgram::KernelShaderMap &shad
 
 bool SimdEarlyCheck(CodeGenContext *ctx);
 void AddLegalizationPasses(CodeGenContext &ctx, IGCPassManager &mpm, PSSignature *pSignature = nullptr);
+std::unique_ptr<llvm::ImmutablePass> runCodeGenPreparation(CodeGenContext &Ctx,
+                                                           std::unique_ptr<IGCPassManager> &Manager);
 void AddAnalysisPasses(CodeGenContext &ctx, IGCPassManager &mpm);
+void addCodeGenImmutablePasses(CodeGenContext &Ctx, IGCPassManager &Manager);
+void addCodeGenEmissionAnalyses(CodeGenContext &Ctx, IGCPassManager &Manager);
 void destroyShaderMap(CShaderProgram::KernelShaderMap &shaders);
 void unify_opt_PreProcess(CodeGenContext *pContext);
 

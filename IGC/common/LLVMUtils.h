@@ -42,7 +42,23 @@ private:
 };
 } // namespace IGC
 
-void DumpOrOverrideLLVMIR(IGC::CodeGenContext *pContext, const char *dumpName);
+void DumpOrOverrideLLVMIR(IGC::CodeGenContext *pContext, const char *dumpName, bool AllowOverride = true);
+class ScopedLLVMIRDump {
+public:
+  ScopedLLVMIRDump(IGC::CodeGenContext *Context, const char *Before, const char *After)
+      : Context(Context), After(After) {
+    DumpOrOverrideLLVMIR(Context, Before, false);
+  }
+  ~ScopedLLVMIRDump() { DumpOrOverrideLLVMIR(Context, After, false); }
+
+  ScopedLLVMIRDump(const ScopedLLVMIRDump &) = delete;
+  ScopedLLVMIRDump &operator=(const ScopedLLVMIRDump &) = delete;
+
+private:
+  IGC::CodeGenContext *Context;
+  const char *After;
+};
+
 void DumpHashToOptions(const ShaderHash &, const ShaderType);
 
 // New Pass Manager counterpart of the per-pass skip handling in IGCPassManager::add.

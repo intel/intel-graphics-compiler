@@ -802,7 +802,7 @@ void IGCPassManager::addPrintPass(Pass *P, bool isBefore) {
   }
 }
 
-void DumpOrOverrideLLVMIR(IGC::CodeGenContext *pContext, const char *dumpName) {
+void DumpOrOverrideLLVMIR(IGC::CodeGenContext *pContext, const char *dumpName, bool AllowOverride) {
   SetCurrentDebugHash(pContext->hash);
   SetCurrentEntryPoints(pContext->entry_names);
   auto makeName = [&]() {
@@ -853,21 +853,20 @@ void DumpOrOverrideLLVMIR(IGC::CodeGenContext *pContext, const char *dumpName) {
     auto annotator = (pContext->annotater != nullptr) ? pContext->annotater : &new_annotator;
     DumpLLVMIRText(module, makeName(), annotator);
   }
-  if (IGC_IS_FLAG_ENABLED(ShaderOverride)) {
+  if (AllowOverride && IGC_IS_FLAG_ENABLED(ShaderOverride)) {
     SMDiagnostic Err;
     std::string fileName = makeName().overridePath();
     FILE *fp = fopen(fileName.c_str(), "r");
     if (fp != nullptr) {
       fclose(fp);
-      // Check if not trying to override dump that cause a crash
-      bool isCodegenDump = strcmp(dumpName, "codegen") == 0;
-      bool isRetry = pContext->m_retryManager->GetRetryId() != 0;
-      bool allowCodegenOverride = false;
-      if ((isCodegenDump && !allowCodegenOverride) || isRetry) {
-        pContext->EmitWarning(std::string("Override shader attempt detected for an unsupported dump: " + fileName +
-                                          ". Skipping override.")
-                                  .c_str(),
+      if (pContext->type == ShaderType::OPENCL_SHADER && llvm::StringRef(dumpName) == "codegen") {
+        pContext->EmitWarning(std::string("Override skipped for OpenCL codegen dump: " + fileName).c_str(),
                               NoIRContext);
+        return;
+      }
+      bool isRetry = pContext->m_retryManager->GetRetryId() != 0;
+      if (isRetry) {
+        pContext->EmitWarning(std::string("Override skipped on retry attempt: " + fileName).c_str(), NoIRContext);
         return;
       }
       errs() << "Override shader: " << fileName << "\n";

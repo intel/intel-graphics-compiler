@@ -720,19 +720,21 @@ FunctionGroup *GenXFunctionGroupAnalysis::getOrCreateIndirectCallGroup(Module *p
     // Require a SIMD variant version of the dummy kernel.
     // Create a new dummy kernel clone here to attach all functions with the required SimdSize.
     std::string fName = std::string(IGC::INTEL_SYMBOL_TABLE_VOID_PROGRAM) + "_GenXSIMD" + std::to_string(SimdSize);
-    Function *pNewFunc =
-        Function::Create(defaultKernel->getFunctionType(), GlobalValue::ExternalLinkage, fName, pModule);
-    BasicBlock *entry = BasicBlock::Create(pModule->getContext(), "entry", pNewFunc);
-    IRBuilder<> builder(entry);
-    builder.CreateRetVoid();
+    Function *pNewFunc = pModule->getFunction(fName);
+    if (!pNewFunc) {
+      pNewFunc = Function::Create(defaultKernel->getFunctionType(), GlobalValue::ExternalLinkage, fName, pModule);
+      BasicBlock *entry = BasicBlock::Create(pModule->getContext(), "entry", pNewFunc);
+      IRBuilder<> builder(entry);
+      builder.CreateRetVoid();
 
-    // Set spirv calling convention and kernel metadata
-    pNewFunc->setCallingConv(llvm::CallingConv::SPIR_KERNEL);
-    IGCMD::FunctionInfoMetaDataHandle fHandle = IGCMD::FunctionInfoMetaDataHandle(new IGCMD::FunctionInfoMetaData());
-    FunctionMetaData *funcMD = &pModMD->FuncMD[pNewFunc];
-    funcMD->functionType = IGC::FunctionTypeMD::KernelFunction;
-    fHandle->setType(FunctionTypeMD::KernelFunction);
-    pMdUtil->setFunctionsInfoItem(pNewFunc, fHandle);
+      // Set spirv calling convention and kernel metadata
+      pNewFunc->setCallingConv(llvm::CallingConv::SPIR_KERNEL);
+      IGCMD::FunctionInfoMetaDataHandle fHandle = IGCMD::FunctionInfoMetaDataHandle(new IGCMD::FunctionInfoMetaData());
+      FunctionMetaData *funcMD = &pModMD->FuncMD[pNewFunc];
+      funcMD->functionType = IGC::FunctionTypeMD::KernelFunction;
+      fHandle->setType(FunctionTypeMD::KernelFunction);
+      pMdUtil->setFunctionsInfoItem(pNewFunc, fHandle);
+    }
     defaultKernel = pNewFunc;
   }
   // Set the requested sub_group_size value for this kernel
@@ -1066,7 +1068,7 @@ void GenXFunctionGroupAnalysis::clear() {
   for (auto I = begin(), E = end(); I != E; ++I)
     delete *I;
   Groups.clear();
-  IndirectCallGroup.clear();
+  IndirectCallGroup.assign(3, nullptr);
   DefaultIndirectSIMDSize = 0;
   M = nullptr;
 }

@@ -249,6 +249,74 @@ const size_t Hoisting2DDecomposeModeBeforeLoadScheduling = 2;
 const size_t Hoisting2DDecomposeModeAfterLoadScheduling = 3;
 
 
+void addCodeGenImmutablePasses(CodeGenContext &Ctx, IGCPassManager &Manager) {
+  bool DisableConvergentInstructionsHoisting =
+      Ctx.m_DriverInfo.DisableConvergentInstructionsHoisting() && Ctx.m_instrTypes.numWaveIntrinsics > 0;
+  if (DisableConvergentInstructionsHoisting || IGC_IS_FLAG_ENABLED(ForceAllPrivateMemoryToSLM) ||
+      IGC_IS_FLAG_ENABLED(ForcePrivateMemoryToSLMOnBuffers)) {
+    TargetIRAnalysis GenTTgetIIRAnalysis(
+        [&](const Function &F) { return IGCLLVM::TargetTransformInfo<GenIntrinsicsTTIImpl>(&Ctx); });
+    Manager.add(new TargetTransformInfoWrapperPass(std::move(GenTTgetIIRAnalysis)));
+  }
+
+  TargetLibraryInfoImpl TLI(Triple(Ctx.getModule()->getTargetTriple()));
+  TLI.disableAllFunctions();
+  Manager.add(new llvm::TargetLibraryInfoWrapperPass(TLI));
+  Manager.add(new MetaDataUtilsWrapper(Ctx.getMetaDataUtils(), Ctx.getModuleMetaData()));
+  Manager.add(new CodeGenContextWrapper(&Ctx));
+  Manager.add(createAddressSpaceAAWrapperPass());
+
+  if (Ctx.type == ShaderType::RAYTRACING_SHADER || Ctx.hasSyncRTCalls()) {
+    if (IGC_IS_FLAG_DISABLED(DisableRTAliasAnalysis))
+      Manager.add(createRayTracingAddressSpaceAAWrapperPass());
+  }
+
+  Manager.add(createIGCExternalAAWrapper());
+  Manager.add(createScopedNoAliasAAWrapperPass());
+  if (Ctx.enableFunctionCall()) {
+    Manager.add(createGenXFunctionGroupAnalysisPass());
+  }
+}
+
+class RebuildCodeGenFunctionGroups : public ModulePass {
+public:
+  static char ID;
+  RebuildCodeGenFunctionGroups() : ModulePass(ID) {}
+  StringRef getPassName() const override { return "Rebuild CodeGen Function Groups"; }
+  void getAnalysisUsage(AnalysisUsage &AU) const override {
+    AU.setPreservesAll();
+    AU.addRequired<GenXFunctionGroupAnalysis>();
+    AU.addRequired<CallGraphWrapperPass>();
+  }
+  bool runOnModule(Module &Module) override {
+    auto &FunctionGroups = getAnalysis<GenXFunctionGroupAnalysis>();
+    auto &CallGraph = getAnalysis<CallGraphWrapperPass>().getCallGraph();
+    for (auto &Function : Module) {
+      if (!Function.isDeclaration() && CallGraph[&Function]->empty())
+        FunctionGroups.setLeafFunc(&Function);
+    }
+    FunctionGroups.rebuild(&Module);
+    return false;
+  }
+};
+
+char RebuildCodeGenFunctionGroups::ID = 0;
+
+static void addCodeGenFunctionGroups(CodeGenContext &Ctx, IGCPassManager &Manager) {
+  if (Ctx.enableFunctionCall()) {
+    Manager.add(new RebuildCodeGenFunctionGroups());
+    // Regroup an override if its functions no longer follow the legalized ordering.
+    Manager.add(createGenXCodeGenModulePass());
+  }
+}
+
+void addCodeGenEmissionAnalyses(CodeGenContext &Ctx, IGCPassManager &Manager) {
+  addCodeGenImmutablePasses(Ctx, Manager);
+  addCodeGenFunctionGroups(Ctx, Manager);
+  if (Ctx.type == ShaderType::OPENCL_SHADER)
+    Manager.add(new CastToGASInfoWrapper());
+}
+
 void AddAnalysisPasses(CodeGenContext &ctx, IGCPassManager &mpm) {
   COMPILER_TIME_START(&ctx, TIME_CG_Add_Analysis_Passes);
 
@@ -555,7 +623,6 @@ void AddLegalizationPasses(CodeGenContext &ctx, IGCPassManager &mpm, PSSignature
   // check again after full inlining if subroutines are still present
   ctx.CheckEnableSubroutine(*ctx.getModule());
 
-  MetaDataUtils *pMdUtils = ctx.getMetaDataUtils();
   bool isOptDisabled = ctx.getModuleMetaData()->compOpt.OptDisable;
   bool fastCompile = ctx.getModuleMetaData()->compOpt.FastCompilation;
   bool highAllocaPressure = ctx.m_instrTypes.numAllocaInsts > IGC_GET_FLAG_VALUE(AllocaRAPressureThreshold);
@@ -575,39 +642,9 @@ void AddLegalizationPasses(CodeGenContext &ctx, IGCPassManager &mpm, PSSignature
       ctx.m_instrTypes.hasUnmaskedRegion) {
     IGC_SET_FLAG_VALUE(allowLICM, false);
   }
-  bool disableConvergentInstructionsHoisting =
-      ctx.m_DriverInfo.DisableConvergentInstructionsHoisting() && ctx.m_instrTypes.numWaveIntrinsics > 0;
-  if (disableConvergentInstructionsHoisting || IGC_IS_FLAG_ENABLED(ForceAllPrivateMemoryToSLM) ||
-      IGC_IS_FLAG_ENABLED(ForcePrivateMemoryToSLMOnBuffers)) {
-    TargetIRAnalysis GenTTgetIIRAnalysis(
-        [&](const Function &F) { return IGCLLVM::TargetTransformInfo<GenIntrinsicsTTIImpl>(&ctx); });
-    mpm.add(new TargetTransformInfoWrapperPass(std::move(GenTTgetIIRAnalysis)));
-  }
-
-  // Disable all target library functions.
-  // right now we don't support any standard function in the code gen
-  // maybe we want to support some at some point to take advantage of LLVM optimizations
-  TargetLibraryInfoImpl TLI(Triple(ctx.getModule()->getTargetTriple()));
-  TLI.disableAllFunctions();
-  mpm.add(new llvm::TargetLibraryInfoWrapperPass(TLI));
-
-  // Add Metadata API immutable pass
-  mpm.add(new MetaDataUtilsWrapper(pMdUtils, ctx.getModuleMetaData()));
-  // Add CodeGen Context Wrapper immutable pass
-  mpm.add(new CodeGenContextWrapper(&ctx));
+  addCodeGenImmutablePasses(ctx, mpm);
   // If IGC allows, lower GenISA_simdSize() to a constant once the SIMD mode is known.
   mpm.add(createLowerSIMDSizePass());
-  // Add alias analysis pass
-  mpm.add(createAddressSpaceAAWrapperPass());
-
-  if (ctx.type == ShaderType::RAYTRACING_SHADER || ctx.hasSyncRTCalls()) {
-    if (IGC_IS_FLAG_DISABLED(DisableRTAliasAnalysis))
-      mpm.add(createRayTracingAddressSpaceAAWrapperPass());
-  }
-
-  mpm.add(createIGCExternalAAWrapper());
-  mpm.add(createScopedNoAliasAAWrapperPass());
-
   TODO("remove the following once all IGC passes are registered to PassRegistery in their constructor")
   initializeWIAnalysisPass(*PassRegistry::getPassRegistry());
   initializeSimd32ProfitabilityAnalysisPass(*PassRegistry::getPassRegistry());
@@ -1292,8 +1329,48 @@ void AddLegalizationPasses(CodeGenContext &ctx, IGCPassManager &mpm, PSSignature
   COMPILER_TIME_END(&ctx, TIME_CG_Add_Legalization_Passes);
 } // AddLegalizationPasses
 
-void AddCodeGenPasses(CodeGenContext &ctx, CShaderProgram::KernelShaderMap &shaders, IGCPassManager &Passes,
-                      SIMDMode simdMode, bool canAbortOnSpill, ShaderDispatchMode shaderMode, PSSignature *pSignature) {
+
+static void addPreserveCodeGenProperties(CodeGenContext &Ctx, IGCPassManager &Manager,
+                                         std::unique_ptr<ImmutablePass> &Properties) {
+  IGC_UNUSED(Ctx);
+  IGC_UNUSED(Manager);
+  IGC_UNUSED(Properties);
+}
+
+std::unique_ptr<ImmutablePass> runCodeGenPreparation(CodeGenContext &Ctx, std::unique_ptr<IGCPassManager> &Manager) {
+  std::unique_ptr<ImmutablePass> Properties;
+  addPreserveCodeGenProperties(Ctx, *Manager, Properties);
+  {
+    ScopedLLVMIRDump Dump(&Ctx, "beforeLegalization", "afterLegalization");
+    Manager->run(*Ctx.getModule());
+    Manager.reset();
+  }
+  {
+    IGCPassManager AnalysisManager(&Ctx, "CG");
+    addCodeGenImmutablePasses(Ctx, AnalysisManager);
+    addCodeGenFunctionGroups(Ctx, AnalysisManager);
+    AddAnalysisPasses(Ctx, AnalysisManager);
+    if (Properties)
+      AnalysisManager.add(Properties.release());
+    addPreserveCodeGenProperties(Ctx, AnalysisManager, Properties);
+    AnalysisManager.run(*Ctx.getModule());
+  }
+  const bool RequiresShaderProperties = Ctx.type == ShaderType::VERTEX_SHADER || Ctx.type == ShaderType::HULL_SHADER ||
+                                        Ctx.type == ShaderType::DOMAIN_SHADER ||
+                                        Ctx.type == ShaderType::GEOMETRY_SHADER ||
+                                        Ctx.type == ShaderType::TASK_SHADER || Ctx.type == ShaderType::MESH_SHADER;
+  if (RequiresShaderProperties && !Properties && IGC_IS_FLAG_DISABLED(ShaderDumpTranslationOnly)) {
+    Ctx.EmitError("Required shader properties were not preserved before code generation.", NoIRContext);
+    return Properties;
+  }
+  DumpOrOverrideLLVMIR(&Ctx, "codegen");
+  return Properties;
+}
+
+template <typename PassManagerType>
+static void AddCodeGenPassesImpl(CodeGenContext &ctx, CShaderProgram::KernelShaderMap &shaders, PassManagerType &Passes,
+                                 SIMDMode simdMode, bool canAbortOnSpill, ShaderDispatchMode shaderMode,
+                                 PSSignature *pSignature) {
   // Generate CISA
   COMPILER_TIME_START(&ctx, TIME_CG_Add_CodeGen_Passes);
   // LowerSIMDSize (added in AddLegalizationPasses) lowers GenISA_simdSize() to a constant early for more optimizations.
@@ -1315,6 +1392,16 @@ void AddCodeGenPasses(CodeGenContext &ctx, CShaderProgram::KernelShaderMap &shad
   }
   Passes.add(new EmitPass(shaders, simdMode, canAbortOnSpill, shaderMode, pSignature));
   COMPILER_TIME_END(&ctx, TIME_CG_Add_CodeGen_Passes);
+}
+
+void AddCodeGenPasses(CodeGenContext &ctx, CShaderProgram::KernelShaderMap &shaders, IGCPassManager &Passes,
+                      SIMDMode simdMode, bool canAbortOnSpill, ShaderDispatchMode shaderMode, PSSignature *pSignature) {
+  AddCodeGenPassesImpl(ctx, shaders, Passes, simdMode, canAbortOnSpill, shaderMode, pSignature);
+}
+
+void AddCodeGenPasses(CodeGenContext &ctx, CShaderProgram::KernelShaderMap &shaders, DeferredCodeGenPasses &Passes,
+                      SIMDMode simdMode, bool canAbortOnSpill, ShaderDispatchMode shaderMode, PSSignature *pSignature) {
+  AddCodeGenPassesImpl(ctx, shaders, Passes, simdMode, canAbortOnSpill, shaderMode, pSignature);
 }
 
 
@@ -1468,7 +1555,7 @@ void OptimizeIR(CodeGenContext *const pContext) {
     if (IGC_IS_FLAG_DISABLED(DisableLongVectorsOpt)) {
       mpm.add(createLongVectorsOptPass());
     }
-       // Do inter-procedural constant propagation early.
+    // Do inter-procedural constant propagation early.
     if (pContext->m_enableSubroutine) {
       // Here, we propagate function attributes across calls.  Remaining
       // function calls that were conservatively marked as 'convergent'
