@@ -6228,6 +6228,20 @@ static bool isUsedOnlyByEval(llvm::User *user) {
   return false;
 }
 
+CVariable *EmitPass::GetSingleLaneSamplerPredicate(CVariable *resourceLoopFlag) {
+  if (resourceLoopFlag || m_encoder->IsSecondHalf() || !m_currShader->m_Platform->hasEfficient64bEnabled() ||
+      !IGC_IS_FLAG_ENABLED(EnableSingleLaneUniformSampler))
+    return resourceLoopFlag;
+
+  // Uniform sampler lowering already uses NoMask and gathers lane zero.
+  CVariable *flag = m_currShader->GetNewVariable(numLanes(m_currShader->m_State.m_dispatchSize), ISA_TYPE_BOOL,
+                                                 EALIGN_BYTE, CName::NONE);
+  m_encoder->SetNoMask();
+  m_encoder->SetP(flag, m_currShader->ImmToVariable(1, ISA_TYPE_UD));
+  m_encoder->Push();
+  return flag;
+}
+
 void EmitPass::emitLdInstruction(llvm::Instruction *inst) {
   uint numOperands = inst->getNumOperands();
   IGC_ASSERT_MESSAGE(7 < numOperands, "Wrong number of operands");
@@ -6329,6 +6343,13 @@ void EmitPass::emitLdInstruction(llvm::Instruction *inst) {
           : ResourceDescriptor();
 
   CVariable *offset = ComputeSampleIntOffset(inst, offsetSourceIndex);
+  if (dst && dst->IsUniform() && !feedbackEnable) {
+    CVariable *sendPredicate = GetSingleLaneSamplerPredicate(flag);
+    if (sendPredicate != flag) {
+      m_encoder->SetPredicate(sendPredicate);
+      m_encoder->SetUniformSIMDSize(minSamplerMessageSimdMode);
+    }
+  }
 
   m_encoder->Load(opCode, writeMask.getEM(), offset, resource, pairedResource, numSources, dst, payload, zeroLOD,
                   feedbackEnable);
@@ -9232,8 +9253,8 @@ void EmitPass::emitInfoInstruction(InfoIntrinsic *inst) {
   if (opCode != llvm_sampleinfoptr && opCode != llvm_readsurfacetypeandformat) {
     lod = GetSymbol(inst->getOperand(1));
   }
+  SIMDMode uniformSIMDMode = m_currShader->m_Platform->getMinDispatchMode();
   if (lod && lod->IsUniform()) {
-    auto uniformSIMDMode = m_currShader->m_Platform->getMinDispatchMode();
     CVariable *srcReg = m_currShader->GetNewVariable(
         m_destination->IsUniform() ? numLanes(uniformSIMDMode) : numLanes(m_currShader->m_SIMDSize), ISA_TYPE_F,
         EALIGN_GRF, m_destination->IsUniform(), lod->getName());
@@ -9245,7 +9266,6 @@ void EmitPass::emitInfoInstruction(InfoIntrinsic *inst) {
 
   CVariable *tempDest = m_destination;
   if (m_destination->IsUniform() || opCode == llvm_readsurfacetypeandformat) {
-    auto uniformSIMDMode = m_currShader->m_Platform->getMinDispatchMode();
     tempDest = m_currShader->GetNewVariable(m_destination->GetNumberElement() * numLanes(uniformSIMDMode), ISA_TYPE_UD,
                                             EALIGN_GRF, true, m_destination->getName());
     m_encoder->SetUniformSIMDSize(uniformSIMDMode);
@@ -9260,7 +9280,13 @@ void EmitPass::emitInfoInstruction(InfoIntrinsic *inst) {
     m_encoder->SetSimdSize(SIMDMode::SIMD1);
     m_encoder->SetNoMask();
   } else {
-    m_encoder->SetPredicate(flag);
+    CVariable *sendPredicate = flag;
+    if (m_destination->IsUniform() && (!lod || lod->IsUniform())) {
+      sendPredicate = GetSingleLaneSamplerPredicate(flag);
+      if (sendPredicate != flag)
+        m_encoder->SetUniformSIMDSize(uniformSIMDMode);
+    }
+    m_encoder->SetPredicate(sendPredicate);
   }
   const CShader::ExtractMaskWrapper writeMask(m_currShader, inst);
   IGC_ASSERT_MESSAGE(writeMask.hasEM() && writeMask.getEM() != 0, "Wrong write mask");

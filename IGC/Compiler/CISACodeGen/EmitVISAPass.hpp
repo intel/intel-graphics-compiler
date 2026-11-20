@@ -301,6 +301,7 @@ public:
   void emitMediaBlockIO(const llvm::GenIntrinsicInst *inst, bool isRead);
   void emitMediaBlockRectangleRead(llvm::Instruction *inst);
   void emitSampleInstruction(llvm::SampleIntrinsic *inst);
+  CVariable *GetSingleLaneSamplerPredicate(CVariable *resourceLoopFlag);
   void emitLdInstruction(llvm::Instruction *inst);
   void emitInfoInstruction(llvm::InfoIntrinsic *inst);
   void emitGather4Instruction(llvm::SamplerGatherIntrinsic *inst);

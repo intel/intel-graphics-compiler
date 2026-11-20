@@ -684,6 +684,8 @@ DECLARE_IGC_REGKEY_UMD(
     "Setting this to 1/true adds a compiler switch to enable using header to return selective channels from sampler."
     "Setting this to 2 makes it always use the selected channels, without heuristic.",
     DEBUG_ONLY)
+DECLARE_IGC_REGKEY(bool, EnableSingleLaneUniformSampler, true,
+                   "Use one lane for uniform vISA sampler queries and texture loads.", DEBUG_ONLY)
 DECLARE_IGC_REGKEY(
     bool, DisablePrivMemZeroCostPromotion, false,
     "Setting this to 1/true disables promotion of private arrays whose stored values are already live "
