@@ -9,6 +9,12 @@
 # RUN: IGCOCLInterfaceTester spirv_ext --platform pvc | FileCheck %s
 # CHECK:      ---
 #
+# CHECK-NEXT: - name: SPV_EXT_bfloat16_arithmetic
+# CHECK-NEXT:   spec_url: 'https://github.khronos.org/SPIRV-Registry/extensions/EXT/SPV_EXT_bfloat16_arithmetic.html'
+# CHECK-NEXT:   supported_capabilities:
+# CHECK-NEXT:     - id: 6226
+# CHECK-NEXT:       name: BFloat16ArithmeticEXT
+#
 # CHECK-NEXT: - name: SPV_EXT_optnone
 # CHECK-NEXT:   spec_url: 'https://github.khronos.org/SPIRV-Registry/extensions/EXT/SPV_EXT_optnone.html'
 # CHECK-NEXT:   supported_capabilities:

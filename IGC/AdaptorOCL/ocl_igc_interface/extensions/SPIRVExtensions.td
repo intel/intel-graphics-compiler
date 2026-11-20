@@ -449,11 +449,9 @@ def SPV_INTEL_bfloat16_arithmetic_experimental : ExperimentalExtension<
   AllPlatformsWithBF16Support
 >;
 
-// TODO: Promote to Extension once CI tests use SPV_EXT_bfloat16_arithmetic
-// and pass with it.
-def SPV_EXT_bfloat16_arithmetic_experimental : ExperimentalExtension<
+def SPV_EXT_bfloat16_arithmetic : Extension<
   "SPV_EXT_bfloat16_arithmetic",
-  [ CapabilityWithManualId<"BFloat16ArithmeticEXT", 6226> ],
+  [ Capability<"BFloat16ArithmeticEXT"> ],
   "https://github.khronos.org/SPIRV-Registry/extensions/EXT/SPV_EXT_bfloat16_arithmetic.html",
   AllPlatformsWithBF16Support
 >;
