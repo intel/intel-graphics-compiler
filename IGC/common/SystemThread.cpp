@@ -13,6 +13,8 @@ SPDX-License-Identifier: MIT
 #include "common/secure_mem.h"
 #include "common/debug/Dump.hpp"
 
+#include <mutex>
+
 #include "common/SIPKernels/Gen10SIPCSR.h"
 #include "common/SIPKernels/Gen10SIPCSRDebug.h"
 #include "common/SIPKernels/Gen10SIPDebug.h"
@@ -37,6 +39,8 @@ SPDX-License-Identifier: MIT
 #include "common/SIPKernels/wmtp/Xe3_PTL_config_2x6.h"
 #include "common/SIPKernels/Xe3PSIPDebug64b_config1.h"
 #include "common/SIPKernels/Xe3PSIPDebug64b_config2.h"
+#include "common/SIPKernels/Xe3PSIPDebug64b_config1_v3_1.h"
+#include "common/SIPKernels/Xe3PSIPDebug64b_config2_v3_1.h"
 #include "common/SIPKernels/Xe3PSIPDebugLegacy_config1.h"
 #include "common/SIPKernels/Xe3PSIPDebugLegacy_config2.h"
 #include "common/SIPKernels/wmtp/XE3P_wmtp_e64.h"
@@ -484,6 +488,10 @@ struct StateSaveAreaHeaderV3 Xe3PDebugHeaderV3 = {
          Xe3DebugSurfaceLayout::MSG_ELEMENTS *Xe3DebugSurfaceLayout::MSG_ELEMENT_SIZE * 8,
          Xe3DebugSurfaceLayout::MSG_ELEMENTS *Xe3DebugSurfaceLayout::MSG_ELEMENT_SIZE} // msg
     }};
+
+// FIFO head/tail split onto separate cachelines (minor 1 layout).
+struct StateSaveAreaHeaderV3_1 Xe3PDebugHeaderV3_1 = {
+    {"tssarea", 0, {3, 1, 0}, sizeof(StateSaveAreaHeaderV3_1) / 8, {0, 0, 0}}, {}};
 
 struct StateSaveAreaHeaderV3 Xe3PDebugHeaderV3_Legacy = {
     {"tssarea", 0, {3, 0, 0}, sizeof(StateSaveAreaHeaderV3) / 8, {0, 0, 0}}, // versionHeader
@@ -1365,6 +1373,10 @@ bool CSystemThread::CreateSystemThreadKernel(const IGC::CPlatform &platform, con
 
   // Create System Thread kernel program.
   if (success) {
+    // Keep shared header population and the output copy serialized.
+    static std::mutex sipHeaderMutex;
+    std::lock_guard<std::mutex> sipHeaderLock(sipHeaderMutex);
+
     CGenSystemInstructionKernelProgram *pKernelProgram = new CGenSystemInstructionKernelProgram(mode);
     success = pKernelProgram ? true : false;
     IGC_ASSERT(success);
@@ -1628,12 +1640,49 @@ void populateSIPKernelInfo(
          Xe3PDebugHeaderV3.regHeader.num_eus_per_subslice * Xe3PDebugHeaderV3.regHeader.num_threads_per_eu *
          Xe3PDebugHeaderV3.regHeader.state_save_size);
 
+    Xe3PDebugHeaderV3_1.regHeader = {};
+    Xe3PDebugHeaderV3_1.regHeader.num_slices = Xe3PDebugHeaderV3.regHeader.num_slices;
+    Xe3PDebugHeaderV3_1.regHeader.num_subslices_per_slice = Xe3PDebugHeaderV3.regHeader.num_subslices_per_slice;
+    Xe3PDebugHeaderV3_1.regHeader.num_eus_per_subslice = Xe3PDebugHeaderV3.regHeader.num_eus_per_subslice;
+    Xe3PDebugHeaderV3_1.regHeader.num_threads_per_eu = Xe3PDebugHeaderV3.regHeader.num_threads_per_eu;
+    if (sizeof(StateSaveAreaHeaderV3_1) % 16) {
+      Xe3PDebugHeaderV3_1.regHeader.state_area_offset = 16 - sizeof(StateSaveAreaHeaderV3_1) % 16;
+    }
+    Xe3PDebugHeaderV3_1.regHeader.state_save_size = Xe3PDebugHeaderV3.regHeader.state_save_size;
+    Xe3PDebugHeaderV3_1.regHeader.sr_magic_offset = Xe3PDebugHeaderV3.regHeader.sr_magic_offset;
+    Xe3PDebugHeaderV3_1.regHeader.fifo_offset = Xe3PDebugHeaderV3.regHeader.fifo_offset;
+    Xe3PDebugHeaderV3_1.regHeader.fifo_size = Xe3PDebugHeaderV3.regHeader.fifo_size;
+    Xe3PDebugHeaderV3_1.regHeader.sip_flags = SIP_FLAG_HEAPLESS;
+    Xe3PDebugHeaderV3_1.regHeader.grf = Xe3PDebugHeaderV3.regHeader.grf;
+    Xe3PDebugHeaderV3_1.regHeader.addr = Xe3PDebugHeaderV3.regHeader.addr;
+    Xe3PDebugHeaderV3_1.regHeader.flag = Xe3PDebugHeaderV3.regHeader.flag;
+    Xe3PDebugHeaderV3_1.regHeader.emask = Xe3PDebugHeaderV3.regHeader.emask;
+    Xe3PDebugHeaderV3_1.regHeader.sr = Xe3PDebugHeaderV3.regHeader.sr;
+    Xe3PDebugHeaderV3_1.regHeader.cr = Xe3PDebugHeaderV3.regHeader.cr;
+    Xe3PDebugHeaderV3_1.regHeader.notification = Xe3PDebugHeaderV3.regHeader.notification;
+    Xe3PDebugHeaderV3_1.regHeader.tdr = Xe3PDebugHeaderV3.regHeader.tdr;
+    Xe3PDebugHeaderV3_1.regHeader.acc = Xe3PDebugHeaderV3.regHeader.acc;
+    Xe3PDebugHeaderV3_1.regHeader.mme = Xe3PDebugHeaderV3.regHeader.mme;
+    Xe3PDebugHeaderV3_1.regHeader.ce = Xe3PDebugHeaderV3.regHeader.ce;
+    Xe3PDebugHeaderV3_1.regHeader.sp = Xe3PDebugHeaderV3.regHeader.sp;
+    Xe3PDebugHeaderV3_1.regHeader.cmd = Xe3PDebugHeaderV3.regHeader.cmd;
+    Xe3PDebugHeaderV3_1.regHeader.tm = Xe3PDebugHeaderV3.regHeader.tm;
+    Xe3PDebugHeaderV3_1.regHeader.fc = Xe3PDebugHeaderV3.regHeader.fc;
+    Xe3PDebugHeaderV3_1.regHeader.dbg = Xe3PDebugHeaderV3.regHeader.dbg;
+    Xe3PDebugHeaderV3_1.regHeader.ctx = Xe3PDebugHeaderV3.regHeader.ctx;
+    Xe3PDebugHeaderV3_1.regHeader.dbg_reg = Xe3PDebugHeaderV3.regHeader.dbg_reg;
+    Xe3PDebugHeaderV3_1.regHeader.scalar = Xe3PDebugHeaderV3.regHeader.scalar;
+    Xe3PDebugHeaderV3_1.regHeader.msg = Xe3PDebugHeaderV3.regHeader.msg;
+
     // Some of XE3P projects have 10 threads per eu and few 8 threads per eu
     // Based on number of threads, consider the config file
     if (Xe3PDebugHeaderV3.regHeader.num_threads_per_eu == 0xa) {
       SIPKernelInfo[XE3P_DEBUG_E64] =
           std::make_tuple((void *)&Xe3PSIPDebug64b_config2, (int)sizeof(Xe3PSIPDebug64b_config2),
                           (void *)&Xe3PDebugHeaderV3, (int)sizeof(Xe3PDebugHeaderV3));
+      SIPKernelInfo[XE3P_DEBUG_E64_V3_1] =
+          std::make_tuple((void *)&Xe3PSIPDebug64b_config2_v3_1, (int)sizeof(Xe3PSIPDebug64b_config2_v3_1),
+                          (void *)&Xe3PDebugHeaderV3_1, (int)sizeof(Xe3PDebugHeaderV3_1));
 
       SIPKernelInfo[XE3P_DEBUG_BINDLESS_LEGACY] =
           std::make_tuple((void *)&Xe3PSIPDebugLegacy_config2, (int)sizeof(Xe3PSIPDebugLegacy_config2),
@@ -1646,6 +1695,9 @@ void populateSIPKernelInfo(
       SIPKernelInfo[XE3P_DEBUG_E64] =
           std::make_tuple((void *)&Xe3PSIPDebug64b_config1, (int)sizeof(Xe3PSIPDebug64b_config1),
                           (void *)&Xe3PDebugHeaderV3, (int)sizeof(Xe3PDebugHeaderV3));
+      SIPKernelInfo[XE3P_DEBUG_E64_V3_1] =
+          std::make_tuple((void *)&Xe3PSIPDebug64b_config1_v3_1, (int)sizeof(Xe3PSIPDebug64b_config1_v3_1),
+                          (void *)&Xe3PDebugHeaderV3_1, (int)sizeof(Xe3PDebugHeaderV3_1));
 
       SIPKernelInfo[XE3P_DEBUG_BINDLESS_LEGACY] =
           std::make_tuple((void *)&Xe3PSIPDebugLegacy_config1, (int)sizeof(Xe3PSIPDebugLegacy_config1),
@@ -1847,7 +1899,7 @@ CGenSystemInstructionKernelProgram *CGenSystemInstructionKernelProgram::Create(c
     // with other XE3p products and has no unique render core family set.
     if (mode & SYSTEM_THREAD_MODE_DEBUG) {
         if (platform.getPlatformInfo().eProductFamily == IGFX_CRI) {
-          SIPIndex = XE3P_DEBUG_E64;
+          SIPIndex = XE3P_DEBUG_E64_V3_1;
         } else {
           SIPIndex = XE3PLPG_DEBUG_E64;
         }
