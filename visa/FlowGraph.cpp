@@ -21,6 +21,7 @@ SPDX-License-Identifier: MIT
 #include <iostream>
 #include <iterator>
 #include <random>
+#include <unordered_set>
 
 using namespace vISA;
 
@@ -2189,6 +2190,17 @@ void FlowGraph::removeRedundMov() {
   }
 }
 
+static void removeDuplicateBBs(BB_LIST &bbs) {
+  std::unordered_set<G4_BB *> seen;
+  for (auto it = bbs.begin(); it != bbs.end();) {
+    if (seen.insert(*it).second) {
+      ++it;
+    } else {
+      it = bbs.erase(it);
+    }
+  }
+}
+
 //
 // Remove any placeholder empty blocks that could have been inserted to aid
 // analysis
@@ -2225,8 +2237,8 @@ void FlowGraph::removeEmptyBlocks() {
         }
 
         // remove redundant succs and preds for the empty block
-        bb->Succs.unique();
-        bb->Preds.unique();
+        removeDuplicateBBs(bb->Succs);
+        removeDuplicateBBs(bb->Preds);
 
         for (auto predBB : bb->Preds) {
           //
@@ -2235,12 +2247,16 @@ void FlowGraph::removeEmptyBlocks() {
           //
           BB_LIST_ITER jt =
               std::find(predBB->Succs.begin(), predBB->Succs.end(), bb);
+          if (jt == predBB->Succs.end()) {
+            continue;
+          }
 
           for (auto succBB : bb->Succs) {
             predBB->Succs.insert(jt, succBB);
           }
           predBB->Succs.erase(jt);
-          predBB->Succs.unique();
+          predBB->Succs.remove(bb);
+          removeDuplicateBBs(predBB->Succs);
         }
 
         for (auto succBB : bb->Succs) {
@@ -2257,7 +2273,8 @@ void FlowGraph::removeEmptyBlocks() {
             }
 
             succBB->Preds.erase(kt);
-            succBB->Preds.unique();
+            succBB->Preds.remove(bb);
+            removeDuplicateBBs(succBB->Preds);
 
             //
             // Propagate the removed block's type to its unique successor.
