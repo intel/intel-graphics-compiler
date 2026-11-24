@@ -53,7 +53,11 @@ template <> struct DenseMapInfo<IGC::AllocationLivenessAnalyzer::LivenessData::E
 };
 } // namespace llvm
 
-void InlineRaytracing::getAdditionalAnalysisUsage(AnalysisUsage &AU) const { AU.addRequired<CodeGenContextWrapper>(); }
+void InlineRaytracing::getAnalysisUsage(AnalysisUsage &AU) const {
+  AU.addRequired<DominatorTreeWrapperPass>();
+  AU.addRequired<LoopInfoWrapperPass>();
+  AU.addRequired<CodeGenContextWrapper>();
+}
 
 bool InlineRaytracing::LowerAllocations(Function &F) {
   RTBuilder IRB(&*F.getEntryBlock().begin(), *m_pCGCtx);
@@ -763,10 +767,12 @@ void InlineRaytracing::LowerIntrinsics(Function &F) {
   });
 }
 
-InlineRaytracing::LivenessDataMap InlineRaytracing::AnalyzeLiveness(Function &F, DominatorTree &DT, LoopInfo &LI) {
+InlineRaytracing::LivenessDataMap InlineRaytracing::AnalyzeLiveness(const DominatorTree &DT, const LoopInfo &LI) {
+  AllocationLivenessAnalyzer liveness{DT, LI};
   LivenessDataMap data;
-  for (auto *I : m_Functions[CREATE_RQ_OBJECT]->users()) {
-    data.insert(std::make_pair(cast<Instruction>(I), ProcessInstruction(cast<Instruction>(I), DT, LI, std::nullopt)));
+  for (auto *user : m_Functions[CREATE_RQ_OBJECT]->users()) {
+    auto *I = cast<Instruction>(user);
+    data.insert(std::make_pair(I, liveness.ProcessInstruction(I)));
   }
 
   return data;
@@ -1117,7 +1123,7 @@ bool InlineRaytracing::runOnFunction(Function &F) {
   getAnalysis<LoopInfoWrapperPass>().runOnFunction(F);
   auto &LI = getAnalysis<LoopInfoWrapperPass>().getLoopInfo();
 
-  auto livenessData = AnalyzeLiveness(F, DT, LI);
+  auto livenessData = AnalyzeLiveness(DT, LI);
   AssignSlots(F, livenessData);
   HandleOptimizationsAndSpills(F, livenessData);
   LowerSlotAssignments(F);
@@ -1156,7 +1162,7 @@ IGC_INITIALIZE_PASS_END(InlineRaytracing, "igc-inline-raytracing", "Handle inlin
 
 char InlineRaytracing::ID = 0;
 
-InlineRaytracing::InlineRaytracing() : AllocationLivenessAnalyzer(ID) {
+InlineRaytracing::InlineRaytracing() : FunctionPass(ID) {
   initializeInlineRaytracingPass(*PassRegistry::getPassRegistry());
 }
 

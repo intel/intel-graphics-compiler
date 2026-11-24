@@ -186,6 +186,11 @@ static void ReplaceAllocas(const MergeAllocas::AllocaInfo &MergableAlloca, Funct
   }
 }
 
+void MergeAllocas::getAnalysisUsage(AnalysisUsage &AU) const {
+  AU.addRequired<DominatorTreeWrapperPass>();
+  AU.addRequired<LoopInfoWrapperPass>();
+}
+
 bool MergeAllocas::runOnFunction(Function &F) {
   if (skipFunction(F)) {
     return false;
@@ -199,13 +204,14 @@ bool MergeAllocas::runOnFunction(Function &F) {
   // so to avoid changing the logic, we create a backing storage for the liveness data objects
   // we should revisit this at some point to clean it up, but for now
   // we use std::list so it doesn't invalidate the references when inserting
+  using LivenessData = AllocationLivenessAnalyzer::LivenessData;
   std::list<LivenessData> storage;
 
   llvm::SmallVector<std::pair<llvm::Instruction *, LivenessData *>> ABLA;
 
-  const auto numBBs = F.size();
+  AllocationLivenessAnalyzer liveness{DT, LI};
   for (auto &I : make_filter_range(instructions(F), [](auto &I) { return isa<AllocaInst>(&I); })) {
-    storage.push_back(ProcessInstruction(&I, DT, LI, numBBs));
+    storage.push_back(liveness.ProcessInstruction(&I));
     ABLA.push_back(std::make_pair(&I, &storage.back()));
   }
 

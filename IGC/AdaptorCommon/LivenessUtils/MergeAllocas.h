@@ -20,7 +20,7 @@ class Function;
 } // namespace llvm
 
 namespace IGC {
-class MergeAllocas : public AllocationLivenessAnalyzer {
+class MergeAllocas : public llvm::FunctionPass {
 public:
   struct AllocaInfo {
     llvm::SmallVector<AllocaInfo *> nonOverlapingAllocas;
@@ -35,11 +35,11 @@ public:
     bool isUniform;
   };
 
-  MergeAllocas(char &pid) : AllocationLivenessAnalyzer(pid) {}
+  MergeAllocas(char &pid) : llvm::FunctionPass(pid) {}
 
   bool runOnFunction(llvm::Function &F) override;
   virtual bool skipInstruction(llvm::Function &F, AllocationLivenessAnalyzer::LivenessData &LD) = 0;
-  void getAdditionalAnalysisUsage(llvm::AnalysisUsage &AU) const override {};
+  void getAnalysisUsage(llvm::AnalysisUsage &AU) const override;
 
 private:
   std::vector<AllocaInfo> AllAllocasInfos;

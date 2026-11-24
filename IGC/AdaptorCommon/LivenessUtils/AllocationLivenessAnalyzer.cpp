@@ -7,7 +7,6 @@ SPDX-License-Identifier: MIT
 ============================= end_copyright_notice ===========================*/
 
 #include "AllocationLivenessAnalyzer.h"
-#include "Compiler/IGCPassSupport.h"
 #include "GenISAIntrinsics/GenIntrinsicInst.h"
 #include "common/igc_regkeys.hpp"
 #include "Probe/Assertion.h"
@@ -34,9 +33,15 @@ using namespace llvm;
 using namespace IGC;
 
 AllocationLivenessAnalyzer::LivenessData AllocationLivenessAnalyzer::ProcessInstruction(Instruction *I,
-                                                                                        DominatorTree &DT, LoopInfo &LI,
-                                                                                        std::optional<size_t> numBBs,
                                                                                         bool includeOrigin) {
+  auto *F = I->getFunction();
+  IGC_ASSERT(DT.getRoot() == &F->getEntryBlock());
+  if (BBToIndexMap.empty()) {
+    size_t index = 0;
+    for (auto &BB : *F)
+      BBToIndexMap[&BB] = index++;
+  }
+
   // static allocas are usually going to be in the entry block
   // that's a practice, but we only care about the last block that dominates all uses
   BasicBlock *commonDominator = includeOrigin ? I->getParent() : nullptr;
@@ -102,9 +107,18 @@ AllocationLivenessAnalyzer::LivenessData AllocationLivenessAnalyzer::ProcessInst
         }
       }
     } break;
-    case Instruction::Call:
-      implementCallSpecificBehavior(cast<CallInst>(II), use, worklist, allUsers, lifetimeLeakingUsers);
+    case Instruction::Call: {
+      auto *call = cast<CallInst>(II);
+      if (SkipCallHandling && SkipCallHandling(call))
+        break;
+
+      // Calling through a pointer does not capture it. Only data operands can be captured.
+      if (call->isDataOperand(use) && !call->doesNotCapture(use->getOperandNo()))
+        lifetimeLeakingUsers.insert(call);
+      if (call->getType()->isPointerTy())
+        addUsesFn(call->uses());
       break;
+    }
     case Instruction::Load:
       if (II->getType()->isPointerTy())
         addUsesFn(II->uses());
@@ -118,42 +132,8 @@ AllocationLivenessAnalyzer::LivenessData AllocationLivenessAnalyzer::ProcessInst
   if (includeOrigin)
     allUsers.insert(I);
 
-  auto *F = I->getFunction();
-  if (PerFunctionBBToIndexMap.count(F) == 0) {
-    initBBtoIndexMap(*F);
-  }
-  return {I,
-          std::move(allUsers),
-          LI,
-          DT,
-          PerFunctionBBToIndexMap[F],
-          numBBs.has_value() ? numBBs.value() : F->size(),
-          commonDominator,
-          std::move(lifetimeLeakingUsers),
-          isStoredToMemory};
-}
-
-void AllocationLivenessAnalyzer::getAnalysisUsage(llvm::AnalysisUsage &AU) const {
-  AU.addRequired<DominatorTreeWrapperPass>();
-  AU.addRequired<LoopInfoWrapperPass>();
-  getAdditionalAnalysisUsage(AU);
-}
-
-void AllocationLivenessAnalyzer::implementCallSpecificBehavior(CallInst *callI, Use *use, SmallVector<Use *> &worklist,
-                                                               SetVector<Instruction *> &allUsers,
-                                                               SetVector<Instruction *> &lifetimeLeakingUsers) {
-
-  // Only check doesNotCapture for valid data operands (args + bundle operands).
-  // If the use is the callee operand (e.g. indirect call via function pointer),
-  // calling through a pointer does not capture it.
-  if (callI->isDataOperand(use) && !callI->doesNotCapture(use->getOperandNo()))
-    lifetimeLeakingUsers.insert(callI);
-
-  if (callI->getType()->isPointerTy()) {
-
-    for (auto &use : callI->uses())
-      worklist.push_back(&use);
-  }
+  return {
+      I, std::move(allUsers), LI, DT, BBToIndexMap, commonDominator, std::move(lifetimeLeakingUsers), isStoredToMemory};
 }
 
 template <typename range, typename SetT, typename IterateFn, typename ContinueFn>
@@ -185,7 +165,7 @@ static inline void doWorkLoop(SmallVectorImpl<BasicBlock *> &worklist, SetT &bbS
 AllocationLivenessAnalyzer::LivenessData::LivenessData(Instruction *allocationInstruction,
                                                        SetVector<Instruction *> &&usersOfAllocation, const LoopInfo &LI,
                                                        const DominatorTree &DT, const BBToIndexMapT &bbToIndexMap,
-                                                       size_t numBBs, llvm::BasicBlock *userDominatorBlock,
+                                                       llvm::BasicBlock *userDominatorBlock,
                                                        SetVector<Instruction *> &&lifetimeLeakingUsers,
                                                        bool isStoredToMemory) {
   llvm::SmallSetVector<llvm::BasicBlock *, 16> bbInSet;
@@ -380,11 +360,11 @@ AllocationLivenessAnalyzer::LivenessData::LivenessData(Instruction *allocationIn
   }
 
   // Fill bitvectors for faster overlap checks
-  bbIn.resize(numBBs);
+  bbIn.resize(bbToIndexMap.size());
   for (auto *bb : bbInSet) {
     bbIn.set(bbToIndexMap.lookup(bb));
   }
-  bbOut.resize(numBBs);
+  bbOut.resize(bbToIndexMap.size());
   for (auto *bb : bbOutSet) {
     bbOut.set(bbToIndexMap.lookup(bb));
   }
@@ -410,13 +390,6 @@ unsigned AllocationLivenessAnalyzer::getBBIndex(const llvm::BasicBlock *BB) {
     ++index;
   }
   llvm_unreachable("BasicBlock not found in parent Function!");
-}
-
-void AllocationLivenessAnalyzer::initBBtoIndexMap(llvm::Function &F) {
-  size_t index = 0;
-  for (auto &BB : F) {
-    PerFunctionBBToIndexMap[&F][&BB] = index++;
-  }
 }
 
 bool AllocationLivenessAnalyzer::LivenessData::OverlapsWith(const LivenessData &LD) const {

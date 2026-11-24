@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT
 ============================= end_copyright_notice ===========================*/
 
 #include "../AdaptorCommon/LivenessUtils/AllocationLivenessAnalyzer.h"
+#include "llvm/Pass.h"
 #include "llvm/PassRegistry.h"
 #include "RTBuilder.h"
 #include "RTStackFormat.h"
@@ -23,18 +24,19 @@ class Value;
 
 namespace IGC {
 class CodeGenContext;
-class InlineRaytracing : public AllocationLivenessAnalyzer {
+class InlineRaytracing : public llvm::FunctionPass {
 public:
   static char ID;
 
   InlineRaytracing();
 
   bool runOnFunction(llvm::Function &F) override;
-  void getAdditionalAnalysisUsage(llvm::AnalysisUsage &AU) const override;
+  void getAnalysisUsage(llvm::AnalysisUsage &AU) const override;
 
   llvm::StringRef getPassName() const override { return "InlineRaytracing"; }
 
 private:
+  using LivenessData = AllocationLivenessAnalyzer::LivenessData;
   using LivenessDataMap = llvm::MapVector<llvm::Instruction *, LivenessData>;
   CodeGenContext *m_pCGCtx = nullptr;
   llvm::StructType *m_RQObjectType = nullptr;
@@ -43,7 +45,7 @@ private:
 
   void LowerIntrinsics(llvm::Function &F);
   bool LowerAllocations(llvm::Function &F);
-  LivenessDataMap AnalyzeLiveness(llvm::Function &F, llvm::DominatorTree &DT, llvm::LoopInfo &LI);
+  LivenessDataMap AnalyzeLiveness(const llvm::DominatorTree &DT, const llvm::LoopInfo &LI);
   void AssignSlots(llvm::Function &F, const LivenessDataMap &livenessDataMap);
   void HandleOptimizationsAndSpills(llvm::Function &F, LivenessDataMap &livenessDataMap);
   void LowerSlotAssignments(llvm::Function &F);
