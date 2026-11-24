@@ -907,7 +907,7 @@ public:
   const SIMDMode m_SimdMode;
   const ShaderDispatchMode m_ShaderDispatchMode;
   CShaderProgram::KernelShaderMap m_ownedShaders;
-  CShaderProgram::KernelShaderMap &m_shaders;
+  CShaderProgram::KernelShaderMap *const m_externalShaders = nullptr;
   CShader *m_currShader;
   CEncoder *m_encoder;
   const llvm::DataLayout *m_DL = nullptr;
@@ -929,6 +929,8 @@ public:
   inline void ContextSwitchShaderBody(bool last = true);
 
 private:
+  CShaderProgram::KernelShaderMap &getShaderMap() { return m_externalShaders ? *m_externalShaders : m_ownedShaders; }
+
   uint m_labelForDMaskJmp = 0;
 
   llvm::DenseMap<llvm::Instruction *, bool> instrMap;

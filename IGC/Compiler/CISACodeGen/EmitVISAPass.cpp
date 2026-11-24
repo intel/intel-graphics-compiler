@@ -167,9 +167,9 @@ IGC_INITIALIZE_PASS_END(EmitPass, PASS_FLAG, PASS_DESC, PASS_CFG_ONLY, PASS_ANAL
 
 // Note that the default ctor is intended to be used for opt testing only.
 EmitPass::EmitPass()
-    : FunctionPass(ID), m_SimdMode(SimdMode), m_ShaderDispatchMode(DispatchMode), m_shaders(m_ownedShaders),
-      m_currShader(nullptr), m_encoder(nullptr), m_canAbortOnSpill(AbortOnSpill),
-      m_roundingMode_FP(ERoundingMode::ROUND_TO_NEAREST_EVEN), m_roundingMode_FPCvtInt(ERoundingMode::ROUND_TO_ZERO),
+    : FunctionPass(ID), m_SimdMode(SimdMode), m_ShaderDispatchMode(DispatchMode), m_currShader(nullptr),
+      m_encoder(nullptr), m_canAbortOnSpill(AbortOnSpill), m_roundingMode_FP(ERoundingMode::ROUND_TO_NEAREST_EVEN),
+      m_roundingMode_FPCvtInt(ERoundingMode::ROUND_TO_ZERO),
       m_pSignature(nullptr),
       m_isDuplicate(false) {
   initializeEmitPassPass(*PassRegistry::getPassRegistry());
@@ -179,9 +179,10 @@ EmitPass::EmitPass()
 
 EmitPass::EmitPass(CShaderProgram::KernelShaderMap &shaders, SIMDMode mode, bool canAbortOnSpill,
                    ShaderDispatchMode shaderMode, PSSignature *pSignature)
-    : FunctionPass(ID), m_SimdMode(mode), m_ShaderDispatchMode(shaderMode), m_shaders(shaders), m_currShader(nullptr),
-      m_encoder(nullptr), m_canAbortOnSpill(canAbortOnSpill), m_roundingMode_FP(ERoundingMode::ROUND_TO_NEAREST_EVEN),
-      m_roundingMode_FPCvtInt(ERoundingMode::ROUND_TO_ZERO), m_pSignature(pSignature), m_isDuplicate(false) {
+    : FunctionPass(ID), m_SimdMode(mode), m_ShaderDispatchMode(shaderMode), m_externalShaders(&shaders),
+      m_currShader(nullptr), m_encoder(nullptr), m_canAbortOnSpill(canAbortOnSpill),
+      m_roundingMode_FP(ERoundingMode::ROUND_TO_NEAREST_EVEN), m_roundingMode_FPCvtInt(ERoundingMode::ROUND_TO_ZERO),
+      m_pSignature(pSignature), m_isDuplicate(false) {
   initializeEmitPassPass(*PassRegistry::getPassRegistry());
 }
 
@@ -460,8 +461,9 @@ bool EmitPass::setCurrentShader(llvm::Function *F) {
     Kernel = FG->getHead();
   }
 
-  auto Iter = m_shaders.find(Kernel);
-  if (Iter == m_shaders.end()) {
+  const auto &shaders = getShaderMap();
+  auto Iter = shaders.find(Kernel);
+  if (Iter == shaders.end()) {
     return false;
   }
   m_currShader = Iter->second->GetOrCreateShader(m_SimdMode, m_ShaderDispatchMode);
@@ -549,8 +551,8 @@ bool EmitPass::isSymbolTableRequired(llvm::Function *F) {
 
 void EmitPass::CreateKernelShaderMap(CodeGenContext *ctx, MetaDataUtils *pMdUtils, llvm::Function &F) {
   /* Moving CShaderProgram instantiation to EmitPass from codegen*/
-  // Instantiate CShaderProgram and create map only if m_shaders is empty
-  if (m_shaders.empty()) {
+  auto &shaders = getShaderMap();
+  if (shaders.empty()) {
     /* OpenCL shader */
     if (ctx->type == ShaderType::OPENCL_SHADER) {
       for (auto i = pMdUtils->begin_FunctionsInfo(), e = pMdUtils->end_FunctionsInfo(); i != e; ++i) {
@@ -560,8 +562,8 @@ void EmitPass::CreateKernelShaderMap(CodeGenContext *ctx, MetaDataUtils *pMdUtil
           continue;
 
         if (ctx->m_retryManager->kernelSet.empty() || ctx->m_retryManager->kernelSet.count(pFunc->getName().str())) {
-          m_shaders[pFunc] = new CShaderProgram(ctx, pFunc);
-          COMPILER_SHADER_STATS_INIT(m_shaders[pFunc]->m_shaderStats);
+          shaders[pFunc] = new CShaderProgram(ctx, pFunc);
+          COMPILER_SHADER_STATS_INIT(shaders[pFunc]->m_shaderStats);
         }
       }
     }
@@ -573,8 +575,8 @@ void EmitPass::CreateKernelShaderMap(CodeGenContext *ctx, MetaDataUtils *pMdUtil
         if (!isEntryFunc(pMdUtils, pFunc)) {
           continue;
         }
-        m_shaders[pFunc] = new CShaderProgram(ctx, pFunc);
-        COMPILER_SHADER_STATS_INIT(m_shaders[pFunc]->m_shaderStats);
+        shaders[pFunc] = new CShaderProgram(ctx, pFunc);
+        COMPILER_SHADER_STATS_INIT(shaders[pFunc]->m_shaderStats);
       }
     }
   }
@@ -681,8 +683,9 @@ bool EmitPass::runOnFunction(llvm::Function &F) {
   if ((IsStage1BestPerf(m_pCtx->m_CgFlag, m_pCtx->m_StagingCtx) || IGC_IS_FLAG_ENABLED(ForceBestSIMD)) &&
       m_SimdMode == SIMDMode::SIMD8) {
     /* Don't do SIMD8 if SIMD16 has no spill */
-    auto Iter = m_shaders.find(&F);
-    if (Iter == m_shaders.end()) {
+    const auto &shaders = getShaderMap();
+    auto Iter = shaders.find(&F);
+    if (Iter == shaders.end()) {
       return false;
     }
 
