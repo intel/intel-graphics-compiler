@@ -2316,6 +2316,10 @@ DECLARE_IGC_REGKEY(bool, EnablePrivMemNewSOAForScalarArrays, true,
                    "Enables new SOA algorithm also for scalar float/int arrays.", ALWAYS)
 DECLARE_IGC_REGKEY(bool, NewSOATransposeForOpenCL, true,
                    "If true, EnablePrivMemNewSOATranspose only applies to OpenCL kernels. For testing purpose", ALWAYS)
+DECLARE_IGC_REGKEY(bool, EnablePrivMemSiblingFrameReuse, true,
+                   "Lay out private memory of a function sub-group along its call DAG, so that subroutines that "
+                   "cannot be active at the same time (e.g. sibling callees) share frame offsets",
+                   ALWAYS)
 DECLARE_IGC_REGKEY(bool, EnableSelectOfAllocaPtrSplit, true,
                    "If true, enables splitting SELECT instruction containing pointers "
                    "where one operand is alloca-derived (load duplication / store branching). "

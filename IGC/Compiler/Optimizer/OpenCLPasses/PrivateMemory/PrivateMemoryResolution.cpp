@@ -539,9 +539,19 @@ bool PrivateMemoryResolution::runOnModule(llvm::Module &M) {
     // Map used to store child func's private memory for dynamic programming
     DenseMap<Function *, uint32_t> NestedPrivateMemMap;
 
+    // Only sub-group heads (kernels and stack-call functions) push a frame on
+    // the stack, sized to cover the allocas of their whole sub-group.
+    // Subroutines run in the frame of their head and get their arguments in
+    // registers, so they contribute only the frames of their stack callees.
+    auto OwnsStackFrame = [FGA](Function *F) {
+      Function *SubGrpHead = FGA->getSubGroupMap(F);
+      return !SubGrpHead || SubGrpHead == F;
+    };
+
     // lambda to recursively calculate the max private memory usage for each call path
     std::function<uint32_t(Function *)> AnalyzeCGPrivateMemUsage = [&AnalyzeCGPrivateMemUsage, &modMD, &CG, &DL, &Ctx,
-                                                                    &M, &NestedPrivateMemMap](Function *F) -> uint32_t {
+                                                                    &M, &NestedPrivateMemMap,
+                                                                    &OwnsStackFrame](Function *F) -> uint32_t {
       // Value already calculated
       auto iter = NestedPrivateMemMap.find(F);
       if (iter != NestedPrivateMemMap.end())
@@ -556,9 +566,12 @@ bool PrivateMemoryResolution::runOnModule(llvm::Module &M) {
       if (funcIt == modMD.FuncMD.end())
         return 0;
 
-      uint32_t currFuncPrivateMem = (uint32_t)(funcIt->second.privateMemoryPerWI);
-      // Add memory reserved for old FP.
-      currFuncPrivateMem += funcIt->second.prevFPOffset;
+      uint32_t currFuncPrivateMem = 0;
+      if (OwnsStackFrame(F)) {
+        currFuncPrivateMem = (uint32_t)(funcIt->second.privateMemoryPerWI);
+        // Add memory reserved for old FP.
+        currFuncPrivateMem += funcIt->second.prevFPOffset;
+      }
 
       CallGraphNode *Node = CG[F];
 
@@ -585,18 +598,20 @@ bool PrivateMemoryResolution::runOnModule(llvm::Module &M) {
         IGC_ASSERT(childF);
         // As a conservative measure, assume all stackcall args are stored on private memory
         uint32_t argSize = 0;
-        for (auto AI = childF->arg_begin(), AE = childF->arg_end(); AI != AE; ++AI) {
-          // Argument offsets are also OWORD aligned
-          auto aiTy = AI->getType();
+        if (OwnsStackFrame(childF)) {
+          for (auto AI = childF->arg_begin(), AE = childF->arg_end(); AI != AE; ++AI) {
+            // Argument offsets are also OWORD aligned
+            auto aiTy = AI->getType();
 
-          if (aiTy->isMetadataTy())
-            continue;
+            if (aiTy->isMetadataTy())
+              continue;
 
-          argSize += iSTD::Align(static_cast<DWORD>(DL.getTypeAllocSize(aiTy)), SIZE_OWORD);
-        }
-        // Also do it for return value
-        if (!childF->getReturnType()->isVoidTy()) {
-          argSize += iSTD::Align(static_cast<DWORD>(DL.getTypeAllocSize(childF->getReturnType())), SIZE_OWORD);
+            argSize += iSTD::Align(static_cast<DWORD>(DL.getTypeAllocSize(aiTy)), SIZE_OWORD);
+          }
+          // Also do it for return value
+          if (!childF->getReturnType()->isVoidTy()) {
+            argSize += iSTD::Align(static_cast<DWORD>(DL.getTypeAllocSize(childF->getReturnType())), SIZE_OWORD);
+          }
         }
 
         uint32_t childMem = AnalyzeCGPrivateMemUsage(childF);

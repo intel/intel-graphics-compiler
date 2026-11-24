@@ -114,6 +114,13 @@ private:
     }
   };
 
+  /// \brief Next free offsets in the uniform and non-uniform regions of a
+  /// private memory frame. Non-uniform offsets are per lane.
+  struct FrameCursor {
+    unsigned Uniform = 0;
+    uint64_t NonUniform = 0;
+  };
+
   /// \brief All allocas are stored in the following way:
   /// +---------------------------------------+
   /// | 1. uniform alloca                     |
@@ -187,7 +194,10 @@ private:
 
     static unsigned getSize(llvm::AllocaInst *AI, const llvm::DataLayout *DL);
 
-    void AssignAlloca(llvm::AllocaInst *AI, const llvm::DataLayout *DL, bool SupportsUniformPrivateMemory);
+    /// \brief Place AI at the aligned cursor, advance the cursor and grow
+    /// the frame described by MemoryDescription to cover it.
+    void AssignAlloca(llvm::AllocaInst *AI, const llvm::DataLayout *DL, bool SupportsUniformPrivateMemory,
+                      FrameCursor &Cursor);
 
     PrivateMemoryDescription *MemoryDescription;
 
@@ -228,8 +238,14 @@ private:
   /// \brief When function group analysis is available, visit group by group.
   void analyze(IGC::FunctionGroup *FG);
 
-  /// \brief Analyze individual functions.
-  void analyze(llvm::Function *F, PrivateMemoryDescription &memoryDescription);
+  /// \brief Lay out a sub-group frame along its direct call DAG, so that
+  /// functions that cannot be active at the same time share frame bytes.
+  bool analyzeSubGroupDAG(llvm::ArrayRef<llvm::AssertingVH<llvm::Function>> SubG,
+                          PrivateMemoryDescription &memoryDescription);
+
+  /// \brief Analyze individual functions. Allocas are placed starting at
+  /// Cursor, which is advanced past the function's allocas.
+  void analyze(llvm::Function *F, PrivateMemoryDescription &memoryDescription, FrameCursor &Cursor);
 };
 
 void initializeModuleAllocaAnalysisPass(llvm::PassRegistry &);

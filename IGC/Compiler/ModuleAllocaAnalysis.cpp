@@ -11,7 +11,14 @@ SPDX-License-Identifier: MIT
 #include "Compiler/MetaDataUtilsWrapper.h"
 #include "Compiler/IGCPassSupport.h"
 #include "Compiler/CISACodeGen/GenCodeGenModule.h"
+#include "common/LLVMWarningsPush.hpp"
+#include "llvm/ADT/SetVector.h"
+#include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/Support/Debug.h"
+#include "common/LLVMWarningsPop.hpp"
+
+#define DEBUG_TYPE "igc-module-alloca-analysis"
 
 using namespace llvm;
 
@@ -442,28 +449,117 @@ void ModuleAllocaAnalysis::analyze() {
         continue;
 
       PrivateMemoryDescription &MemoryDescription = MemoryDescriptions.emplace_back();
-      analyze(&F, MemoryDescription);
+      FrameCursor Cursor;
+      analyze(&F, MemoryDescription, Cursor);
     }
   }
 }
 
 void ModuleAllocaAnalysis::analyze(IGC::FunctionGroup *FG) {
   // Calculate the size of private-memory we need to allocate to
-  // every function-sub-group. Eache sub-group is led by a kernel or
-  // a stack-call function.
+  // every function-sub-group. Each sub-group is led by a kernel or
+  // a stack-call function. All functions in a sub-group share one frame,
+  // so every alloca of the sub-group gets an offset within that frame.
   // Note that the function order does affect the final total amount of
   // private memory due to possible alignment constraints.
   for (auto SubG : FG->Functions) {
     PrivateMemoryDescription &MemoryDescription = MemoryDescriptions.emplace_back();
+    if (IGC_IS_FLAG_ENABLED(EnablePrivMemSiblingFrameReuse) && analyzeSubGroupDAG(*SubG, MemoryDescription))
+      continue;
+
+    // Linear layout: every function of the sub-group gets a disjoint range.
+    FrameCursor Cursor;
     for (Function *F : *SubG) {
       if (F->empty())
         continue;
-      analyze(F, MemoryDescription);
+      analyze(F, MemoryDescription, Cursor);
     }
   }
 }
 
-void ModuleAllocaAnalysis::analyze(Function *F, PrivateMemoryDescription &MemoryDescription) {
+/// Report why the call-DAG layout cannot be used for a sub-group.
+static bool bailOutOfSiblingFrameReuse([[maybe_unused]] const Function *SubGHead, [[maybe_unused]] const Function *F,
+                                       [[maybe_unused]] const char *Reason) {
+  LLVM_DEBUG(dbgs() << "Sibling frame reuse disabled for sub-group " << SubGHead->getName() << ": " << F->getName()
+                    << " " << Reason << "\n");
+  return false;
+}
+
+bool ModuleAllocaAnalysis::analyzeSubGroupDAG(llvm::ArrayRef<llvm::AssertingVH<llvm::Function>> SubG,
+                                              PrivateMemoryDescription &MemoryDescription) {
+  // Lay out the sub-group frame along its direct call DAG: each function starts
+  // above the end of all its callers, so functions that are never active at the
+  // same time share frame bytes. Calls leaving the sub-group, inline asm and
+  // VLAs do not use this frame. If a non-head function has a caller outside the
+  // direct-call DAG (or none), keep the linear layout.
+  SmallVector<Function *, 16> SubGFuncs;
+  DenseMap<const Function *, unsigned> FuncIdx;
+  for (Function *F : SubG) {
+    if (!F || F->empty())
+      continue;
+    if (FuncIdx.try_emplace(F, int_cast<unsigned>(SubGFuncs.size())).second)
+      SubGFuncs.push_back(F);
+  }
+  // With a single function both layouts are identical.
+  if (SubGFuncs.size() <= 1)
+    return false;
+
+  Function *SubGHead = SubG.front();
+  auto bailOut = [SubGHead](const Function *F, const char *Reason) {
+    return bailOutOfSiblingFrameReuse(SubGHead, F, Reason);
+  };
+  if (SubGFuncs.front() != SubGHead)
+    return bailOut(SubGHead, "is not the first non-empty function of its sub-group");
+
+  const unsigned N = int_cast<unsigned>(SubGFuncs.size());
+  SmallVector<SmallSetVector<unsigned, 8>, 16> Callees(N);
+  SmallVector<unsigned, 16> InDegree(N, 0);
+  for (unsigned Idx = 1; Idx < N; ++Idx) {
+    Function *F = SubGFuncs[Idx];
+    for (const Use &U : F->uses()) {
+      const auto *CB = dyn_cast<CallBase>(U.getUser());
+      if (!CB || !CB->isCallee(&U))
+        return bailOut(F, "has a use that is not a direct call");
+      auto CallerIt = FuncIdx.find(CB->getFunction());
+      if (CallerIt == FuncIdx.end())
+        return bailOut(F, "is called from outside of its sub-group");
+      if (CallerIt->second == Idx)
+        return bailOut(F, "is recursive");
+      if (Callees[CallerIt->second].insert(Idx))
+        ++InDegree[Idx];
+    }
+    // A function without callers would be laid out at the start of the frame,
+    // overlapping the head.
+    if (InDegree[Idx] == 0)
+      return bailOut(F, "has no direct caller in its sub-group");
+  }
+
+  // Kahn's algorithm. The head is the only root.
+  SmallVector<unsigned, 16> TopoOrder;
+  TopoOrder.reserve(N);
+  TopoOrder.push_back(0);
+  for (size_t Pos = 0; Pos < TopoOrder.size(); ++Pos) {
+    for (unsigned Callee : Callees[TopoOrder[Pos]]) {
+      if (--InDegree[Callee] == 0)
+        TopoOrder.push_back(Callee);
+    }
+  }
+  if (TopoOrder.size() != N)
+    return bailOut(SubGHead, "has a call cycle in its sub-group");
+
+  SmallVector<FrameCursor, 16> Start(N);
+  for (unsigned Idx : TopoOrder) {
+    FrameCursor Cursor = Start[Idx];
+    analyze(SubGFuncs[Idx], MemoryDescription, Cursor);
+    for (unsigned Callee : Callees[Idx]) {
+      Start[Callee].Uniform = std::max(Start[Callee].Uniform, Cursor.Uniform);
+      Start[Callee].NonUniform = std::max(Start[Callee].NonUniform, Cursor.NonUniform);
+    }
+  }
+  return true;
+}
+
+void ModuleAllocaAnalysis::analyze(Function *F, PrivateMemoryDescription &MemoryDescription, FrameCursor &Cursor) {
   const DataLayout *DL = &M->getDataLayout();
 
   // Create alloca info even when there is no alloca, so that each function gets
@@ -489,7 +585,7 @@ void ModuleAllocaAnalysis::analyze(Function *F, PrivateMemoryDescription &Memory
   });
 
   for (auto AI : Allocas) {
-    AllocaInfo->AssignAlloca(AI, DL, SupportsUniformPrivateMemory);
+    AllocaInfo->AssignAlloca(AI, DL, SupportsUniformPrivateMemory, Cursor);
   }
 
   // Update collected allocas into the function alloca info object.
@@ -520,30 +616,31 @@ unsigned ModuleAllocaAnalysis::FunctionAllocaInfo::getSize(llvm::AllocaInst *AI,
 }
 
 void ModuleAllocaAnalysis::FunctionAllocaInfo::AssignAlloca(llvm::AllocaInst *AI, const llvm::DataLayout *DL,
-                                                            bool SupportsUniformPrivateMemory) {
+                                                            bool SupportsUniformPrivateMemory, FrameCursor &Cursor) {
   // Dynamic allocas are handled by stack-related instructions
   if (!isa<ConstantInt>(AI->getArraySize())) {
     AI->getParent()->getParent()->addFnAttr("hasVLA");
     return;
   }
   bool isUniform = AI->getMetadata("uniform") != nullptr;
+  unsigned Alignment = getAlignment(AI, DL);
   if (SupportsUniformPrivateMemory && isUniform) {
-    unsigned alignement = getAlignment(AI, DL);
     MemoryDescription->MaximumAlignmentForUniformAllocas =
-        std::max(MemoryDescription->MaximumAlignmentForUniformAllocas, alignement);
+        std::max(MemoryDescription->MaximumAlignmentForUniformAllocas, Alignment);
+    Cursor.Uniform = iSTD::Align(Cursor.Uniform, Alignment);
+    UniformAllocaDesc[AI] = Cursor.Uniform;
+    Cursor.Uniform += getSize(AI, DL);
     MemoryDescription->TotalSizeForUniformAllocas =
-        iSTD::Align(MemoryDescription->TotalSizeForUniformAllocas, alignement);
-    UniformAllocaDesc[AI] = MemoryDescription->TotalSizeForUniformAllocas;
-    MemoryDescription->TotalSizeForUniformAllocas += getSize(AI, DL);
+        std::max(MemoryDescription->TotalSizeForUniformAllocas, Cursor.Uniform);
   } else {
-    unsigned alignement = getAlignment(AI, DL);
     MemoryDescription->MaximumAlignmentForNonUniformAllocas =
-        std::max(MemoryDescription->MaximumAlignmentForNonUniformAllocas, alignement);
+        std::max(MemoryDescription->MaximumAlignmentForNonUniformAllocas, Alignment);
     unsigned stride = getSize(AI, DL);
+    Cursor.NonUniform = iSTD::Align(Cursor.NonUniform, static_cast<uint64_t>(Alignment));
+    NonUniformAllocaDesc[AI] = std::make_pair(int_cast<unsigned>(Cursor.NonUniform), stride);
+    Cursor.NonUniform += stride;
     MemoryDescription->TotalStrideForNonUniformAllocas =
-        iSTD::Align(MemoryDescription->TotalStrideForNonUniformAllocas, alignement);
-    NonUniformAllocaDesc[AI] = std::make_pair(MemoryDescription->TotalStrideForNonUniformAllocas, stride);
-    MemoryDescription->TotalStrideForNonUniformAllocas += stride;
+        std::max(MemoryDescription->TotalStrideForNonUniformAllocas, Cursor.NonUniform);
   }
 }
 
