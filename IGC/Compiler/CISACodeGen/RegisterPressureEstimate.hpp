@@ -30,6 +30,8 @@ See LICENSE.TXT for details.
 #include "Compiler/CISACodeGen/WIAnalysis.hpp"
 #include "Probe/Assertion.h"
 
+#include <map>
+
 namespace IGC {
 constexpr unsigned int SIMD_PRESSURE_MULTIPLIER = 8;
 
@@ -49,9 +51,7 @@ public:
   bool runOnFunction(llvm::Function &F) override;
 
   bool doFinalization(llvm::Module &F) override {
-    for (auto Item : m_pLiveRangePool)
-      delete Item;
-    m_pLiveRangePool.clear();
+    m_liveRanges.clear();
     return false;
   }
   /// \brief Describe a value is live at Begin and dead right after End.
@@ -109,33 +109,25 @@ public:
     llvm::SmallVector<Segment, 8> Segments;
   };
 
-  LiveRange *getOrCreateLiveRange(llvm::Value *V) {
-    auto Iter = m_pLiveRanges.find(V);
-    if (Iter != m_pLiveRanges.end()) {
-      return Iter->second;
-    }
-
-    auto Result = m_pLiveRanges.insert(std::make_pair(V, createLiveRange()));
-    return Result.first->second;
-  }
+  LiveRange *getOrCreateLiveRange(llvm::Value *V) { return &m_liveRanges[V]; }
 
   LiveRange *getLiveRangeOrNull(llvm::Value *V) {
-    auto Iter = m_pLiveRanges.find(V);
-    if (Iter != m_pLiveRanges.end()) {
-      return Iter->second;
+    auto Iter = m_liveRanges.find(V);
+    if (Iter != m_liveRanges.end()) {
+      return &Iter->second;
     }
     return nullptr;
   }
 
   void createLiveRange(llvm::Value *V) {
-    IGC_ASSERT(!m_pLiveRanges.count(V));
-    m_pLiveRanges[V] = createLiveRange();
+    IGC_ASSERT(!m_liveRanges.count(V));
+    m_liveRanges.try_emplace(V);
   }
 
   /// \brief Cleanup live ranges.
   void mergeLiveRanges() {
-    for (auto &Item : m_pLiveRanges) {
-      Item.second->sortAndMerge();
+    for (auto &Item : m_liveRanges) {
+      Item.second.sortAndMerge();
     }
   }
 
@@ -175,13 +167,12 @@ public:
   bool isAvailable() const { return m_available; }
 
   void clear(bool RemoveLR) {
-    for (auto &Item : m_pLiveRanges)
-      Item.second->Segments.clear();
-    if (RemoveLR)
-      m_pLiveRanges.clear();
-    for (auto Item : m_pLiveRangePool)
-      delete Item;
-    m_pLiveRangePool.clear();
+    if (RemoveLR) {
+      m_liveRanges.clear();
+      return;
+    }
+    for (auto &Item : m_liveRanges)
+      Item.second.Segments.clear();
   }
 
   unsigned getRegisterPressureForInstructionFromRPMap(unsigned number) const;
@@ -209,12 +200,6 @@ private:
     return simdness * nBytes;
   }
 
-  LiveRange *createLiveRange() {
-    LiveRange *LR = new LiveRange();
-    m_pLiveRangePool.push_back(LR);
-    return LR;
-  }
-
 private:
   const llvm::DataLayout *m_DL;
   /// The function being analyzed.
@@ -230,12 +215,10 @@ private:
   llvm::DenseMap<llvm::Value *, unsigned> m_pNumbers;
 
   /// The value to live range map.
-  std::map<llvm::Value *, LiveRange *> m_pLiveRanges;
+  std::map<llvm::Value *, LiveRange> m_liveRanges;
 
   /// To check if live range info is available
   bool m_available;
-
-  std::vector<LiveRange *> m_pLiveRangePool;
 
   /// the max assigned number for live-range
   unsigned int MaxAssignedNumber;

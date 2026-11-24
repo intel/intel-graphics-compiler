@@ -187,11 +187,11 @@ void RegisterPressureEstimate::LiveRange::dump() const { print(ods()); }
 
 void RegisterPressureEstimate::printLiveRanges(raw_ostream &OS) {
   OS << "\nLive ranges:";
-  for (auto &Item : m_pLiveRanges) {
+  for (auto &Item : m_liveRanges) {
     OS << "\n";
     Item.first->printAsOperand(OS);
     OS << ":\n";
-    Item.second->print(OS);
+    Item.second.print(OS);
     OS << "\n";
   }
 }
@@ -236,12 +236,12 @@ bool RegisterPressureEstimate::buildLiveIntervals(bool RemoveLR) {
   clear(RemoveLR);
 
   // Assign a number to arguments, basic blocks and instructions.
-  // build the live-range pool.
+  // Build the live ranges.
   assignNumbers();
 
   unsigned OverallEstimate = 0;
   // quick estimate
-  for (auto VI = m_pLiveRanges.begin(), VE = m_pLiveRanges.end(); VI != VE; ++VI) {
+  for (auto VI = m_liveRanges.begin(), VE = m_liveRanges.end(); VI != VE; ++VI) {
     auto V = VI->first;
     unsigned RangeStart = m_pNumbers[V];
     unsigned MaxRange = 0;
@@ -423,10 +423,10 @@ void RegisterPressureEstimate::buildRPMapPerInstruction() {
   }
 
   // Segments are sorted.
-  for (auto I = m_pLiveRanges.begin(), E = m_pLiveRanges.end(); I != E; ++I) {
+  for (auto I = m_liveRanges.begin(), E = m_liveRanges.end(); I != E; ++I) {
     Value *V = I->first;
     unsigned int pressure = getValueBytes(V);
-    for (auto &Seg : I->second->Segments) {
+    for (auto &Seg : I->second.Segments) {
       for (unsigned number = Seg.Begin; number < Seg.End; number++) {
         m_pRegisterPressureByInstruction[number] += pressure;
       }
@@ -449,8 +449,8 @@ unsigned RegisterPressureEstimate::getRegisterPressure(Instruction *Inst) const 
     unsigned Pressure = 0;
 
     // Segments are sorted.
-    for (auto I = m_pLiveRanges.begin(), E = m_pLiveRanges.end(); I != E; ++I) {
-      if (I->second->contains(N)) {
+    for (auto I = m_liveRanges.begin(), E = m_liveRanges.end(); I != E; ++I) {
+      if (I->second.contains(N)) {
         Value *V = I->first;
         Pressure += getValueBytes(V);
       }
