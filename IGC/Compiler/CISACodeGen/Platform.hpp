@@ -1555,6 +1555,9 @@ public:
 
   bool supports2dBlockTranspose64ByteWidth() const { return isCoreChildOf(IGFX_XE3P_CORE); }
   bool supports2dBlockPrefetch256Bytes() const { return isCoreChildOf(IGFX_XE3P_CORE); }
+  // Untyped 2D block surface restrictions are relaxed: base address DW aligned (instead of 64B),
+  // surface pitch a multiple of DW (instead of OWord and >= 64B), no 64B minimum surface width.
+  bool supports2dBlockRelaxedSurfaceAlignment() const { return isCoreChildOf(IGFX_XE3P_CORE); }
   bool supports2dBlockTransform64ElementsWidth() const { return isCoreChildOf(IGFX_XE2_HPG_CORE); }
   bool padsWithZerosSubGRF2dBlocks() const { return isCoreChildOf(IGFX_XE2_HPG_CORE); }
 
