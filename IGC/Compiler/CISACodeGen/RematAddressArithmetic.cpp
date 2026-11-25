@@ -373,26 +373,24 @@ static bool isAddressArithmetic(Instruction *I) {
 
 static bool hasKnownPrimitiveSize(Type *Ty) { return Ty->isIntOrIntVectorTy() || Ty->isFPOrFPVectorTy(); }
 
-// An instruction is "always profitable" to rematerialize, regardless of the
-// use-count heuristic, when cloning it does not increase live-value pressure:
-//   - a size-expanding unary cast (e.g. i16->i32 zext/sext, i16->float sitofp,
-//     float->double fpext): keep the narrow source value live and produce the
-//     wider value right next to the use.
-//   - a binary operator with at least one constant operand: the clone only
-//     keeps its non-constant operand(s) live.
-static bool isAlwaysProfitableToRemat(Instruction *I) {
-  if (auto *CI = dyn_cast<CastInst>(I)) {
-    Type *SrcTy = CI->getSrcTy();
-    Type *DstTy = CI->getDestTy();
-    if (!hasKnownPrimitiveSize(SrcTy) || !hasKnownPrimitiveSize(DstTy))
-      return false;
-    return DstTy->getPrimitiveSizeInBits() > SrcTy->getPrimitiveSizeInBits();
-  }
+// A size-expanding unary cast (e.g. i16->i32 zext/sext, i16->float sitofp,
+// float->double fpext): cloning keeps the narrow source value live and produces
+// the wider value right next to the use.
+static bool isWideningCast(Instruction *I) {
+  auto *CI = dyn_cast<CastInst>(I);
+  if (!CI)
+    return false;
+  Type *SrcTy = CI->getSrcTy();
+  Type *DstTy = CI->getDestTy();
+  return hasKnownPrimitiveSize(SrcTy) && hasKnownPrimitiveSize(DstTy) &&
+         DstTy->getPrimitiveSizeInBits() > SrcTy->getPrimitiveSizeInBits();
+}
 
-  if (auto *BO = dyn_cast<BinaryOperator>(I))
-    return (isa<Constant>(BO->getOperand(0)) || isa<Constant>(BO->getOperand(1)));
-
-  return false;
+// A binary operator with at least one constant operand: cloning only keeps its
+// non-constant operand(s) live. If no other chain uses I, cloning it will not increase live-value pressure.
+static bool isBinOpWithConstant(Instruction *I) {
+  auto *BO = dyn_cast<BinaryOperator>(I);
+  return BO && (isa<Constant>(BO->getOperand(0)) || isa<Constant>(BO->getOperand(1)));
 }
 
 void addToSetRemat(llvm::Instruction *Inst, CloneAddressArithmetic::RematSet &Set) {
@@ -483,6 +481,10 @@ CloneAddressArithmetic::RematChain CloneAddressArithmetic::collectRematChain(llv
 
   bool IsCmp = llvm::isa<CmpInst>(I);
   bool UseOnlyAlwaysProfitable = IsCmp;
+  // A constant binop is only profitable if no other seed's chain flows through it.
+  auto IsAlwaysProfitableToRemat = [this, I](Instruction *Op) {
+    return isWideningCast(Op) || (isBinOpWithConstant(Op) && FlowMap[Op] == Uses[I]);
+  };
 
   llvm::SmallVector<unsigned int, 4> StateVector;
   std::unordered_set<llvm::Instruction *> Explored;
@@ -509,7 +511,7 @@ CloneAddressArithmetic::RematChain CloneAddressArithmetic::collectRematChain(llv
       bool AddressArithmetic = isAddressArithmetic(Op);
       bool NotTooManyUses = FlowMap[Op] <= NumOfUsesLimit;
       bool NotExplored = !Explored.count(Op);
-      bool AlwaysProfitable = isAlwaysProfitableToRemat(Op);
+      bool AlwaysProfitable = IsAlwaysProfitableToRemat(Op);
       bool Eligible = SameBB && NotConstant && NotPHI && (NotTooManyUses || AlwaysProfitable) && AddressArithmetic &&
                       NotUniform && NotExplored;
       bool MultipleVariableOps = llvm::count_if(Op->operands(), [](Use &U) { return !isa<Constant>(U.get()); }) > 1;
