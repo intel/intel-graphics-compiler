@@ -103,6 +103,64 @@ void CodeGenPatternMatch::releaseMemory() {
   m_blocks = nullptr;
 }
 
+static bool feedsExtraPrecisionConsumer(const llvm::Instruction *I, unsigned Depth = 0) {
+  constexpr unsigned MaxFusionDepth = 4;
+  for (const llvm::User *U : I->users()) {
+    const auto *GII = dyn_cast<GenIntrinsicInst>(U);
+    if (GII && (GII->getIntrinsicID() == GenISAIntrinsic::GenISA_isat ||
+                GII->getIntrinsicID() == GenISAIntrinsic::GenISA_usat))
+      return true;
+    const auto *UI = llvm::dyn_cast<llvm::Instruction>(U);
+    if (!UI)
+      continue;
+    switch (UI->getOpcode()) {
+    case llvm::Instruction::AShr:
+    case llvm::Instruction::LShr:
+    case llvm::Instruction::SDiv:
+    case llvm::Instruction::UDiv:
+      return true;
+    case llvm::Instruction::Add:
+    case llvm::Instruction::Sub:
+    case llvm::Instruction::Mul:
+      if (Depth < MaxFusionDepth && feedsExtraPrecisionConsumer(UI, Depth + 1))
+        return true;
+      break;
+    default:
+      break;
+    }
+  }
+  return false;
+}
+
+static bool isWrapTransparentUser(const llvm::User *U) {
+  const auto *I = llvm::dyn_cast<llvm::Instruction>(U);
+  if (!I || feedsExtraPrecisionConsumer(I))
+    return false;
+  switch (I->getOpcode()) {
+  case llvm::Instruction::Add:
+  case llvm::Instruction::Sub:
+  case llvm::Instruction::ZExt:
+    return true;
+  case llvm::Instruction::Mul:
+    return I->getType()->getScalarSizeInBits() <= 32;
+  default:
+    return false;
+  }
+}
+
+bool canFoldIntAbsAsModifier(const llvm::IntrinsicInst *II) {
+  const auto *IntMinIsPoison = llvm::dyn_cast<llvm::ConstantInt>(II->getArgOperand(1));
+  if (IntMinIsPoison && IntMinIsPoison->isOne())
+    return true;
+  const llvm::Value *Src = II->getArgOperand(0);
+  llvm::KnownBits Known = llvm::computeKnownBits(Src, II->getModule()->getDataLayout());
+  llvm::APInt KnownLowOnes = Known.One;
+  KnownLowOnes.clearSignBit();
+  if (Known.Zero.isSignBitSet() || !KnownLowOnes.isZero())
+    return true;
+  return !II->use_empty() && llvm::all_of(II->users(), isWrapTransparentUser);
+}
+
 bool CodeGenPatternMatch::runOnFunction(llvm::Function &F) {
   m_ctx = getAnalysis<CodeGenContextWrapper>().getCodeGenContext();
 
@@ -2041,7 +2099,13 @@ bool CodeGenPatternMatch::MatchAbsNeg(llvm::Instruction &I) {
   [[maybe_unused]] bool match = false;
   e_modifier mod{};
   Value *source = nullptr;
-  if (GetModifier(I, mod, source)) {
+  auto *AbsInst = dyn_cast<IntrinsicInst>(&I);
+  bool IsAbsIntrinsic = AbsInst && AbsInst->getIntrinsicID() == Intrinsic::abs;
+  if (IsAbsIntrinsic) {
+    source = AbsInst->getOperand(0);
+    mod = EMOD_ABS;
+  }
+  if (IsAbsIntrinsic || GetModifier(I, mod, source)) {
     MovModifierPattern *pattern = new (m_allocator) MovModifierPattern();
     pattern->source = GetSource(source, mod, false, IsSourceOfSample(&I));
     pattern->useBfloatModifierEmu = I.getType()->getScalarType()->isBFloatTy() && !m_Platform.supportsPureBF();
@@ -7432,6 +7496,11 @@ static bool isIntegerAbs(SelectInst *SI, e_modifier &mod, Value *&source) {
   if (LHS != TVal)
     return false;
 
+  const auto *NegI = llvm::dyn_cast<llvm::BinaryOperator>(FVal);
+  bool IntMinIsPoison = NegI && NegI->hasNoSignedWrap();
+  if (!IntMinIsPoison && (SI->use_empty() || !llvm::all_of(SI->users(), isWrapTransparentUser)))
+    return false;
+
   source = TVal;
   mod = (IPred == ICmpInst::ICMP_SGT || IPred == ICmpInst::ICMP_SGE) ? EMOD_ABS : EMOD_NEGABS;
 
@@ -7448,6 +7517,8 @@ bool isAbs(llvm::Value *abs, e_modifier &mod, llvm::Value *&source) {
       return true;
     }
     if (intrinsicInst->getIntrinsicID() == Intrinsic::abs) {
+      if (!canFoldIntAbsAsModifier(intrinsicInst))
+        return false;
       source = intrinsicInst->getOperand(0);
       mod = EMOD_ABS;
       return true;

@@ -384,6 +384,7 @@ bool GetModifier(llvm::Value &modifier, e_modifier &mod, llvm::Value *&source);
 bool IsNegate(llvm::Instruction *modifier, llvm::Value *&negateSource);
 bool IsZero(llvm::Value *v);
 bool isAbs(llvm::Value *abs, e_modifier &mod, llvm::Value *&source);
+bool canFoldIntAbsAsModifier(const llvm::IntrinsicInst *II);
 bool isSat(llvm::Instruction *sat, llvm::Value *&source, bool &isUnsigned);
 bool isOne(llvm::Value *zero);
 bool isMinOrMax(llvm::Value *inst, llvm::Value *&source0, llvm::Value *&source1, bool &isMin, bool &isUnsigned);

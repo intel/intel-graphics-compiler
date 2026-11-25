@@ -10,6 +10,7 @@ SPDX-License-Identifier: MIT
 #include "Compiler/LegalizationPass.hpp"
 #include "Compiler/CodeGenPublic.h"
 #include "Compiler/CISACodeGen/helper.h"
+#include "Compiler/CISACodeGen/PatternMatchPass.hpp"
 #include "Compiler/IGCPassSupport.h"
 #include "Compiler/MetaDataApi/MetaDataApi.h"
 
@@ -2424,6 +2425,16 @@ void Legalization::visitIntrinsicInst(llvm::IntrinsicInst &I) {
     }
     IGC_ASSERT(nullptr != newValue);
     I.replaceAllUsesWith(newValue);
+    I.eraseFromParent();
+  } break;
+  case Intrinsic::abs: {
+    if (canFoldIntAbsAsModifier(&I))
+      break;
+    Value *Src = I.getArgOperand(0);
+    Value *IsNeg = Builder.CreateICmpSLT(Src, Constant::getNullValue(Src->getType()));
+    Value *Neg = Builder.CreateSub(Constant::getNullValue(Src->getType()), Src);
+    Value *Res = Builder.CreateSelect(IsNeg, Neg, Src);
+    I.replaceAllUsesWith(Res);
     I.eraseFromParent();
   } break;
   default:
