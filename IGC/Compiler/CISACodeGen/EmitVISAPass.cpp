@@ -17054,6 +17054,44 @@ bool EmitPass::mayHaveStoreLeavingDirtyL1(const Function &F) {
   return HasStore;
 }
 
+// Scope of a system release or acquire fence.
+LSC_SCOPE EmitPass::getSystemFenceScope(bool Acquire) const {
+  const CPlatform *Platform = m_currShader->m_Platform;
+  if (Platform->getPlatformInfo().eRenderCoreFamily == IGFX_XE_HPC_CORE)
+    return Acquire ? LSC_SCOPE_SYSACQ : LSC_SCOPE_SYSREL;
+  // DG2, MTL, ARL: no system scope, and .gpu flushes L3.
+  if (!Platform->isCoreChildOf(IGFX_XE2_HPG_CORE))
+    return LSC_SCOPE_GPU;
+  // Xe2, Xe3, or Xe3p+ in legacy heap mode (BASEADDR_DIS == 0): no .gpus or .sysacq.
+  // .sysrel flushes L2 on integrated parts; discrete parts have no .sysacq.
+  if (!Platform->isCoreChildOf(IGFX_XE3P_CORE) || !Platform->hasEfficient64bEnabled())
+    return Acquire && !Platform->isIntegratedGraphics() ? LSC_SCOPE_GPU : LSC_SCOPE_SYSREL;
+  // Integrated parts: NEO programs no fence page, and .gpus flushes L2 without it.
+  if (Platform->isIntegratedGraphics())
+    return LSC_SCOPE_GPUS;
+  return Acquire ? LSC_SCOPE_SYSACQ : LSC_SCOPE_SYSREL;
+}
+
+LSC_SCOPE EmitPass::getLegalLSCFenceScope(LSC_SFID Sfid, LSC_SCOPE Scope) const {
+  const CPlatform *Platform = m_currShader->m_Platform;
+  switch (Scope) {
+  case LSC_SCOPE_SYSREL:
+  case LSC_SCOPE_SYSACQ:
+    // System scopes exist only on the UGM port.
+    return Sfid == LSC_UGM ? getSystemFenceScope(Scope == LSC_SCOPE_SYSACQ) : LSC_SCOPE_GPU;
+  case LSC_SCOPE_GPUS:
+    return Platform->hasAllGPUsFenceScope() ? LSC_SCOPE_GPUS : LSC_SCOPE_GPU;
+  case LSC_SCOPE_GPU:
+    // On single-tile parts where a GPU-scope fence flushes L3 (DG2, MTL, ARL), device scope is Tile.
+    if (!Platform->hasMultiTile() && Platform->hasL3FlushOnGPUScopeInvalidate() &&
+        IGC_IS_FLAG_DISABLED(EnableGPUFenceScopeOnSingleTileGPUs))
+      return LSC_SCOPE_TILE;
+    return LSC_SCOPE_GPU;
+  default:
+    return Scope;
+  }
+}
+
 void EmitPass::emitMemoryFence(llvm::Instruction *inst) {
   static constexpr int ExpectedNumberOfBoolArguments = 8;
   static constexpr int ScopeArgumentNumber = 8;
@@ -17118,23 +17156,20 @@ void EmitPass::emitMemoryFence(llvm::Instruction *inst) {
     if (!Global_Mem_Fence && Scope >= LSC_SCOPE_LOCAL) {
       Scope = LSC_SCOPE_GROUP;
     }
+    bool IsAcqRel = L1_Evict && L1_Invalidate;
     // Skip L1 evict only when the default L1 store policy is known to leave no dirty data in L1,
     // i.e. it is neither write-back nor write-streaming. Keep it when the default does not set
     // the L1 policy, e.g. leaves it to state, and for fences wider than the work-group (its
     // work-items share one L1) when a store may have its own write-back or write-streaming policy.
-    if (L1_Evict && m_pCtx->type == ShaderType::OPENCL_SHADER) {
+    // Keep it for a system release on integrated parts: the GPU caches host memory past L1 there,
+    // and a fence with op none does not flush it at any scope. Evict and invalidate do, so a
+    // system acq_rel, which keeps invalidate, needs no evict.
+    bool IsIntegratedSystemRelease = Scope == LSC_SCOPE_SYSREL && m_currShader->m_Platform->isIntegratedGraphics();
+    if (L1_Evict && !IsIntegratedSystemRelease && m_pCtx->type == ShaderType::OPENCL_SHADER) {
       int StoreCacheDefault = m_pCtx->getModuleMetaData()->compOpt.StoreCacheDefault;
       if (auto L1 = getL1CacheControlFromDefault<StoreCacheControl>(StoreCacheDefault))
         L1_Evict = leavesDirtyL1(*L1) || (Scope > LSC_SCOPE_GROUP && mayHaveStoreLeavingDirtyL1(*inst->getFunction()));
     }
-    // Change the scope from `GPU` or wider to `Tile` on single-tile platforms
-    // to avoid L3 flush on DG2 and MTL and ARL.
-    if (Scope >= LSC_SCOPE_GPU && !m_currShader->m_Platform->hasMultiTile() &&
-        m_currShader->m_Platform->hasL3FlushOnGPUScopeInvalidate() &&
-        IGC_IS_FLAG_DISABLED(EnableGPUFenceScopeOnSingleTileGPUs)) {
-      Scope = LSC_SCOPE_TILE;
-    }
-
     // On some products cache is not flushed for scope < tile.
     if (Global_Mem_Fence && (L1_Invalidate || L1_Evict) && (Scope < LSC_SCOPE_TILE) &&
         (m_currShader->m_Platform->getPlatformInfo().eProductFamily == IGFX_DG2 ||
@@ -17149,7 +17184,24 @@ void EmitPass::emitMemoryFence(llvm::Instruction *inst) {
     if (inst->getMetadata("forceFlushNone") || sfid == LSC_SLM) {
       op = LSC_FENCE_OP_NONE;
     }
-    m_encoder->LSC_Fence(sfid, Scope, op);
+    LSC_SCOPE FenceScope = getLegalLSCFenceScope(sfid, Scope);
+    // acq_rel at system scope: one fence at the wider of the release and acquire scopes. Where the
+    // acquire is .sysacq, emit a separate release fence before it unless .sysacq also fences
+    // outbound writes (PVC).
+    if (Scope == LSC_SCOPE_SYSACQ && IsAcqRel) {
+      LSC_SCOPE ReleaseScope = getLegalLSCFenceScope(sfid, LSC_SCOPE_SYSREL);
+      if (FenceScope == LSC_SCOPE_SYSACQ) {
+        if (m_currShader->m_Platform->getPlatformInfo().eRenderCoreFamily != IGFX_XE_HPC_CORE) {
+          m_encoder->LSC_Fence(sfid, ReleaseScope, op == LSC_FENCE_OP_EVICT ? op : LSC_FENCE_OP_NONE);
+          m_encoder->Push();
+          if (op == LSC_FENCE_OP_EVICT)
+            op = LSC_FENCE_OP_INVALIDATE;
+        }
+      } else {
+        FenceScope = std::max(FenceScope, ReleaseScope);
+      }
+    }
+    m_encoder->LSC_Fence(sfid, FenceScope, op);
     m_encoder->Push();
     return;
   }
@@ -17184,13 +17236,7 @@ void EmitPass::emitTypedMemoryFence(llvm::Instruction *inst) {
 
   if (shouldGenerateLSC()) {
     auto flushOpt = getLSCMemoryFenceOp(true, L1_Invalidate, m_currShader->m_Platform->hasSamplerSupport());
-    LSC_SCOPE scope = LSC_SCOPE_GPU;
-    if (!m_currShader->m_Platform->hasMultiTile() && m_currShader->m_Platform->hasL3FlushOnGPUScopeInvalidate() &&
-        IGC_IS_FLAG_DISABLED(EnableGPUFenceScopeOnSingleTileGPUs)) {
-      scope = LSC_SCOPE_TILE;
-    }
-
-    m_encoder->LSC_Fence(LSC_TGM, scope, flushOpt);
+    m_encoder->LSC_Fence(LSC_TGM, getLegalLSCFenceScope(LSC_TGM, LSC_SCOPE_GPU), flushOpt);
     m_encoder->Push();
     if (m_currShader->m_Platform->hasSamplerSupport() && !m_currShader->m_Platform->supportsBGRATypedRead()) {
       emitFlushSamplerCache();
@@ -24989,20 +25035,7 @@ void EmitPass::emitLSCFence(llvm::GenIntrinsicInst *inst) {
     }*/
   }
 
-  if ((memoryPort != LSC_UGM) && (memoryPort != LSC_TGM) && (scope == LSC_SCOPE_SYSREL || scope == LSC_SCOPE_SYSACQ)) {
-    // Does this restriction apply also to LSC_UGML ?
-    IGC_ASSERT_EXIT_MESSAGE(0, "LSC system scope is available for UGM data-port only.");
-  }
-
-  // Change the scope from `GPU` to `Tile` on single-tile platforms to avoid L3
-  // flush on DG2 and MTL and ARL.
-  if (scope == LSC_SCOPE_GPU && !m_currShader->m_Platform->hasMultiTile() &&
-      m_currShader->m_Platform->hasL3FlushOnGPUScopeInvalidate() &&
-      IGC_IS_FLAG_DISABLED(EnableGPUFenceScopeOnSingleTileGPUs)) {
-    scope = LSC_SCOPE_TILE;
-  }
-
-  m_encoder->LSC_Fence(memoryPort, scope, flushType);
+  m_encoder->LSC_Fence(memoryPort, getLegalLSCFenceScope(memoryPort, scope), flushType);
   m_encoder->Push();
 }
 
@@ -25674,7 +25707,7 @@ void EmitPass::emitSystemMemoryFence(llvm::GenIntrinsicInst *inst) {
     // then emit the regular UGM fence
   }
 
-  m_encoder->LSC_Fence(LSC_UGM, LSC_SCOPE_SYSREL, LSC_FENCE_OP_EVICT);
+  m_encoder->LSC_Fence(LSC_UGM, getLegalLSCFenceScope(LSC_UGM, LSC_SCOPE_SYSREL), LSC_FENCE_OP_EVICT);
   m_encoder->Push();
 }
 
