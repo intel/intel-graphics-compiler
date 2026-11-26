@@ -602,6 +602,7 @@ private:
   bool isCompatible(const G4_Declare *testDcl,
                     const G4_Declare *biggerDcl) const;
   void buildInterferenceIncompatibleMask();
+  void updateAlignment();
   void buildInteferenceForCallSiteOrRetDeclare(std::vector<G4_Declare*>& dcls,
                                                MaskDeclares *mask);
   void buildInteferenceForCallsite(FuncInfo *func);
@@ -1455,6 +1456,9 @@ public:
 
 public:
   std::unique_ptr<VerifyAugmentation> verifyAugmentation;
+  // Set by augmentation when it's skipped as no BB is divergent.
+  bool augSkipped = false;
+  void runVerifyAugmentation();
   std::unique_ptr<RegChartDump> regChart;
   std::unique_ptr<SpillAnalysis> spillAnalysis;
   static bool useGenericAugAlign(PlatformGen gen) {

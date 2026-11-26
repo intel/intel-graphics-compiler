@@ -591,6 +591,10 @@ DEF_VISA_OPTION(vISA_NewAugmentation, ET_BOOL_TRUE, "-newaugmentation",
                 "USAGE: -newaugmentation "
                 "enable using augmentation with holes",
                 true)
+DEF_VISA_OPTION(vISA_AugSkipNonDivergent, ET_BOOL, "-noAugSkipNonDivergent",
+                "USAGE: -noAugSkipNonDivergent "
+                "run augmentation also when no BB is divergent",
+                true)
 DEF_VISA_OPTION(vISA_UseRelaxedDegree, ET_INT32, "-relaxedDegree",
                 "USAGE: -relaxedDegree <0|1|2>: 0 disable, 1 let vISA decide, "
                 "2 force enable",

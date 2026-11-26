@@ -3129,6 +3129,16 @@ int GlobalRA::getAlignFromAugBucket(G4_Declare *dcl) {
   return 0;
 }
 
+void GlobalRA::runVerifyAugmentation() {
+  if (augSkipped) {
+    std::cout << "Augmentation was skipped as there are no divergent "
+                 "branches, nothing to verify\n";
+    return;
+  }
+  assignRegForAliasDcl();
+  verifyAugmentation->verify();
+}
+
 void GlobalRA::augAlign() {
   // Update alignment of all GRF declares based on
   // augmentation bucket and platform.
@@ -6472,6 +6482,32 @@ void Augmentation::populateBBCache() {
   }
 }
 
+// Return true if program has a divergent block. If there is none, there's no
+// need to run augmentation as program has scalar control flow which
+// traditional liveness already computes correctly.
+static bool hasAnyDivergentBB(G4_Kernel &kernel) {
+  // Fused EU can disable channels without divergent control flow.
+  if (kernel.fg.builder->hasFusedEU())
+    return true;
+  for (G4_BB *bb : kernel.fg) {
+    if (bb->isDivergent())
+      return true;
+  }
+  return false;
+}
+
+#ifdef _DEBUG
+// Verify that program has no join if we skip augmentation.
+static void verifyNoJoin(G4_Kernel &kernel) {
+  for (G4_BB *bb : kernel.fg) {
+    for (G4_INST *inst : *bb) {
+      vISA_ASSERT(inst->opcode() != G4_join,
+                  "join found in a kernel without divergent BBs");
+    }
+  }
+}
+#endif
+
 void Augmentation::augmentIntfGraph() {
   const bool needs3DAugmentation =
       kernel.getInt32KernelAttr(Attributes::ATTR_Target) == VISA_3D &&
@@ -6481,6 +6517,21 @@ void Augmentation::augmentIntfGraph() {
   const bool needsAugmentation =
       (needs3DAugmentation || needsCmAugmentation) && kernel.fg.size() > 2;
   if (!needsAugmentation && !kernel.getOption(vISA_DumpRegChart)) {
+    return;
+  }
+
+  // Without divergent control flow augmentation isn't needed, so skip it.
+  gra.augSkipped = kernel.getOption(vISA_AugSkipNonDivergent) &&
+                   !hasAnyDivergentBB(kernel);
+  if (gra.augSkipped) {
+#ifdef _DEBUG
+    verifyNoJoin(kernel);
+#endif
+    // We don't need to update alignment and sub-reg alignment without
+    // augmentation. However, not doing so causes perf issues (e.g. relaxed
+    // degree applies only to even aligned variables), so update them anyway.
+    if (markNonDefaultMaskDef())
+      updateAlignment();
     return;
   }
 
@@ -6562,22 +6613,27 @@ void Augmentation::augmentIntfGraph() {
     // Perform linear scan to augment graph
     buildInterferenceIncompatibleMask();
 
-    if (liveAnalysis.livenessClass(G4_GRF) && !returnAddressOnlyCm) {
-      if ((GlobalRA::useGenericAugAlign(kernel.getPlatformGeneration()) &&
-           kernel.getSimdSize() >= kernel.numEltPerGRF<Type_UD>()) ||
-          (!GlobalRA::useGenericAugAlign(kernel.getPlatformGeneration()) &&
-           kernel.getSimdSize() > kernel.numEltPerGRF<Type_UD>())) {
-        // Set alignment of all GRF candidates
-        // to 2GRF except for NoMask variables
-        VISA_DEBUG_VERBOSE(std::cout
-                           << "Kernel size is SIMD" << kernel.getSimdSize()
-                           << " so updating all GRFs to aug align"
-                           << "\n");
-        gra.augAlign();
-      }
-      gra.updateSubRegAlignment(kernel.getGRFAlign());
-    }
+    updateAlignment();
   }
+}
+
+void Augmentation::updateAlignment() {
+  if (!liveAnalysis.livenessClass(G4_GRF) || returnAddressOnlyCm)
+    return;
+
+  if ((GlobalRA::useGenericAugAlign(kernel.getPlatformGeneration()) &&
+       kernel.getSimdSize() >= kernel.numEltPerGRF<Type_UD>()) ||
+      (!GlobalRA::useGenericAugAlign(kernel.getPlatformGeneration()) &&
+       kernel.getSimdSize() > kernel.numEltPerGRF<Type_UD>())) {
+    // Set alignment of all GRF candidates
+    // to 2GRF except for NoMask variables
+    VISA_DEBUG_VERBOSE(std::cout << "Kernel size is SIMD"
+                                 << kernel.getSimdSize()
+                                 << " so updating all GRFs to aug align"
+                                 << "\n");
+    gra.augAlign();
+  }
+  gra.updateSubRegAlignment(kernel.getGRFAlign());
 }
 
 void Interference::buildInterferenceWithLocalRA(G4_BB *bb) {
@@ -11782,10 +11838,8 @@ bool GlobalRA::hybridRA(LocalRA &lra) {
       addSaveRestoreCode(0);
     }
 
-    if (verifyAugmentation) {
-      assignRegForAliasDcl();
-      verifyAugmentation->verify();
-    }
+    if (verifyAugmentation)
+      runVerifyAugmentation();
   }
 
   kernel.setRAType(lra.doHybridBCR() ? RA_Type::HYBRID_BC_RA
@@ -13319,7 +13373,8 @@ int GlobalRA::coloringRegAlloc() {
         addSaveRestoreCode(localSpillAreaOwordSize);
       }
 
-      if (kernel.getOption(vISA_DumpRegChart)) {
+      // regChart is created by augmentation, which may be skipped.
+      if (kernel.getOption(vISA_DumpRegChart) && regChart) {
         assignRegForAliasDcl();
         // invoke before expanding spill/fill since
         // it modifies IR
@@ -13367,10 +13422,8 @@ int GlobalRA::coloringRegAlloc() {
         }
       }
 
-      if (verifyAugmentation) {
-        assignRegForAliasDcl();
-        verifyAugmentation->verify();
-      }
+      if (verifyAugmentation)
+        runVerifyAugmentation();
       break; // done
     }
   }
