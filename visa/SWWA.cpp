@@ -3664,90 +3664,177 @@ void Optimizer::mulMacRSWA() {
             (dstStrideInBytes % exChannelWidth == 0));
   };
 
-  G4_INST *prevInst = nullptr;
+  // Returns true if inst may be shot down (no channel enabled) while curInst
+  // still executes, i.e., inst may be skipped by HW and does not reliably
+  // break the src1 RS chain in front of curInst. flagChanged tells if a flag
+  // may have been written from inst (inclusive) to curInst (exclusive).
+  auto mayBeShotDownSeparately = [](G4_INST *inst, G4_INST *curInst,
+                                    bool flagChanged) {
+    G4_Predicate *instPred = inst->getPredicate();
+    if (instPred) {
+      // A predicated inst is shot down whenever curInst is, only if curInst
+      // has the same predicate and the flag is not changed in between.
+      G4_Predicate *curPred = curInst->getPredicate();
+      if (!curPred || flagChanged || !instPred->samePredicate(*curPred))
+        return true;
+      // With any/all predicate control, the flag bits checked depend on the
+      // execution size and mask offset.
+      if (instPred->getControl() != PRED_DEFAULT &&
+          (inst->getExecSize() != curInst->getExecSize() ||
+           inst->getMaskOffset() != curInst->getMaskOffset() ||
+           inst->isWriteEnableInst() != curInst->isWriteEnableInst()))
+        return true;
+    }
+    // An unpredicated NoMask inst is never shot down.
+    if (!instPred && inst->isWriteEnableInst())
+      return false;
+    if (!inst->isWriteEnableInst() && curInst->isWriteEnableInst())
+      return true;
+    // inst is not shot down whenever curInst executes only if inst's channels
+    // cover curInst's channels. A predicated NoMask inst checks the flag bits
+    // of its own channels only, so it needs the covering as well.
+    unsigned instStart = inst->getMaskOffset();
+    unsigned instEnd = instStart + inst->getExecSize();
+    unsigned curStart = curInst->getMaskOffset();
+    unsigned curEnd = curStart + curInst->getExecSize();
+    return !(instStart <= curStart && instEnd >= curEnd);
+  };
+
+  // Integer pipe instructions that may be the effective previous instruction
+  // of the current one in the RS chain, oldest first. The last entry is the
+  // previous integer pipe instruction in program order; earlier entries are
+  // reachable only if all the instructions after them may be shot down.
+  // Each entry also records flagDefCount before the instruction. To bound
+  // the search, at most MaxPrevInsts entries are kept; once older ones are
+  // dropped, reaching the oldest kept entry is treated as an issue.
+  constexpr size_t MaxPrevInsts = 16;
+  std::vector<std::pair<G4_INST *, unsigned>> prevInsts;
+  bool prevInstsDropped = false;
+  // Number of instructions that may write a flag so far. BB boundaries are
+  // counted too, as the flag may be changed on another path.
+  unsigned flagDefCount = 0;
   for (auto bb : fg) {
     INST_LIST_ITER ii = bb->begin();
+    flagDefCount++;
 
     while (ii != bb->end()) {
       G4_INST *inst = *ii;
+      unsigned instFlagDefCount = flagDefCount;
+      if (inst->writesFlag())
+        flagDefCount++;
 
       if (!inst->isIntegerPipeInstructionXe()) {
         ii++;
         continue;
       }
 
-      if (!prevInst) {
-        prevInst = inst;
-        ii++;
-        continue;
-      }
-
       uint8_t exChannelWidth = (uint8_t)TypeSize(inst->getExecType());
+      bool needDummyAdd = false;
+      int dummyAddImm = 0;
 
-      // Issue 1:
-      // MUL opcode class = {MUL, MAC}
-      // MACL opcode class = {MACL, MACH}
-      //
-      // Issue is present for MUL opcode class  OR MACL opcode class (both
-      // prev/current instruction should belong to the same opcode class)
-      // 1. prev instructions src1 has REGIONING/SCALAR
-      // 2. current instruction src1 is FLAT and shares the same src1 as prev
-      //
-      // instruction Issue is not present for below cases.
-      // 1. prev instruction is FLAT and current instruction has
-      // REGIONING/SCALAR
-      // 2. prev/current both are FLAT
-      // 3. prev/current both has REGIONING/SCALAR
-      // 4. One instruction is in MUL opcode class and the other instruction
-      // is in MACL opcode class
-      if (isBothMulClass(prevInst, inst) || isBothMaclClass(prevInst, inst)) {
-        G4_Operand *prevSrc1 = prevInst->getSrc(1);
-        G4_Operand *curSrc1 = inst->getSrc(1);
+      // Both issues need inst to be in MUL or MACL opcode class with a FLAT
+      // src1, so skip the search otherwise.
+      G4_Operand *curSrc1 = inst->getSrc(1);
+      bool mayHaveIssue =
+          (inst->opcode() == G4_mul || inst->opcode() == G4_mac ||
+           inst->opcode() == G4_mach) &&
+          curSrc1 && curSrc1->isGreg() && curSrc1->isSrcRegRegion() &&
+          curSrc1->asSrcRegRegion()->isFlatRegRegion(exChannelWidth,
+                                                     checkFlatRegRegionFunc);
 
-        if (prevSrc1 && prevSrc1->isGreg() && prevSrc1->isSrcRegRegion() &&
-            curSrc1 && curSrc1->isGreg() &&
-            curSrc1->isSrcRegRegion()) { // All regions
+      auto it = prevInsts.rbegin();
+      for (; mayHaveIssue && it != prevInsts.rend(); ++it) {
+        G4_INST *prevInst = it->first;
 
-          if (!prevSrc1->asSrcRegRegion()->isFlatRegRegion(
-                  exChannelWidth, checkFlatRegRegionFunc) &&
-              curSrc1->asSrcRegRegion()->isFlatRegRegion(
-                  exChannelWidth, checkFlatRegRegionFunc) &&
-              hasGRFOverlap(
-                  prevSrc1,
-                  curSrc1)) { // none flat vs flat regions, and overlap
-            // WorkAround: Insert dummy instruction that can break src1 RS
-            // chain between regioning MUL instruction and FLAT MULK
-            // instruction (IMMEDIATE operand can be used  for src1 to break
-            // the RS chain)
-            insertDummyAdd(bb, ii);
-          }
-        }
-      }
+        // Issue 1:
+        // MUL opcode class = {MUL, MAC}
+        // MACL opcode class = {MACL, MACH}
+        //
+        // Issue is present for MUL opcode class  OR MACL opcode class (both
+        // prev/current instruction should belong to the same opcode class)
+        // 1. prev instructions src1 has REGIONING/SCALAR
+        // 2. current instruction src1 is FLAT and shares the same src1 as prev
+        //
+        // instruction Issue is not present for below cases.
+        // 1. prev instruction is FLAT and current instruction has
+        // REGIONING/SCALAR
+        // 2. prev/current both are FLAT
+        // 3. prev/current both has REGIONING/SCALAR
+        // 4. One instruction is in MUL opcode class and the other instruction
+        // is in MACL opcode class
+        if (isBothMulClass(prevInst, inst) || isBothMaclClass(prevInst, inst)) {
+          G4_Operand *prevSrc1 = prevInst->getSrc(1);
 
-      // Issue 2
-      // prev.instruction is non-MUL opcode class instruction AND non-MACL
-      // opcode class instruction has(FLAT or Regioning / Scalar) src1 and
-      // current Instruction is MACL opcode class
-      // instruction AND has FLAT regioning AND shares the same src1 has the
-      // prev.instruction,
-      if (inst->opcode() == G4_mach) {
-        G4_Operand *prevSrc1 = prevInst->getSrc(1);
-        G4_Operand *curSrc1 = inst->getSrc(1);
+          if (prevSrc1 && prevSrc1->isGreg() &&
+              prevSrc1->isSrcRegRegion()) { // All regions
 
-        if (prevSrc1 && prevSrc1->isGreg() && prevSrc1->isSrcRegRegion() &&
-            curSrc1 && curSrc1->isGreg() && curSrc1->isSrcRegRegion()) {
-          if (prevInst->opcode() != G4_mach && prevInst->opcode() != G4_mul &&
-              prevInst->opcode() != G4_mac) {
-            if (curSrc1->asSrcRegRegion()->isFlatRegRegion(
+            if (!prevSrc1->asSrcRegRegion()->isFlatRegRegion(
                     exChannelWidth, checkFlatRegRegionFunc) &&
-                hasGRFOverlap(prevSrc1, curSrc1)) {
-              insertDummyAdd(bb, ii, 1);
+                hasGRFOverlap(
+                    prevSrc1,
+                    curSrc1)) { // none flat vs flat regions, and overlap
+              // WorkAround: Insert dummy instruction that can break src1 RS
+              // chain between regioning MUL instruction and FLAT MULK
+              // instruction (IMMEDIATE operand can be used  for src1 to break
+              // the RS chain)
+              needDummyAdd = true;
+              dummyAddImm = 0;
+              break;
             }
           }
         }
+
+        // Issue 2
+        // prev.instruction is non-MUL opcode class instruction AND non-MACL
+        // opcode class instruction has(FLAT or Regioning / Scalar) src1 and
+        // current Instruction is MACL opcode class
+        // instruction AND has FLAT regioning AND shares the same src1 has the
+        // prev.instruction,
+        if (inst->opcode() == G4_mach) {
+          G4_Operand *prevSrc1 = prevInst->getSrc(1);
+
+          if (prevSrc1 && prevSrc1->isGreg() && prevSrc1->isSrcRegRegion()) {
+            if (prevInst->opcode() != G4_mach && prevInst->opcode() != G4_mul &&
+                prevInst->opcode() != G4_mac) {
+              if (hasGRFOverlap(prevSrc1, curSrc1)) {
+                needDummyAdd = true;
+                dummyAddImm = 1;
+                break;
+              }
+            }
+          }
+        }
+
+        // If prevInst may be shot down while inst executes, the instruction
+        // in front of prevInst may be the effective previous one in HW.
+        if (!mayBeShotDownSeparately(prevInst, inst,
+                                     it->second != instFlagDefCount))
+          break;
       }
 
-      prevInst = inst;
+      // All the kept entries may be shot down, so a dropped one may be the
+      // effective previous instruction. Conservatively apply the WA.
+      if (mayHaveIssue && !needDummyAdd && it == prevInsts.rend() &&
+          prevInstsDropped)
+        needDummyAdd = true;
+
+      if (needDummyAdd) {
+        // The dummy add is NoMask and unpredicated, so it is never shot down
+        // and breaks the RS chain for all the earlier instructions.
+        insertDummyAdd(bb, ii, dummyAddImm);
+        prevInsts.clear();
+        prevInstsDropped = false;
+      } else if (!inst->getPredicate() && inst->isWriteEnableInst()) {
+        // inst is never shot down, so no earlier instruction can reach the
+        // later ones.
+        prevInsts.clear();
+        prevInstsDropped = false;
+      }
+      prevInsts.push_back({inst, instFlagDefCount});
+      if (prevInsts.size() > MaxPrevInsts) {
+        prevInsts.erase(prevInsts.begin());
+        prevInstsDropped = true;
+      }
       ii++;
     }
   }
