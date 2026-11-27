@@ -429,23 +429,38 @@ public:
     if (NoRetVal)
       return 0;
 
+    auto TypeSizeInBits = static_cast<int>(DL.getTypeSizeInBits(Type));
+    // EmitVISA gives a pointer its register size, which can be smaller than
+    // its DataLayout size, for example 32 bits for local memory.
+    if (Type->isPtrOrPtrVectorTy()) {
+      TypeSizeInBits = static_cast<int>(CShader::GetScalarTypeSizeInRegisterInBits(Type, *CTX));
+      if (auto *VecTy = dyn_cast<IGCLLVM::FixedVectorType>(Type))
+        TypeSizeInBits *= static_cast<int>(VecTy->getNumElements());
+    }
+
+    bool IsUniform = WI && WI->isUniform(V);
+    int Multiplier = IsUniform ? 1 : static_cast<int>(SIMD);
+    int SizeInBytes = TypeSizeInBits * Multiplier / 8;
+
     if (auto *Intr = dyn_cast<GenIntrinsicInst>(V)) {
       switch (Intr->getIntrinsicID()) {
       case GenISAIntrinsic::GenISA_ftobf:
-        // use the size of the input type, because bf is GRF-aligned
-        Type = Intr->getOperand(0)->getType();
+        // EmitVISA aligns every non-uniform variable to a GRF
+        // (CShader::GetNewVector), so any value smaller than a GRF takes a
+        // whole one. The estimate rounds only this result. Rounding every
+        // sub-GRF value would change the estimate of every kernel that has
+        // one, so it needs its own performance data.
+        if (!IsUniform)
+          return static_cast<unsigned int>(alignTo(SizeInBytes, RPE->registerSizeInBytes()));
         break;
+      case GenISAIntrinsic::GenISA_LSC2DBlockCreateAddrPayload:
+      case GenISAIntrinsic::GenISA_LSC2DBlockCopyAddrPayload:
+        // EmitVISA declares an address payload as 8 dwords aligned to a GRF.
+        return RPE->registerSizeInBytes();
       default:
         break;
       }
     }
-
-    auto TypeSizeInBits = static_cast<int>(DL.getTypeSizeInBits(Type));
-
-    int Multiplier = static_cast<int>(SIMD);
-    if (WI && WI->isUniform(V))
-      Multiplier = 1;
-    int SizeInBytes = TypeSizeInBits * Multiplier / 8;
     return SizeInBytes;
   }
 
@@ -628,8 +643,12 @@ public:
     PrintDump("\n\n");
     const int ReservedRegisters = C->get(SchedulingConfig::Option::ReservedRegisters);
     const int RegisterSize = static_cast<int>(RPE->registerSizeInBytes());
-    CurrentPressure =
-        static_cast<int32_t>(RPE->estimateSizeInBytes(BBCurrent, *F, SIMD, WI)) + ReservedRegisters * RegisterSize;
+    // Count the initial values with computeSizeInBytes, the size the block
+    // releases them at. IGCLivenessAnalysis sizes some values differently,
+    // for example a 2D block payload in SIMD32.
+    CurrentPressure = ReservedRegisters * RegisterSize;
+    for (Value *V : BBCurrent)
+      CurrentPressure += static_cast<int32_t>(computeSizeInBytes(V, SIMD, WI, *DL));
     PrintDump("Initial CurrentPressure: " << CurrentPressure << "\n");
     InitialPressureInRegisters = static_cast<int32_t>(RPE->bytesToRegisters(CurrentPressure));
     PrintDump("Initial CurrentPressure in registers: " << InitialPressureInRegisters << "\n\n");
