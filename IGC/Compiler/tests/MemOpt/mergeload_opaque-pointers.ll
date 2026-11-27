@@ -12,13 +12,14 @@ target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f3
 target triple = "spir64-unknown-unknown"
 
 define spir_kernel void @findCorners(ptr addrspace(1) %eigptr, <8 x i32> %r0, float %i15) {
-; CHECK:  %0 = load <3 x float>, ptr addrspace(1) %add.ptr20, align 4
-; CHECK:  %1 = extractelement <3 x float> %0, i32 0
-; CHECK:  %2 = extractelement <3 x float> %0, i32 1
-; CHECK:  %3 = extractelement <3 x float> %0, i32 2
+; Only the first two offsets are consecutive. %mul18 + 8 can wrap before sext.
+; CHECK:  %0 = load <2 x float>, ptr addrspace(1) %add.ptr20, align 4
+; CHECK:  %1 = extractelement <2 x float> %0, i32 0
+; CHECK:  %2 = extractelement <2 x float> %0, i32 1
 ; CHECK:  %i18 = call float @llvm.maxnum.f32(float %1, float %i15)
 ; CHECK:  %i20 = call float @llvm.maxnum.f32(float %2, float %i18)
-; CHECK:  %i22 = call float @llvm.maxnum.f32(float %3, float %i20)
+; CHECK:  %i21 = load float, ptr addrspace(1) %add.ptr36, align 4
+; CHECK:  %i22 = call float @llvm.maxnum.f32(float %i21, float %i20)
 entry:
   %i4 = extractelement <8 x i32> %r0, i64 0
   %inc = add nsw i32 %i4, 1

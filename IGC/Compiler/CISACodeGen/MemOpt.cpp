@@ -8,6 +8,7 @@ SPDX-License-Identifier: MIT
 
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/Analysis/InstructionSimplify.h>
+#include <llvm/Analysis/LazyValueInfo.h>
 #include <llvm/Analysis/ScalarEvolution.h>
 #include <llvm/Analysis/ScalarEvolutionExpressions.h>
 #include <llvm/Analysis/ValueTracking.h>
@@ -145,6 +146,7 @@ private:
     AU.addRequired<AAResultsWrapperPass>();
     AU.addRequired<TargetLibraryInfoWrapperPass>();
     AU.addRequired<ScalarEvolutionWrapperPass>();
+    AU.addRequired<LazyValueInfoWrapperPass>();
     AU.addRequired<WIAnalysis>();
   }
 
@@ -558,6 +560,7 @@ struct Term {
 
 struct SymbolicPointer {
   const Value *BasePtr;
+  unsigned BaseAddressSpace;
   int64_t Offset;
   SmallVector<Term, 8> Terms;
 
@@ -585,6 +588,7 @@ FunctionPass *IGC::createMemOptPass(bool AllowNegativeSymPtrsForLoad, bool Allow
 #define PASS_ANALYSIS false
 IGC_INITIALIZE_PASS_BEGIN(MemOpt, PASS_FLAG, PASS_DESC, PASS_CFG_ONLY, PASS_ANALYSIS)
 IGC_INITIALIZE_PASS_DEPENDENCY(ScalarEvolutionWrapperPass);
+IGC_INITIALIZE_PASS_DEPENDENCY(LazyValueInfoWrapperPass);
 IGC_INITIALIZE_PASS_DEPENDENCY(CodeGenContextWrapper)
 IGC_INITIALIZE_PASS_DEPENDENCY(MetaDataUtilsWrapper)
 IGC_INITIALIZE_PASS_DEPENDENCY(AAResultsWrapperPass)
@@ -1118,26 +1122,16 @@ std::optional<unsigned> MemOpt::chainedSelectAndPhis(Instruction *Inst, unsigned
 bool MemOpt::mergeLoad(ALoadInst &LeadingLoad, MemRefListTy::iterator aMI, MemRefListTy &MemRefs,
                        TrivialMemRefListTy &ToOpt) {
   MemRefListTy::iterator MI = aMI;
-  // For cases like the following:
-  //   ix0 = sext i32 a0 to i64
-  //   addr0 = gep base, i64 ix0
-  //
-  //   ix1 = sext i32 a1 to i64
-  //   addr1 = gep base, i64 ix1
-  // Since SCEV does not do well with sext/zext/longer expression on
-  // comparing addr0 with addr1, this function compares a0 with a1 instead.
-  // In doing so, it skip sext/zext and only on the last index (thus shorter
-  // expression). The condition for doing so is that if all indices are
-  // identical except the last one.
+  // If SCEV cannot subtract the addresses, compare the last indices before
+  // extension. All preceding indices must match, and the distance must survive extension.
   //
   // Return value:  byte offset to LeadLastIdx. Return 0 if unknown.
   auto getGEPIdxDiffIfAppliable = [this](const SCEV *&LeadLastIdx, ALoadInst &LeadLd, ALoadInst &NextLd) {
-    // Only handle single-index GEP for now.
     auto LeadGEP = dyn_cast<GetElementPtrInst>(LeadLd.getPointerOperand());
     auto NextGEP = dyn_cast<GetElementPtrInst>(NextLd.getPointerOperand());
     if (LeadGEP && NextGEP && LeadGEP->getPointerOperand() == NextGEP->getPointerOperand() &&
         LeadGEP->getNumIndices() == NextGEP->getNumIndices() && LeadLd.getType() == NextLd.getType() &&
-        LeadGEP->getResultElementType() == NextGEP->getResultElementType() && LeadGEP->getNumIndices() > 0) {
+        LeadGEP->getSourceElementType() == NextGEP->getSourceElementType() && LeadGEP->getNumIndices() > 0) {
       const int N = LeadGEP->getNumIndices();
       for (int i = 1; i < N; ++i) {
         // GEP  0:base, 1:1st_index, 2:2nd_index, ..., N:Nth_index
@@ -1171,16 +1165,37 @@ bool MemOpt::mergeLoad(ALoadInst &LeadingLoad, MemRefListTy::iterator aMI, MemRe
       CastInst *lastIx1 = dyn_cast<CastInst>(NextGEP->getOperand(N));
       if (lastIx0 && lastIx1 && lastIx0->getOpcode() == lastIx1->getOpcode() && isa<SExtInst, ZExtInst>(lastIx0) &&
           lastIx0->getType() == lastIx1->getType() && lastIx0->getSrcTy() == lastIx1->getSrcTy()) {
+        Value *A = lastIx0->getOperand(0);
+        Value *B = lastIx1->getOperand(0);
         if (!LeadLastIdx)
-          LeadLastIdx = SE->getSCEV(lastIx0->getOperand(0));
-        const SCEV *NextIdx = SE->getSCEV(lastIx1->getOperand(0));
+          LeadLastIdx = SE->getSCEV(A);
+        const SCEV *NextIdx = SE->getSCEV(B);
         auto Diff = dyn_cast<SCEVConstant>(SE->getMinusSCEV(NextIdx, LeadLastIdx));
         if (Diff) {
-          // This returns 16 for <3 x i32>, not 12!
-          uint32_t EltBytes = (uint32_t)DL->getTypeStoreSize(NextGEP->getResultElementType());
-
-          int64_t eltDiff = Diff->getValue()->getSExtValue();
-          return (int64_t)(eltDiff * EltBytes);
+          // A modular difference is a distance only if the narrow indices do not wrap.
+          const APInt &Delta = Diff->getAPInt();
+          if (isa<ZExtInst>(lastIx0)) {
+            //   %B = add i8 %A, 2              ; %A = 255 gives %B = 1
+            //   %lastIx0 = zext i8 %A to i64   ; first load starts at p[255]
+            //   %lastIx1 = zext i8 %B to i64   ; next load starts at p[1]
+            // For a +2 step, an unsigned lower bound of 2 on B rules out both wrapped results (0 and 1).
+            auto *Higher = Delta.isNegative() ? lastIx0 : lastIx1;
+            auto &LVI = getAnalysis<LazyValueInfoWrapperPass>().getLVI();
+            auto Range = LVI.getConstantRange(Higher->getOperand(0), Higher, /*UndefAllowed=*/false);
+            if (Range.getUnsignedMin().ult(Delta.abs()))
+              return int64_t(0);
+          } else {
+            //   %B = add i8 %A, 1              ; %A = 127 gives %B = -128
+            //   %lastIx0 = sext i8 %A to i64   ; first load starts at p[127]
+            //   %lastIx1 = sext i8 %B to i64   ; next load starts at p[-128]
+            // Proving signed A < B rules out this wrap for a positive step.
+            auto Pred = Delta.isNegative() ? ICmpInst::ICMP_SGT : ICmpInst::ICMP_SLT;
+            Value *Ordered = IGCLLVM::simplifyICmpInst(Pred, A, B, SimplifyQuery(*DL).getWithoutUndef());
+            if (Ordered != ConstantInt::getTrue(A->getContext()))
+              return int64_t(0);
+          }
+          uint64_t Stride = DL->getTypeAllocSize(NextGEP->getResultElementType());
+          return int64_t(Delta.getSExtValue() * Stride);
         }
       }
     }
@@ -2121,6 +2136,12 @@ class OrOperator : public ConcreteOperator<BinaryOperator, Instruction::Or> {
   OrOperator(const OrOperator &) = delete;
   OrOperator operator=(const OrOperator &) = delete;
   ~OrOperator() = delete;
+
+public:
+  ConstantInt *getDisjointMask(const DataLayout &DL) const {
+    auto *Mask = dyn_cast<ConstantInt>(getOperand(1));
+    return Mask && MaskedValueIsZero(getOperand(0), Mask->getValue(), DL) ? Mask : nullptr;
+  }
 };
 class BitCastOperator : public ConcreteOperator<Operator, Instruction::BitCast> {
   ~BitCastOperator() = delete;
@@ -2158,14 +2179,14 @@ bool MemOpt::canonicalizeGEP64(Instruction *I) const {
     // flags.
     auto BinOp = dyn_cast<OverflowingAdditiveOperator>(ExtOp->getOperand(0));
     if (!BinOp) {
+      //   %LHS = shl i32 3, 1
+      //   %OrOp = or i32 %LHS, 1
+      //   %ExtOp = zext i32 %OrOp to i64
       auto OrOp = dyn_cast<OrOperator>(ExtOp->getOperand(0));
-      if (!OrOp)
+      if (!OrOp || !OrOp->getDisjointMask(*DL))
         continue;
       Value *LHS = OrOp->getOperand(0);
       Value *RHS = OrOp->getOperand(1);
-      ConstantInt *RHSC = dyn_cast<ConstantInt>(RHS);
-      if (!RHSC || !MaskedValueIsZero(LHS, RHSC->getValue(), *DL))
-        continue;
       // Treat `or` as `add.nsw` or `add.nuw`.
       LHS = Builder.CreateCast(CastOpcode, LHS, IdxTy);
       RHS = Builder.CreateCast(CastOpcode, RHS, IdxTy);
@@ -2329,7 +2350,7 @@ bool SymbolicPointer::getConstantOffset(SymbolicPointer &Other, int64_t &Off) {
     return DiffCount;
   };
 
-  if (!BasePtr || !Other.BasePtr)
+  if (!BasePtr || !Other.BasePtr || BaseAddressSpace != Other.BaseAddressSpace)
     return true;
 
   if (BasePtr != Other.BasePtr && (!isa<ConstantPointerNull>(BasePtr) || !isa<ConstantPointerNull>(Other.BasePtr)))
@@ -2404,9 +2425,8 @@ bool SymbolicPointer::checkTerms(const Term *T, const Term *OtherT, int64_t &Off
   if (!T || !OtherT)
     return true;
 
-  // The shared symbolic part of both terms cancels only if it is scaled
-  // equally; otherwise the difference is runtime-dependent.
-  if (T->Scale != OtherT->Scale)
+  // The signed no-wrap checks below cannot justify a difference through zero-extension.
+  if (T->Scale != OtherT->Scale || T->Idx.getInt() != OtherT->Idx.getInt() || T->Idx.getInt() == EK_ZeroExt)
     return true;
 
   auto *Inst = dyn_cast<BinaryOperator>(T->Idx.getPointer());
@@ -2499,7 +2519,7 @@ Value *SymbolicPointer::getLinearExpression(Value *V, APInt &Scale, APInt &Offse
       case Instruction::Or:
         // X|C == X+C if all the bits in C are unset in X.  Otherwise we can't
         // analyze it.
-        if (!MaskedValueIsZero(BOp->getOperand(0), RHSC->getValue(), *DL))
+        if (!cast<OrOperator>(BOp)->getDisjointMask(*DL))
           break;
         // FALL THROUGH.
       case Instruction::Add:
@@ -2520,29 +2540,23 @@ Value *SymbolicPointer::getLinearExpression(Value *V, APInt &Scale, APInt &Offse
     }
   }
 
-  // Since GEP indices are sign extended anyway, we don't care about the high
-  // bits of a sign or zero extended value - just scales and offsets.  The
-  // extensions have to be consistent though.
-  if ((isa<SExtInst>(V) && Extension != EK_ZeroExt) || (isa<ZExtInst>(V) && Extension != EK_SignExt)) {
-    Value *CastOp = cast<CastInst>(V)->getOperand(0);
-    unsigned OldWidth = Scale.getBitWidth();
-    unsigned SmallWidth = (unsigned int)CastOp->getType()->getPrimitiveSizeInBits();
-    Scale = Scale.trunc(SmallWidth);
-    Offset = Offset.trunc(SmallWidth);
-    Extension = isa<SExtInst>(V) ? EK_SignExt : EK_ZeroExt;
-
-    Value *Result = getLinearExpression(CastOp, Scale, Offset, Extension, Depth + 1, DL);
-    Scale = Scale.zext(OldWidth);
-    if (Extension == EK_SignExt)
-      Offset = Offset.sext(OldWidth);
-    else
-      Offset = Offset.zext(OldWidth);
-
-    return Result;
-  }
-
   Scale = 1;
   Offset = 0;
+  if (auto *Ext = dyn_cast<ExtOperator>(V)) {
+    V = Ext->getOperand(0);
+    Extension = Ext->isSExt() ? EK_SignExt : EK_ZeroExt;
+    if (auto *Or = dyn_cast<OrOperator>(V)) {
+      if (auto *Mask = Or->getDisjointMask(*DL)) {
+        //   %V = and i8 %Index, 127        ; bit 7 is clear
+        //   %Or = or i8 %V, -128
+        //   %Ext.sext = sext i8 %Or to i64 ; %V - 128
+        //   %Ext.zext = zext i8 %Or to i64 ; %V + 128
+        unsigned Width = Offset.getBitWidth();
+        Offset = Ext->isSExt() ? Mask->getValue().sext(Width) : Mask->getValue().zext(Width);
+        V = Or->getOperand(0);
+      }
+    }
+  }
   return V;
 }
 
@@ -2556,6 +2570,7 @@ bool SymbolicPointer::decomposePointer(const Value *Ptr, SymbolicPointer &SymPtr
   SymPtr.Offset = 0;
   SymPtr.BasePtr = nullptr;
   do {
+    SymPtr.BaseAddressSpace = Ptr->getType()->getPointerAddressSpace();
     const Operator *Op = dyn_cast<Operator>(Ptr);
     if (!Op) {
       // The only non-operator case we can handle are GlobalAliases.
@@ -2585,19 +2600,28 @@ bool SymbolicPointer::decomposePointer(const Value *Ptr, SymbolicPointer &SymPtr
           continue;
         }
 
-      // IntToPtr is treated like gep(i8* 0, Src).
+      // A pointer-sized integer address can be treated like gep(i8* 0, Src).
       // TODO: Unify the common handling of IntToPtr & GEP into a single
       // routine.
       if (const IntToPtrOperator *I2POp = dyn_cast<IntToPtrOperator>(Op)) {
         PointerType *PtrTy = cast<PointerType>(I2POp->getType());
-        unsigned int ptrSize = pContext->getRegisterPointerSizeInBits(PtrTy->getAddressSpace());
+        unsigned AS = PtrTy->getAddressSpace();
+        unsigned PtrWidth = DL->getPointerSizeInBits(AS);
         Value *Src = I2POp->getOperand(0);
         Value *BasePtr = ConstantPointerNull::get(PtrTy);
 
         // Constant pointer.
         if (ConstantInt *CI = dyn_cast<ConstantInt>(Src)) {
-          SymPtr.Offset += CI->getSExtValue();
+          SymPtr.Offset += CI->getValue().zextOrTrunc(PtrWidth).getSExtValue();
           SymPtr.BasePtr = BasePtr;
+          return false;
+        }
+
+        unsigned Width = Src->getType()->getIntegerBitWidth();
+        if (Width < PtrWidth) {
+          //   %Src = add i32 -4, 4
+          //   %I2POp = inttoptr i32 %Src to ptr
+          SymPtr.BasePtr = Ptr;
           return false;
         }
 
@@ -2616,13 +2640,10 @@ bool SymbolicPointer::decomposePointer(const Value *Ptr, SymbolicPointer &SymPtr
 
         uint64_t Scale = 1;
         ExtensionKind Extension = EK_NotExtended;
-        unsigned Width = Src->getType()->getIntegerBitWidth();
-        if (ptrSize > Width)
-          Extension = EK_SignExt;
-
         APInt IndexScale(Width, 0), IndexOffset(Width, 0);
         Src = getLinearExpression(Src, IndexScale, IndexOffset, Extension, 0U, DL);
-        SymPtr.saveTerm(Src, IndexScale.getSExtValue(), Scale, IndexOffset.getSExtValue(), Extension, ptrSize);
+        SymPtr.saveTerm(Src, IndexScale.getSExtValue(), Scale, IndexOffset.getSExtValue(), Extension,
+                        pContext->getRegisterPointerSizeInBits(AS));
 
         Ptr = BasePtr;
       }
@@ -2673,6 +2694,15 @@ bool SymbolicPointer::decomposePointer(const Value *Ptr, SymbolicPointer &SymPtr
         continue;
       }
 
+      unsigned Width = Index->getType()->getIntegerBitWidth();
+      uint64_t Scale = DL->getTypeAllocSize(GTI.getIndexedType());
+      //   %Index = add i16 %A, -1                              ; -32768 wraps to 32767
+      //   %GEPOp = getelementptr i32, ptr %BasePtr, i16 %Index ; points to BasePtr[32767]
+      if (Width < DL->getIndexSizeInBits(GEPOp->getPointerAddressSpace())) {
+        SymPtr.saveTerm(Index, 1, Scale, 0, EK_SignExt, ptrSize);
+        continue;
+      }
+
       // In some cases the GEP might have indices that don't directly have a baseoffset
       // we need to dig deeper to find these
       std::vector<Value *> terms = {Index};
@@ -2685,16 +2715,8 @@ bool SymbolicPointer::decomposePointer(const Value *Ptr, SymbolicPointer &SymPtr
       }
 
       for (auto Ind : terms) {
-        uint64_t Scale = DL->getTypeAllocSize(GTI.getIndexedType());
-        ExtensionKind Extension = EK_NotExtended;
-
-        // If the integer type is smaller than the pointer size, it is implicitly
-        // sign extended to pointer size.
-        unsigned Width = Index->getType()->getIntegerBitWidth();
-        if (ptrSize > Width)
-          Extension = EK_SignExt;
-
         // Use getLinearExpression to decompose the index into a C1*V+C2 form.
+        ExtensionKind Extension = EK_NotExtended;
         APInt IndexScale(Width, 0), IndexOffset(Width, 0);
         Value *new_Ind = getLinearExpression(Ind, IndexScale, IndexOffset, Extension, 0U, DL);
 

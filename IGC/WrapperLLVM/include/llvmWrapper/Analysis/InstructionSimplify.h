@@ -30,8 +30,14 @@ using llvm::simplifyInstruction;
 inline llvm::Value *simplifyBinOp(unsigned Opcode, llvm::Value *LHS, llvm::Value *RHS, const llvm::SimplifyQuery &Q) {
   return llvm::SimplifyBinOp(Opcode, LHS, RHS, Q);
 }
+
+inline llvm::Value *simplifyICmpInst(llvm::CmpInst::Predicate Pred, llvm::Value *LHS, llvm::Value *RHS,
+                                     const llvm::SimplifyQuery &Q) {
+  return llvm::SimplifyICmpInst(Pred, LHS, RHS, Q);
+}
 #else
 using llvm::simplifyBinOp;
+using llvm::simplifyICmpInst;
 #endif
 
 inline llvm::Value *simplifyCall(llvm::CallBase *CI, const llvm::SimplifyQuery &Q) {
