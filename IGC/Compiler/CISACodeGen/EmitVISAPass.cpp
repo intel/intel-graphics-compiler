@@ -14344,6 +14344,12 @@ CVariable *EmitPass::ScanReducePrepareSrc(VISA_Type type, uint64_t identityValue
   return dst;
 }
 
+// Returns true if a scan/reduce op should read the shifted operand from src0. On some platforms (e.g. Xe3P) a
+// non-float src1 must be aligned with dst. Not for mul (src0 has the same limit), float and byte types.
+static bool shouldPutScanReduceShiftedOperandInSrc0(e_opcode op, VISA_Type type) {
+  return op != EOPCODE_MUL && CEncoder::IsIntegerType(type) && CEncoder::GetCISADataTypeSize(type) >= 2;
+}
+
 // Reduction all reduce helper: dst_lane{k} = src_lane{simd + k} OP src_lane{k},
 // k = 0..(simd-1)
 CVariable *EmitPass::ReductionReduceHelper(e_opcode op, VISA_Type type, SIMDMode simd, CVariable *src,
@@ -14382,7 +14388,7 @@ CVariable *EmitPass::ReductionReduceHelper(e_opcode op, VISA_Type type, SIMDMode
   if (!int64EmulationNeeded) {
     m_encoder->SetNoMask();
     m_encoder->SetSimdSize(simd);
-    m_encoder->SetSrcSubReg(1, numLanes(simd));
+    m_encoder->SetSrcSubReg(shouldPutScanReduceShiftedOperandInSrc0(op, type) ? 0 : 1, numLanes(simd));
     m_encoder->GenericAlu(op, temp, src, src);
     m_encoder->Push();
   } else {
@@ -15303,6 +15309,8 @@ void EmitPass::emitPreOrPostFixOp(e_opcode op, uint64_t identityValue, VISA_Type
     const bool is64bit = m_encoder->GetCISADataTypeSize(type) == 8;
     IGC_ASSERT_MESSAGE(!is64bit || (m_currShader->m_Platform->hasVector64bScan() && getGRFSize() == 64),
                        "64-bit type is not supported for this function");
+    // Read the shifted operand (subreg 1) from src0 in steps 2 and 3, see the comment below.
+    const bool swapSrcs = is64bit || shouldPutScanReduceShiftedOperandInSrc0(op, type);
 
     {
       uint numInst = is64bit ? 2 : 1;
@@ -15316,10 +15324,11 @@ void EmitPass::emitPreOrPostFixOp(e_opcode op, uint64_t identityValue, VISA_Type
       uint numInst = is64bit ? 2 : 1;
       auto simdSize = is64bit ? SIMDMode::SIMD4 : SIMDMode::SIMD8;
       const uint srcRegion[3] = {4, 1, 0};
-      // For 64-bit src1 must be aligned with dst (same subreg and stride), src0 is unrestricted. Swap the commutative
-      // sources, otherwise the vISA copies src1 and dst through temporaries.
-      CreateAlu(simdSize, numInst, pSrcsArr[0], pSrcsArr[0], pSrcsArr[0], (is64bit ? 1 : 2) /*src0 subreg*/,
-                srcRegion /*src0 region*/, (is64bit ? 2 : 1) /*src1 subreg*/, srcRegion /*src1 region*/,
+      // For 64-bit (and for integer types on some platforms, e.g. Xe3P) src1 must be aligned with dst (same subreg and
+      // stride), src0 is unrestricted. Swap the commutative sources, otherwise the vISA copies src1 and dst through
+      // temporaries.
+      CreateAlu(simdSize, numInst, pSrcsArr[0], pSrcsArr[0], pSrcsArr[0], (swapSrcs ? 1 : 2) /*src0 subreg*/,
+                srcRegion /*src0 region*/, (swapSrcs ? 2 : 1) /*src1 subreg*/, srcRegion /*src1 region*/,
                 2 /*dst subreg*/, 4 /*dst region*/);
     }
 
@@ -15327,8 +15336,8 @@ void EmitPass::emitPreOrPostFixOp(e_opcode op, uint64_t identityValue, VISA_Type
       uint numInst = is64bit ? 2 : 1;
       auto simdSize = is64bit ? SIMDMode::SIMD4 : SIMDMode::SIMD8;
       const uint srcRegion[3] = {4, 1, 0};
-      CreateAlu(simdSize, numInst, pSrcsArr[0], pSrcsArr[0], pSrcsArr[0], (is64bit ? 1 : 3) /*src0 subreg*/,
-                srcRegion /*src0 region*/, (is64bit ? 3 : 1) /*src1 subreg*/, srcRegion /*src1 region*/,
+      CreateAlu(simdSize, numInst, pSrcsArr[0], pSrcsArr[0], pSrcsArr[0], (swapSrcs ? 1 : 3) /*src0 subreg*/,
+                srcRegion /*src0 region*/, (swapSrcs ? 3 : 1) /*src1 subreg*/, srcRegion /*src1 region*/,
                 3 /*dst subreg*/, 4 /*dst region*/);
     }
 
@@ -15410,10 +15419,12 @@ void EmitPass::emitPreOrPostFixOp(e_opcode op, uint64_t identityValue, VISA_Type
                           ? SIMDMode::SIMD2
                           : SIMDMode::SIMD4;
       const uint srcRegion[3] = {4, 1, 0};
-      // See the comment in the SIMD32 code path: for 64-bit src1 must be aligned with dst.
+      // See the comment in the SIMD32 code path: for 64-bit (and integer types on some platforms) src1 must be
+      // aligned with dst.
       const bool is64bit = m_encoder->GetCISADataTypeSize(type) == 8 && m_currShader->m_Platform->hasVector64bScan();
-      CreateAlu(simdSize, numInst, pSrcsArr[i], pSrcsArr[i], pSrcsArr[i], (is64bit ? 1 : 2) /*src0 subreg*/,
-                srcRegion /*src0 region*/, (is64bit ? 2 : 1) /*src1 subreg*/, srcRegion /*src1 region*/,
+      const bool swapSrcs = is64bit || shouldPutScanReduceShiftedOperandInSrc0(op, type);
+      CreateAlu(simdSize, numInst, pSrcsArr[i], pSrcsArr[i], pSrcsArr[i], (swapSrcs ? 1 : 2) /*src0 subreg*/,
+                srcRegion /*src0 region*/, (swapSrcs ? 2 : 1) /*src1 subreg*/, srcRegion /*src1 region*/,
                 2 /*dst subreg*/, 4 /*dst region*/);
     }
 
@@ -15433,8 +15444,9 @@ void EmitPass::emitPreOrPostFixOp(e_opcode op, uint64_t identityValue, VISA_Type
                           : SIMDMode::SIMD4;
       const uint srcRegion[3] = {4, 1, 0};
       const bool is64bit = m_encoder->GetCISADataTypeSize(type) == 8 && m_currShader->m_Platform->hasVector64bScan();
-      CreateAlu(simdSize, numInst, pSrcsArr[i], pSrcsArr[i], pSrcsArr[i], (is64bit ? 1 : 3) /*src0 subreg*/,
-                srcRegion /*src0 region*/, (is64bit ? 3 : 1) /*src1 subreg*/, srcRegion /*src1 region*/,
+      const bool swapSrcs = is64bit || shouldPutScanReduceShiftedOperandInSrc0(op, type);
+      CreateAlu(simdSize, numInst, pSrcsArr[i], pSrcsArr[i], pSrcsArr[i], (swapSrcs ? 1 : 3) /*src0 subreg*/,
+                srcRegion /*src0 region*/, (swapSrcs ? 3 : 1) /*src1 subreg*/, srcRegion /*src1 region*/,
                 3 /*dst subreg*/, 4 /*dst region*/);
     }
 
@@ -23449,8 +23461,9 @@ void EmitPass::emitMaxReduce(llvm::GenIntrinsicInst *GII) {
       m_encoder->SetDstSubReg(dstOffset);
       m_encoder->SetDstRegion(2);
 
-      m_encoder->SetSrcSubReg(pairIndex, 0);  // even elements
-      m_encoder->SetSrcSubReg(!pairIndex, 1); // odd elements
+      // Read the element that is not aligned with dst from src0.
+      m_encoder->SetSrcSubReg(!pairIndex, 0); // even elements
+      m_encoder->SetSrcSubReg(pairIndex, 1);  // odd elements
       m_encoder->SetSrcRegion(0, 2, 1, 0);
       m_encoder->SetSrcRegion(1, 2, 1, 0);
 

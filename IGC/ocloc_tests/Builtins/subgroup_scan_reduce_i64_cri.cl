@@ -57,10 +57,10 @@ __attribute__((intel_reqd_sub_group_size(16))) kernel void scan_incl16(global lo
 __attribute__((intel_reqd_sub_group_size(32))) kernel void reduce_add32(global long *out, global long *in) {
   // CHECK-LABEL: .kernel "reduce_add32"
   // A halving tree 16 -> 8 -> 4 -> 2 -> 1 lanes, each level reading the previous one.
-  // CHECK: add (M1_NM, 16) [[D16:[A-z0-9_]+]](0,0)<1> [[S:[A-z0-9_]+]](0,0)<1;1,0> [[S]](2,0)<1;1,0>
-  // CHECK: add (M1_NM, 8) [[D8:[A-z0-9_]+]](0,0)<1> [[D16]](0,0)<1;1,0> [[D16]](1,0)<1;1,0>
-  // CHECK: add (M1_NM, 4) [[D4:[A-z0-9_]+]](0,0)<1> [[D8]](0,0)<1;1,0> [[D8]](0,4)<1;1,0>
-  // CHECK: add (M1_NM, 2) [[D2:[A-z0-9_]+]](0,0)<1> [[D4]](0,0)<1;1,0> [[D4]](0,2)<1;1,0>
+  // CHECK: add (M1_NM, 16) [[D16:[A-z0-9_]+]](0,0)<1> [[S:[A-z0-9_]+]](2,0)<1;1,0> [[S]](0,0)<1;1,0>
+  // CHECK: add (M1_NM, 8) [[D8:[A-z0-9_]+]](0,0)<1> [[D16]](1,0)<1;1,0> [[D16]](0,0)<1;1,0>
+  // CHECK: add (M1_NM, 4) [[D4:[A-z0-9_]+]](0,0)<1> [[D8]](0,4)<1;1,0> [[D8]](0,0)<1;1,0>
+  // CHECK: add (M1_NM, 2) [[D2:[A-z0-9_]+]](0,0)<1> [[D4]](0,2)<1;1,0> [[D4]](0,0)<1;1,0>
   // CHECK: add (M1_NM, 1) {{[A-z0-9_]+}}(0,0)<1> [[D2]](0,0)<0;1,0> [[D2]](0,1)<0;1,0>
   size_t i = get_global_id(0);
   out[i] = sub_group_reduce_add(in[i]);
@@ -69,9 +69,9 @@ __attribute__((intel_reqd_sub_group_size(32))) kernel void reduce_add32(global l
 __attribute__((intel_reqd_sub_group_size(16))) kernel void reduce_add16(global long *out, global long *in) {
   // CHECK-LABEL: .kernel "reduce_add16"
   // A halving tree 8 -> 4 -> 2 -> 1 lanes, each level reading the previous one.
-  // CHECK: add (M1_NM, 8) [[E8:[A-z0-9_]+]](0,0)<1> [[T:[A-z0-9_]+]](0,0)<1;1,0> [[T]](1,0)<1;1,0>
-  // CHECK: add (M1_NM, 4) [[E4:[A-z0-9_]+]](0,0)<1> [[E8]](0,0)<1;1,0> [[E8]](0,4)<1;1,0>
-  // CHECK: add (M1_NM, 2) [[E2:[A-z0-9_]+]](0,0)<1> [[E4]](0,0)<1;1,0> [[E4]](0,2)<1;1,0>
+  // CHECK: add (M1_NM, 8) [[E8:[A-z0-9_]+]](0,0)<1> [[T:[A-z0-9_]+]](1,0)<1;1,0> [[T]](0,0)<1;1,0>
+  // CHECK: add (M1_NM, 4) [[E4:[A-z0-9_]+]](0,0)<1> [[E8]](0,4)<1;1,0> [[E8]](0,0)<1;1,0>
+  // CHECK: add (M1_NM, 2) [[E2:[A-z0-9_]+]](0,0)<1> [[E4]](0,2)<1;1,0> [[E4]](0,0)<1;1,0>
   // CHECK: add (M1_NM, 1) {{[A-z0-9_]+}}(0,0)<1> [[E2]](0,0)<0;1,0> [[E2]](0,1)<0;1,0>
   size_t i = get_global_id(0);
   out[i] = sub_group_reduce_add(in[i]);
