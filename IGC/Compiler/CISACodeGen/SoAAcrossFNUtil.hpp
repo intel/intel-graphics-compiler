@@ -57,8 +57,8 @@ traceUsesToArgs(llvm::Value *Root, const llvm::SmallPtrSetImpl<llvm::Function *>
                 llvm::DenseMap<llvm::Argument *, std::optional<llvm::SmallVector<llvm::Argument *, 8>>> &ArgToArgCache,
                 bool AllowMerges = false);
 
-// Returns true if splitting a pointer merge rooted at AI is worthwhile, i.e. AI is a
-// large scalar array alloca that stands to benefit from SoA promotion.
+// Returns true if splitting a pointer merge rooted at AI is worthwhile, i.e. AI is a large scalar array alloca,
+// or with EnableAggressiveSOAPromotion a large struct alloca, that stands to benefit from SoA promotion.
 bool isWorthwhileForAlloca(llvm::AllocaInst *AI, const llvm::DataLayout &DL);
 
 // Collect the callee arguments that entry-block allocas of SoA-supported functions flow into

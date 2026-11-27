@@ -155,18 +155,19 @@ traceUsesToArgs(Value *Root, const SmallPtrSetImpl<Function *> &UnsupportedFns,
   return SmallVector<Argument *, 8>(RootArgs.begin(), RootArgs.end());
 }
 
-// Only target large scalar array allocas that stand to benefit from SoA promotion.
+// Only target large allocas that stand to benefit from SoA promotion: scalar arrays, and if
+// EnableAggressiveSOAPromotion is on, structs as well.
 // This avoids the IR explosion that would result from splitting every pointer merge.
 bool isWorthwhileForAlloca(AllocaInst *AI, const DataLayout &DL) {
   IGC_ASSERT(AI != nullptr);
   Type *AllocTy = AI->getAllocatedType();
-  // Only flat [N x T] of arithmetic T qualifies for the target pattern.
-  auto *ArrTy = dyn_cast<ArrayType>(AllocTy);
-  if (!ArrTy) {
-    return false;
-  }
-  Type *ETy = ArrTy->getElementType();
-  if (!ETy->isFloatingPointTy() && !ETy->isIntegerTy()) {
+  if (auto *ArrTy = dyn_cast<ArrayType>(AllocTy)) {
+    // Only flat [N x T] of arithmetic T qualifies for the target pattern.
+    Type *ETy = ArrTy->getElementType();
+    if (!ETy->isFloatingPointTy() && !ETy->isIntegerTy()) {
+      return false;
+    }
+  } else if (!AllocTy->isStructTy() || IGC_IS_FLAG_DISABLED(EnableAggressiveSOAPromotion)) {
     return false;
   }
   uint64_t Bytes = DL.getTypeAllocSize(AllocTy).getFixedValue();
