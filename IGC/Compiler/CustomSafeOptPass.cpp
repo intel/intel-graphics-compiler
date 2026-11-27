@@ -5405,17 +5405,13 @@ bool GenStrengthReduction::runOnFunction(Function &F) {
 // Check if this is a fdiv that allows reciprocal, and its divident is not known
 // to be 1.0.
 static bool isCandidateFDiv(Instruction *Inst) {
-  // Only floating points, and no vectors.
-  if (!Inst->getType()->isFloatingPointTy() || Inst->use_empty())
+  // Floating point scalars and vectors; IGCVectorizer may already have vectorized the fdivs.
+  if (!Inst->getType()->isFPOrFPVectorTy() || Inst->use_empty())
     return false;
 
   auto Op = dyn_cast<FPMathOperator>(Inst);
-  if (Op && Op->getOpcode() == Instruction::FDiv && Op->hasAllowReciprocal()) {
-    Value *Src0 = Op->getOperand(0);
-    if (auto CFP = dyn_cast<ConstantFP>(Src0))
-      return !CFP->isExactlyValue(1.0);
-    return true;
-  }
+  if (Op && Op->getOpcode() == Instruction::FDiv && Op->hasAllowReciprocal())
+    return !PatternMatch::match(Op->getOperand(0), PatternMatch::m_FPOne());
   return false;
 }
 
@@ -5497,11 +5493,9 @@ bool GenStrengthReduction::processInst(Instruction *Inst) {
       Instruction *I = dyn_cast<Instruction>(Val);
       if (I && I != Inst && I->getOpcode() == Instruction::FDiv && I->getOperand(1) == Src1 && isCandidateFDiv(I)) {
         // special case
-        if (ConstantFP *CF = dyn_cast<ConstantFP>(I->getOperand(0))) {
-          if (CF->isZero()) {
-            // Skip this one.
-            continue;
-          }
+        if (PatternMatch::match(I->getOperand(0), PatternMatch::m_AnyZeroFP())) {
+          // Skip this one.
+          continue;
         }
 
         // Found another 1/Src1. Insert Inv right after the def of Src1
@@ -5540,7 +5534,7 @@ bool GenStrengthReduction::processInst(Instruction *Inst) {
     }
 
     if (!Inv) {
-      if (Inst->getType()->isDoubleTy())
+      if (Inst->getType()->getScalarType()->isDoubleTy())
         return false;
 
       // Only a single use of 1 / Src1. Create Inv right before the use.
