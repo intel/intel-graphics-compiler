@@ -1726,10 +1726,15 @@ bool CodeLoopSinking::loopSink(Loop *L, LoopSinkMode Mode, unsigned TargetGRF) {
   // would be beneficial for small GRF, there still will be spills.
   // In this case there is a chance that just choosing
   // more GRF will be enough to eliminate spills and we would degrade performance
-  // if we sinked. So we rollback the changes if autoGRF is provided
+  // if we sinked. So we rollback the changes if autoGRF can still choose more GRF
+  bool AutoGRFCanGrow = false;
+  // vISA receives a fixed GRF number as TotalGRFNum, which turns automatic selection off.
+  if (CTX->isAutoGRFSelectionEnabled(F) && CTX->getNumGRFPerThread(false, F) == 0) {
+    auto Modes = CTX->platform.getMaxGRFVRTTable(CTX->getVRTGRFCeiling(), /*StaticModes=*/true);
+    AutoGRFCanGrow = !Modes.empty() && NGRF < static_cast<uint>(Modes.back().first);
+  }
   if (VRTGRFTargets.empty() && Mode == LoopSinkMode::SinkWhileRegpressureIsHigh && !AchievedNeededRegpressure &&
-      (NGRF <= 128 && CTX->isAutoGRFSelectionEnabled(F)) &&
-      MaxLoopPressure >= (NGRF + IGC_GET_FLAG_VALUE(LoopSinkRollbackThreshold))) {
+      AutoGRFCanGrow && MaxLoopPressure >= (NGRF + IGC_GET_FLAG_VALUE(LoopSinkRollbackThreshold))) {
     PrintDump(VerbosityLevel::Low, "AutoGRF is enabled and the needed regpressure is not achieved:\n");
     PrintDump(VerbosityLevel::Low, "New max loop pressure = " << MaxLoopPressure << "\n");
     PrintDump(VerbosityLevel::Low,

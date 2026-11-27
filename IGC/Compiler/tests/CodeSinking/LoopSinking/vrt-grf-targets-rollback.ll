@@ -17,6 +17,14 @@
 ; RUN: igc_opt --opaque-pointers -platformPtl --regkey LoopSinkUseVRTTargets=0 --regkey DumpLoopSink=1 \
 ; RUN:   --regkey PrintToConsole=1 --regkey CodeLoopSinkingMinSize=10 --basic-aa --igc-code-loop-sinking -S %s 2>&1 \
 ; RUN:   | FileCheck %s --check-prefixes=BUDGET128,NOSINK
+; RUN: igc_opt --opaque-pointers -platformCri --regkey EnableEfficient64b=1 --regkey LoopSinkUseVRTTargets=0 \
+; RUN:   --regkey DumpLoopSink=1 --regkey PrintToConsole=1 --regkey CodeLoopSinkingMinSize=10 --basic-aa \
+; RUN:   --igc-code-loop-sinking -S %s 2>&1 \
+; RUN:   | FileCheck %s --check-prefixes=BUDGET192,NOSINK
+; RUN: igc_opt --opaque-pointers -platformCri --regkey EnableEfficient64b=1 --regkey LoopSinkUseVRTTargets=0 \
+; RUN:   --regkey ForceVRTGRFCeiling=192 --regkey DumpLoopSink=1 --regkey PrintToConsole=1 \
+; RUN:   --regkey CodeLoopSinkingMinSize=10 --basic-aa --igc-code-loop-sinking -S %s 2>&1 \
+; RUN:   | FileCheck %s --check-prefixes=CEILING192,SINK
 ;
 ; Loop sinking on a VRT platform with automatic GRF selection keeps the result
 ; only if the loop pressure reaches a VRT budget with more threads per EU, or
@@ -35,6 +43,13 @@
 ; the 256-GRF budget, so the sinking is kept, although it does not reach the
 ; 128-GRF target. With the regkey disabled, the pass plans for 128 GRFs and
 ; reverts the same sinking because it ends far above 128 GRFs.
+;
+; With the regkey disabled on CRI, the pass plans for the default 192 GRFs.
+; The sinking ends far above 192 GRFs, and automatic selection can still pick
+; 512 GRFs, which the loop fits before sinking, so the sinking is reverted.
+; With a 192-GRF ceiling, automatic selection cannot pick more GRFs, so the
+; sinking is kept. Both runs enable efficient 64-bit addressing, like the first
+; CRI run.
 ;
 ; CRI: Checking loop with preheader ph:
 ; CRI: VRT threads per EU at the loop pressure = 4
@@ -61,6 +76,19 @@
 ; BUDGET128: >> Sinking in the loop with preheader ph
 ; BUDGET128-NEXT: Targeting new own regpressure in the loop = 118
 ; BUDGET128: >> Reverting the changes.
+;
+; BUDGET192: Checking loop with preheader ph:
+; BUDGET192-NEXT: Threshold to sink = 222
+; BUDGET192: >> Sinking in the loop with preheader ph
+; BUDGET192-NEXT: Targeting new own regpressure in the loop = 182
+; BUDGET192: AutoGRF is enabled and the needed regpressure is not achieved:
+; BUDGET192: >> Reverting the changes.
+;
+; CEILING192: Checking loop with preheader ph:
+; CEILING192-NEXT: Threshold to sink = 222
+; CEILING192: >> Sinking in the loop with preheader ph
+; CEILING192-NEXT: Targeting new own regpressure in the loop = 182
+; CEILING192-NOT: Reverting the changes
 ;
 ; SINK-LABEL: define spir_kernel void @vrt_rollback(
 ; SINK-LABEL: {{^}}ph:
