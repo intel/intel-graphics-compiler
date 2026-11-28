@@ -9,7 +9,6 @@ SPDX-License-Identifier: MIT
 #include "PromoteSubByte.h"
 #include "Compiler/IGCPassSupport.h"
 #include "GenISAIntrinsics/GenIntrinsicInst.h"
-#include "PreprocessSPVIR.h"
 #include "BiFManager/BiFManagerHandler.hpp"
 #include "llvmWrapper/IR/DerivedTypes.h"
 #include "llvmWrapper/IR/Instructions.h"
@@ -597,8 +596,15 @@ template <typename T> void PromoteSubByte::setPromotedAttributes(T *newCallOrFun
   }
 }
 
+static bool isSPVIR(StringRef funcName) {
+  bool is_regular_pattern = Regex("_Z[0-9]+__spirv_[A-Z].*").match(funcName);
+  bool is_eis_pattern = Regex("_Z[0-9]+__spirv_ocl_[a-z].*").match(funcName);
+
+  return is_regular_pattern || is_eis_pattern;
+}
+
 Function *PromoteSubByte::promoteFunction(Function *function) {
-  if (!function || function->isIntrinsic() || PreprocessSPVIR::isSPVIR(function->getName()) ||
+  if (!function || function->isIntrinsic() || isSPVIR(function->getName()) ||
       !typeNeedsPromotion(function->getFunctionType())) {
     return function;
   }

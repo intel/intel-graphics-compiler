@@ -10,9 +10,12 @@ SPDX-License-Identifier: MIT
 #include "Compiler/IGCPassSupport.h"
 
 #include "common/LLVMWarningsPush.hpp"
+#include <llvm/ADT/SmallPtrSet.h>
+#include <llvm/ADT/SmallVector.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/Instructions.h>
+#include <llvm/IR/IntrinsicInst.h>
 #include <llvm/Demangle/Demangle.h>
 #include <llvm/IR/Mangler.h>
 #include <llvm/Support/Regex.h>
@@ -60,29 +63,7 @@ void PreprocessSPVIR::createCallAndReplace(CallInst &oldCallInst, StringRef newF
   oldCallInst.replaceAllUsesWith(newCall);
 }
 
-// Replace functions like:
-//  i32 @_Z18__spirv_ocl_printfPU3AS2c(i8 addrspace(2)*)
-//  i32 @_Z18__spirv_ocl_printfPU3AS2ci(i8 addrspace(2)*, i32)
-// With:
-//  i32 @printf(i8 addrspace(2)*, ...)
-//
-// Khronos SPV-IR represents printf function as a non-variadic one. Since
-// IGC supports clang-consistent representation of printf (which is unmangled,
-// variadic function), all printf calls must get replaced.
-void PreprocessSPVIR::visitOpenCLEISPrintf(llvm::CallInst &CI) {
-  FunctionType *FT = nullptr;
-#if LLVM_VERSION_MAJOR >= 18
-  FT = FunctionType::get(CI.getType(), IGCLLVM::PointerType::get(m_Module->getContext(), 2), true);
-#else
-  FT = FunctionType::get(CI.getType(), IGCLLVM::getInt8PtrTy(m_Module->getContext(), 2), true);
-#endif
-  Function *newPrintf = cast<Function>(m_Module->getOrInsertFunction("printf", FT));
-  CI.setCalledFunction(newPrintf);
-
-  m_changed = true;
-}
-
-bool PreprocessSPVIR::isSPVIR(StringRef funcName) {
+static bool isSPVIR(StringRef funcName) {
   bool is_regular_pattern = Regex("_Z[0-9]+__spirv_[A-Z].*").match(funcName);
   bool is_eis_pattern = Regex("_Z[0-9]+__spirv_ocl_[a-z].*").match(funcName);
 
@@ -154,6 +135,119 @@ void PreprocessSPVIR::processBuiltinsWithArrayArguments() {
   }
 }
 
+// Khronos SPV-IR represents printf function as a non-variadic one. Since
+// IGC supports clang-consistent representation of printf (which is unmangled,
+// variadic function), all printf calls must get replaced.
+//
+// Replace functions like:
+//  i32 @_Z18__spirv_ocl_printfPU3AS2c(i8 addrspace(2)*)
+//  i32 @_Z18__spirv_ocl_printfPU3AS2ci(i8 addrspace(2)*, i32)
+// With:
+//  i32 @printf(i8 addrspace(2)*, ...)
+//
+void PreprocessSPVIR::rewriteAsVariadicPrintf(llvm::CallInst &CI) {
+  FunctionType *FT = nullptr;
+#if LLVM_VERSION_MAJOR >= 18
+  FT = FunctionType::get(CI.getType(), IGCLLVM::PointerType::get(m_Module->getContext(), 2), true);
+#else
+  FT = FunctionType::get(CI.getType(), IGCLLVM::getInt8PtrTy(m_Module->getContext(), 2), true);
+#endif
+  Function *newPrintf = cast<Function>(m_Module->getOrInsertFunction("printf", FT));
+  CI.setCalledFunction(newPrintf);
+
+  m_changed = true;
+}
+
+static bool isHelperCallResultWithoutNoUndef(const Value *Operand) {
+  const auto *Producer = dyn_cast<CallBase>(Operand);
+  const Function *Callee = Producer ? Producer->getCalledFunction() : nullptr;
+  if (!Callee || Callee->isIntrinsic() || Producer->hasRetAttr(llvm::Attribute::NoUndef))
+    return false;
+
+  static const Regex SpirvBuiltin("^(_Z[0-9]+)?__spirv_");
+  return !SpirvBuiltin.match(Callee->getName());
+}
+
+static bool pointsToWriteOnlyPrivateAlloca(const Value *Pointer) {
+  const auto *Slot = dyn_cast<AllocaInst>(Pointer->stripPointerCasts());
+  if (!Slot || Slot->getAddressSpace() != 0)
+    return false;
+
+  SmallVector<const Value *, 8> Pending{Slot};
+  while (!Pending.empty()) {
+    const Value *Alias = Pending.pop_back_val();
+    for (const User *Use : Alias->users()) {
+      if (isa<BitCastInst>(Use)) {
+        Pending.push_back(Use);
+      } else if (const auto *Store = dyn_cast<StoreInst>(Use)) {
+        if (!Store->isSimple() || Store->getPointerOperand() != Alias || Store->getValueOperand() == Alias)
+          return false;
+      } else if (const auto *Intrinsic = dyn_cast<IntrinsicInst>(Use)) {
+        if (!Intrinsic->isLifetimeStartOrEnd())
+          return false;
+      } else {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+static bool hasOnlyDeadResultUses(const CallInst &Call) {
+  SmallVector<const Value *, 8> Pending{&Call};
+  SmallPtrSet<const Value *, 8> Visited;
+  while (!Pending.empty()) {
+    const Value *Result = Pending.pop_back_val();
+    if (!Visited.insert(Result).second)
+      continue;
+    for (const User *Use : Result->users()) {
+      if (isa<ShuffleVectorInst, BitCastInst, ExtractElementInst>(Use)) {
+        Pending.push_back(Use);
+      } else if (const auto *Store = dyn_cast<StoreInst>(Use)) {
+        if (Store->getValueOperand() != Result || !Store->isSimple() ||
+            !pointsToWriteOnlyPrivateAlloca(Store->getPointerOperand()))
+          return false;
+      } else {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+// A SPIR-V builtin can propagate a poison input to its result without causing
+// undefined behavior. Its LLVM implementation may branch on that input instead.
+// Branching on poison is undefined behavior even if the caller ignores the result.
+//
+// Additional optimizations in LLVM 16 exposed this issue. IPSCCP removes a path
+// containing live code after the call that LLVM 14 had retained.
+// When the builtin result is discarded, freeze arguments produced by helpers
+// without a noundef return guarantee so the builtin does not branch on incoming poison.
+//
+// Replace calls like:
+//   %unused = call fast spir_func <3 x float> @_Z21__spirv_ocl_normalizeDv3_f(<3 x float> %arg_without_noundef)
+// With:
+//   %stable = freeze <3 x float> %arg_without_noundef
+//   %unused = call fast spir_func <3 x float> @_Z21__spirv_ocl_normalizeDv3_f(<3 x float> %stable)
+//
+void PreprocessSPVIR::freezeArgsForUnusedBuiltinResult(CallInst &CI) {
+  if (CI.getType()->isVoidTy())
+    return;
+
+  SmallVector<Use *, 4> Candidates;
+  for (Use &Arg : CI.args()) {
+    if (isHelperCallResultWithoutNoUndef(Arg.get()))
+      Candidates.push_back(&Arg);
+  }
+  if (Candidates.empty() || !hasOnlyDeadResultUses(CI))
+    return;
+
+  m_Builder->SetInsertPoint(&CI);
+  for (Use *Arg : Candidates)
+    Arg->set(m_Builder->CreateFreeze(Arg->get()));
+  m_changed = true;
+}
+
 void PreprocessSPVIR::visitCallInst(CallInst &CI) {
   Function *F = CI.getCalledFunction();
   if (!F)
@@ -163,9 +257,11 @@ void PreprocessSPVIR::visitCallInst(CallInst &CI) {
   if (!isSPVIR(Name))
     return;
 
-  if (Name.contains("printf")) {
-    visitOpenCLEISPrintf(CI);
-  }
+  static const Regex OpenCLExtInst("^_Z[0-9]+__spirv_ocl_[a-z]");
+  if (Name.contains("printf"))
+    rewriteAsVariadicPrintf(CI);
+  else if (OpenCLExtInst.match(Name))
+    freezeArgsForUnusedBuiltinResult(CI);
 }
 
 #if LLVM_VERSION_MAJOR >= 16

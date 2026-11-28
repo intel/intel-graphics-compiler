@@ -30,11 +30,10 @@ public:
 
   bool run(llvm::Module &F);
   void visitCallInst(llvm::CallInst &CI);
-  void visitOpenCLEISPrintf(llvm::CallInst &CI);
-
-  static bool isSPVIR(llvm::StringRef funcName);
 
 private:
+  void rewriteAsVariadicPrintf(llvm::CallInst &CI);
+  void freezeArgsForUnusedBuiltinResult(llvm::CallInst &CI);
   bool hasArrayArg(llvm::Function &F);
   void processBuiltinsWithArrayArguments(llvm::Function &F);
   void processBuiltinsWithArrayArguments();
