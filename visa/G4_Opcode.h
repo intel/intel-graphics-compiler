@@ -252,15 +252,20 @@ constexpr G4_Type_Info G4_Type_Table[Type_UNDEF + 1]{
     {Type_HF8, 8, 1, 0x01, "hf8"},
     {Type_BF8, 8, 1, 0x01, "bf8"},
     {Type_E2M1, 8, 1, 0x01, "e2m1"},
+    // Type_UNDEF is intentionally all zero here. Only TypeSize() clamps it to 1
+    // (see below); TypeBitSize()/TypeFootprint() return the zeros as-is.
     {Type_UNDEF, 0, 0, 0x0, "???"}};
 static inline constexpr G4_Type_Info TypeInfo(G4_Type t) {
   return G4_Type_Table[(unsigned)t > (unsigned)Type_UNDEF ? Type_UNDEF : t];
 }
 static inline constexpr unsigned short TypeSize(G4_Type t) {
-  return TypeInfo(t).byteSize;
+  // Type_UNDEF has no size; report 1 so TypeSize() can never be a zero divisor.
+  // Note: TypeInfo/TypeBitSize/TypeFootprint still report 0 for Type_UNDEF.
+  return TypeInfo(t).byteSize ? TypeInfo(t).byteSize : 1;
 }
 static inline constexpr unsigned short TypeBitSize(G4_Type t) {
   // TODO: can we use TypeBitSize/8 here? Need to determine why bool is 2 B
+  // Not clamped: returns 0 for Type_UNDEF, unlike TypeSize() which returns 1.
   return TypeInfo(t).bitSize;
 }
 static inline constexpr unsigned short TypeFootprint(G4_Type t) {
