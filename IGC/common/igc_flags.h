@@ -865,6 +865,17 @@ DECLARE_IGC_REGKEY(bool, BranchToSelectDivergentOnly, true,
                    "branch is a scalar jump that runs only one successor, so flattening it just makes the not-taken "
                    "successor's work unconditional. Disable to flatten uniform branches too.",
                    DEBUG_ONLY)
+DECLARE_IGC_REGKEY(bool, BranchToSelectSpeculateSLMLoads, false,
+                   "Let BranchToSelect speculate a simple SLM load out of a divergent arm, but only when the fold puts "
+                   "at least two SLM loads in one block, so MemOpt can batch them. Disable to keep SLM loads "
+                   "conditional.",
+                   DEBUG_ONLY)
+DECLARE_IGC_REGKEY(bool, BranchToSelectSpeculateMulOnly, false,
+                   "Let BranchToSelect fold a region that speculates a multiply but no SLM load.", DEBUG_ONLY)
+DECLARE_IGC_REGKEY(DWORD, BranchToSelectMulOnlyMaxFunctionInsts, 3000,
+                   "Max instructions in a function for BranchToSelect to fold a region that speculates a multiply "
+                   "but no SLM load. Larger functions keep the branch.",
+                   DEBUG_ONLY)
 DECLARE_IGC_REGKEY(DWORD, SimplifyCFGBonusInstThreshold, 2,
                    "Max instructions SimplifyCFG will clone to merge two branches sharing a destination "
                    "(short-circuit || chains) in the existing post-unroll CFG cleanup. 0 - use LLVM's default of 1.",

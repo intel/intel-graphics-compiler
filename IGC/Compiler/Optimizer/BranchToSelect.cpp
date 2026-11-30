@@ -148,6 +148,10 @@ private:
   // post-legalization cost separately.
   bool isSpeculatable(const Instruction *I) const;
 
+  // A load of the kind speculated and batched: a simple SLM load.
+  static bool isSimpleSLMLoad(const Instruction *I);
+  static unsigned countSLMLoads(const BasicBlock *BB);
+
   // Register-file weight of V in bytes (see DivergentLaneFactor).
   unsigned registerWeight(const Value *V) const;
 
@@ -173,12 +177,27 @@ private:
 
   // Profitability budget: max net pressure one fold may add. Set with regkey.
   unsigned m_maxPressureDelta = 0;
+
+  // Allow speculating simple SLM loads (and, with them, constant multiplies). Set with regkey.
+  bool m_speculateSLMLoads = false;
+  // Allow a fold that hoists a multiply but no SLM load (small functions only). Set with regkey.
+  bool m_speculateMulOnly = false;
+  // Instruction count of the function being processed.
+  unsigned m_functionInsts = 0;
+  // Max function size, in instructions, for a multiply-only fold. Set with regkey.
+  unsigned m_mulOnlyMaxFunctionInsts = 0;
 };
 
 // A divergent value occupies its type's width in every lane, a uniform value in one.
 // SIMD16 is the reference width for modern Xe; the SIMD the shader compiles at is not
 // fixed yet here, and only the uniform-to-divergent ratio matters to the budget.
 constexpr unsigned DivergentLaneFactor = 16;
+
+// Limits on folds that hoist an SLM load or a multiply, tuned on the shaders each protects.
+// Max selects such a fold may add. More can tip a large kernel over an allocator cliff.
+constexpr unsigned MaxLoadFoldSelects = 2;
+// Max SLM loads batched in one block. Each result stays live until its select.
+constexpr unsigned MaxBatchedLoads = 12;
 
 } // end anonymous namespace
 
@@ -299,12 +318,22 @@ bool BranchToSelect::isSpeculatable(const Instruction *I) const {
       return false;
     return true;
 
-  // Integer multiply: only a <=16-bit multiply is a single native op. 32-bit is mul+mach and 64-bit is an emulation
-  // sequence -- both expand into extra instructions, so reject rather than count as one.
-  case Instruction::Mul:
-    if (I->getType()->getScalarSizeInBits() > 16)
-      return false;
-    return true;
+  // Integer multiply: <=16-bit, or 32-bit by a constant, is one native mul (or a mad). A 32-bit multiply by a variable
+  // has no fixed cost and anything wider is emulated, so both are rejected. The 32-bit case needs a speculation regkey.
+  case Instruction::Mul: {
+    unsigned Bits = I->getType()->getScalarSizeInBits();
+    if (Bits <= 16)
+      return true;
+    return (m_speculateSLMLoads || m_speculateMulOnly) && Bits <= 32 &&
+           (isa<ConstantInt>(I->getOperand(0)) || isa<ConstantInt>(I->getOperand(1)));
+  }
+
+  // A simple SLM load may run unconditionally (an unused SLM read is safe, as in MemOpt's uniform SLM widen), so loads
+  // in a divergent diamond can batch. tryConvert decides profitability.
+  case Instruction::Load: {
+    const auto *LI = cast<LoadInst>(I);
+    return m_speculateSLMLoads && isSimpleSLMLoad(LI);
+  }
 
   // FP arithmetic on fast native types -- one ALU op. f64 is emulated: do not speculate.
   case Instruction::FAdd:
@@ -440,6 +469,20 @@ BranchToSelect::SuccessorKind BranchToSelect::classifySuccessor(BasicBlock *S, B
   return SuccessorKind::SharedPad;
 }
 
+bool BranchToSelect::isSimpleSLMLoad(const Instruction *I) {
+  const auto *LI = dyn_cast<LoadInst>(I);
+  return LI && LI->isSimple() && LI->getPointerAddressSpace() == ADDRESS_SPACE_LOCAL;
+}
+
+// Number of simple SLM loads in BB.
+unsigned BranchToSelect::countSLMLoads(const BasicBlock *BB) {
+  unsigned N = 0;
+  for (const Instruction &I : *BB)
+    if (isSimpleSLMLoad(&I))
+      ++N;
+  return N;
+}
+
 // Weight of V in bytes of register file: its size times the lanes it occupies. A divergent
 // i32 weighs 64, a uniform i32 weighs 4, a divergent i64 weighs 128, a divergent i1 16.
 unsigned BranchToSelect::registerWeight(const Value *V) const {
@@ -495,6 +538,22 @@ int BranchToSelect::foldPressureDelta(BasicBlock *P, BasicBlock *MB, BasicBlock 
   unsigned FalseWeight = FalseKind == SuccessorKind::Private ? armLiveOutWeight(MB, FalseIn) : 0;
   int Delta = (int)std::min(TrueWeight, FalseWeight);
 
+  // Speculated loads batch in one block and stay live until their use, so charge the results beyond the largest. This
+  // over-counts a result that feeds a merge PHI, which errs toward refusing the fold.
+  unsigned LoadSum = 0, LoadMax = 0;
+  for (auto [Arm, Kind] : {std::pair(TrueIn, TrueKind), std::pair(FalseIn, FalseKind)}) {
+    if (Kind != SuccessorKind::Private)
+      continue;
+    for (const Instruction &I : *Arm) {
+      if (!isa<LoadInst>(&I))
+        continue;
+      unsigned W = registerWeight(&I);
+      LoadSum += W;
+      LoadMax = std::max(LoadMax, W);
+    }
+  }
+  Delta += (int)(LoadSum - LoadMax);
+
   // Credit the PHIs that collapse without a select. Mirrors the select-building loop in
   // tryConvert, including the pad peel, so the two agree on which PHIs need one.
   for (PHINode &Phi : MB->phis()) {
@@ -509,6 +568,18 @@ int BranchToSelect::foldPressureDelta(BasicBlock *P, BasicBlock *MB, BasicBlock 
   }
 
   return Delta;
+}
+
+// With loads speculated, a hoisted value can reach a load address on lanes the branch guard excluded. Drop what only
+// held on the guarded path: poison-generating flags (inbounds, nsw/nuw, exact) and load metadata asserting the result.
+static void dropSpeculationUB(Instruction *I) {
+  IGCLLVM::dropPoisonGeneratingAnnotations(I);
+  if (isa<LoadInst>(I)) {
+    for (unsigned Kind :
+         {LLVMContext::MD_nonnull, LLVMContext::MD_range, LLVMContext::MD_align, LLVMContext::MD_dereferenceable,
+          LLVMContext::MD_dereferenceable_or_null, LLVMContext::MD_noundef})
+      I->setMetadata(Kind, nullptr);
+  }
 }
 
 void BranchToSelect::hoistInto(BasicBlock *Blk, BasicBlock *P) {
@@ -526,6 +597,8 @@ void BranchToSelect::hoistInto(BasicBlock *Blk, BasicBlock *P) {
       continue;
     }
     IGCLLVM::moveBefore(I, InsertPt);
+    if (m_speculateSLMLoads)
+      dropSpeculationUB(I);
   }
 }
 
@@ -602,6 +675,68 @@ bool BranchToSelect::tryConvert(BasicBlock *P) {
     LLVM_DEBUG(dbgs() << "BranchToSelect: region in " << P->getName() << " would add " << PressureDelta
                       << " units of register pressure (budget " << m_maxPressureDelta << ") -- skipping\n");
     return false;
+  }
+
+  // SLM load gate. A hoisted load pays off only next to another SLM load to batch with. Count the hoisted loads plus
+  // those in P and, if it merges into P, in the merge block.
+  unsigned HoistedLoads = 0;
+  if (TrueKind == SuccessorKind::Private)
+    HoistedLoads += countSLMLoads(TrueS);
+  if (FalseKind == SuccessorKind::Private)
+    HoistedLoads += countSLMLoads(FalseS);
+  // A multiply wider than 16 bits is meant as address arithmetic for such a load. With no SLM load it gains little and
+  // risks an allocator cliff, so it is limited to small functions. A <=16-bit multiply is not gated.
+  bool HoistsMul = false;
+  for (auto [Arm, Kind] : {std::pair(TrueS, TrueKind), std::pair(FalseS, FalseKind)})
+    if (Kind == SuccessorKind::Private)
+      for (const Instruction &I : *Arm)
+        HoistsMul |= I.getOpcode() == Instruction::Mul && I.getType()->getScalarSizeInBits() > 16;
+  if (HoistsMul && !HoistedLoads) {
+    if (!m_speculateMulOnly || m_functionInsts > m_mulOnlyMaxFunctionInsts) {
+      LLVM_DEBUG(dbgs() << "BranchToSelect: region in " << P->getName()
+                        << " speculates a multiply with no SLM load -- skipping\n");
+      return false;
+    }
+  }
+  if (HoistedLoads) {
+    unsigned Batched = HoistedLoads + countSLMLoads(P);
+    bool MergesIntoP = true;
+    for (BasicBlock *Pred : predecessors(MB))
+      if (Pred != P && !(Pred == TrueS && TrueKind == SuccessorKind::Private) &&
+          !(Pred == FalseS && FalseKind == SuccessorKind::Private))
+        MergesIntoP = false;
+    if (MergesIntoP)
+      Batched += countSLMLoads(MB);
+    if (Batched > MaxBatchedLoads) {
+      LLVM_DEBUG(dbgs() << "BranchToSelect: region in " << P->getName() << " would batch " << Batched
+                        << " SLM loads in one block -- skipping\n");
+      return false;
+    }
+    if (Batched < 2) {
+      LLVM_DEBUG(dbgs() << "BranchToSelect: region in " << P->getName() << " speculates a lone SLM load -- skipping\n");
+      return false;
+    }
+  }
+
+  // Each merge PHI whose sides differ becomes a select. Peel shared pads as the loop below does, since that can make
+  // the sides equal.
+  if (HoistedLoads || HoistsMul) {
+    unsigned Selects = 0;
+    for (PHINode &Phi : MB->phis()) {
+      Value *VTrue = Phi.getIncomingValueForBlock(TrueIn);
+      Value *VFalse = Phi.getIncomingValueForBlock(FalseIn);
+      if (TrueKind == SuccessorKind::SharedPad)
+        VTrue = resolvePadIncoming(VTrue, TrueIn, P);
+      if (FalseKind == SuccessorKind::SharedPad)
+        VFalse = resolvePadIncoming(VFalse, FalseIn, P);
+      if (VTrue != VFalse)
+        ++Selects;
+    }
+    if (Selects > MaxLoadFoldSelects) {
+      LLVM_DEBUG(dbgs() << "BranchToSelect: region in " << P->getName() << " would add " << Selects
+                        << " selects -- skipping\n");
+      return false;
+    }
   }
 
   // Hoist private-successor instructions into P before materializing the
@@ -709,6 +844,10 @@ bool BranchToSelect::runOnFunction(Function &F) {
   m_maxSpeculatedInsts = IGC_GET_FLAG_VALUE(BranchToSelectMaxSpeculatedInsts);
   m_maxPressureDelta = IGC_GET_FLAG_VALUE(BranchToSelectMaxPressureDelta);
   m_divergentOnly = IGC_IS_FLAG_ENABLED(BranchToSelectDivergentOnly);
+  m_speculateSLMLoads = IGC_IS_FLAG_ENABLED(BranchToSelectSpeculateSLMLoads);
+  m_speculateMulOnly = IGC_IS_FLAG_ENABLED(BranchToSelectSpeculateMulOnly);
+  m_mulOnlyMaxFunctionInsts = IGC_GET_FLAG_VALUE(BranchToSelectMulOnlyMaxFunctionInsts);
+  m_functionInsts = F.getInstructionCount();
   m_WI = &getAnalysis<WIAnalysis>();
   m_modMD = getAnalysis<MetaDataUtilsWrapper>().getModuleMetaData();
   m_DL = &F.getParent()->getDataLayout();

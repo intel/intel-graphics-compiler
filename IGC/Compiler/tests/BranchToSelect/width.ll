@@ -14,7 +14,7 @@
 ; normally rejected because it occupies two GRFs and legalizes into a multi-op
 ; sequence. Scalar icmp eq i64 is the sole compare exception; its fixed three-op
 ; emulation cost is charged against the speculation limit. Multiplications wider
-; than 16 bits are rejected too (32-bit mul is mul+mach, 64-bit is emulated).
+; than 32 bits, and 32-bit multiplies by a variable, are rejected too (64-bit is emulated).
 ; Pointers are exempt: they are inherently 64-bit, but pointer plumbing
 ; (gep/ptrtoint/casts) is not emulated arithmetic, so it stays speculatable.
 
@@ -55,8 +55,7 @@ merge:                                            ; preds = %entry, %arm
   ret i32 %r
 }
 
-; Negative: a 32-bit multiply lowers to mul+mach (more than one native op) and is
-; rejected, so the region stays branchy.
+; Negative: a 32-bit multiply by a variable is not speculated, so the branch stays.
 define i32 @test_no_speculate_i32_mul(i1 %c, i32 %a, i32 %b) {
 ; CHECK-LABEL: define i32 @test_no_speculate_i32_mul(
 ; CHECK:         br i1 %c
@@ -75,12 +74,13 @@ merge:                                            ; preds = %entry, %arm
   ret i32 %r
 }
 
-; Control: a <=16-bit multiply is a single native op and is speculated.
+; A <=16-bit multiply is one native mul, so a multiply-only region folds, as it always has.
 define i16 @test_speculate_i16_mul(i1 %c, i16 %a, i16 %b) {
 ; CHECK-LABEL: define i16 @test_speculate_i16_mul(
+; CHECK-NOT:     br i1
 ; CHECK:         mul i16
 ; CHECK:         select i1 %c
-; CHECK-NOT:     br i1
+; CHECK-NOT:     phi
 entry:
   br i1 %c, label %arm, label %merge
 
