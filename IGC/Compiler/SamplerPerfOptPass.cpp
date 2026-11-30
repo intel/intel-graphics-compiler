@@ -217,7 +217,10 @@ bool SamplerPerfOptPass::ConvertToSampleMlod(SampleIntrinsic *inst) {
   }
 
   Value *mlod = inst->getOperand(inst->hasRef() ? 5 : 4);
-  if (isa<Constant>(mlod) && cast<Constant>(mlod)->isNullValue()) {
+  // An undef min lod means "no clamp" (e.g. DXIL SampleCmp without a Clamp
+  // argument). Promoting it would move the undef into the first payload slot,
+  // which is always sent, so the sampler would read an uninitialized GRF as mlod.
+  if (isa<UndefValue>(mlod) || (isa<Constant>(mlod) && cast<Constant>(mlod)->isNullValue())) {
     return false;
   }
 
