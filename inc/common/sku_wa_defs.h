@@ -445,7 +445,7 @@ SPDX-License-Identifier: MIT
         Wa_14028586678,
         "Workaround",
         WA_BUG_TYPE_UNKNOWN,
-        WA_BUG_PERF_IMPACT_UNKNOWN, WA_COMPONENT_UNKNOWN)
+        WA_BUG_PERF_IMPACT_UNKNOWN, WA_COMPONENT_KMD)
 
         WA_DECLARE(
         Wa_1406306137,
