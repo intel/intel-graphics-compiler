@@ -2137,9 +2137,19 @@ bool Add3Matcher::isProfitable(Instruction *A2) const {
       if (++NumConst > 1)
         return false;
       // The immediate must fit into 16-bits.
-      if (!C->getType()->isVectorTy() || C->getSplatValue()) {
-        if (C->getUniqueInteger().uge(1 << 16))
+      if (auto *CI = dyn_cast<ConstantInt>(C)) {
+        if (CI->getValue().uge(1 << 16))
           return false;
+      } else if (C->getType()->isVectorTy()) {
+        if (auto *Splat = C->getSplatValue()) {
+          auto *CI = dyn_cast<ConstantInt>(Splat);
+          if (!CI || CI->getValue().uge(1 << 16))
+            return false;
+        }
+      } else {
+        // Non-ConstantInt scalar constant (e.g. ConstantExpr, UndefValue,
+        // PoisonValue) cannot be validated as a 16-bit integer immediate.
+        return false;
       }
     }
   }
