@@ -16369,6 +16369,9 @@ void EmitPass::emitAtomicRaw(llvm::GenIntrinsicInst *pInst, Value *dstAddr, Cons
       CVariable *dest = pDst ? pDst : m_destination;
       bool needLoop = ResourceLoopHeader(dest, resource, flag, label);
       ResourceLoopSubIteration(resource, flag, label);
+      // Only lanes using the resource selected in this loop iteration may
+      // execute the atomic.
+      m_encoder->SetPredicate(flag);
       if (shouldGenerateLSC(pInst)) {
         auto cacheOpts = atomicCacheOptsFromMetadataOrDefault(pInst);
         m_encoder->LSC_AtomicRaw(atomic_op, pDst, uniformBaseVar, pDstAddr, pSrc0, pSrc1, bitwidth, &resource, addrSize,
