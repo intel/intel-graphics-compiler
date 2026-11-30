@@ -2137,8 +2137,10 @@ bool Add3Matcher::isProfitable(Instruction *A2) const {
       if (++NumConst > 1)
         return false;
       // The immediate must fit into 16-bits.
-      if (!C->getType()->isVectorTy() || C->getSplatValue()) {
-        if (C->getUniqueInteger().uge(1 << 16))
+      Constant *Imm = C->getType()->isVectorTy() ? C->getSplatValue() : C;
+      if (Imm) {
+        auto *CI = dyn_cast<ConstantInt>(Imm);
+        if (!CI || CI->getValue().uge(1 << 16))
           return false;
       }
     }
