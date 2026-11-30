@@ -35,7 +35,7 @@ define <32 x i64> @test_negative_offset_unknown_sign(i8 addrspace(1)* %base, <32
 }
 
 ; The index is masked non-negative, so a32u is a valid substitute for a32s and
-; the 32-bit address payload is preserved.
+; the 32-bit address payload is preserved. The negative offset goes to the base.
 ; CHECK-LABEL: test_negative_offset_known_nonnegative
 define <32 x i64> @test_negative_offset_known_nonnegative(i8 addrspace(1)* %base, <32 x i32> %index) {
   %ibase = ptrtoint i8 addrspace(1)* %base to i64
@@ -46,7 +46,8 @@ define <32 x i64> @test_negative_offset_known_nonnegative(i8 addrspace(1)* %base
   %scale = shl <32 x i64> %ext, <i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3>
   %offset = sub <32 x i64> %scale, <i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256>
   %addr = add <32 x i64> %broadcast, %offset
-; CHECK-WA: %data = tail call <32 x i64> @llvm.vc.internal.lsc.load.ugm.v32i64.v32i1.v2i8.v32i32(<32 x i1> {{(splat \(i1 true\)|<i1 true(, i1 true)*>)}}, i8 4, i8 4, i8 1, <2 x i8> zeroinitializer, i64 %ibase, <32 x i32> %positive, i16 8, i32 -256, <32 x i64> undef)
+; CHECK-WA: [[BASE:%.*]] = add i64 %ibase, -256
+; CHECK-WA: %data = tail call <32 x i64> @llvm.vc.internal.lsc.load.ugm.v32i64.v32i1.v2i8.v32i32(<32 x i1> {{(splat \(i1 true\)|<i1 true(, i1 true)*>)}}, i8 4, i8 4, i8 1, <2 x i8> zeroinitializer, i64 [[BASE]], <32 x i32> %positive, i16 8, i32 0, <32 x i64> undef)
   %data = tail call <32 x i64> @llvm.vc.internal.lsc.load.ugm.v32i64.v32i1.v2i8.v32i64(<32 x i1> <i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true>, i8 3, i8 4, i8 1, <2 x i8> zeroinitializer, i64 0, <32 x i64> %addr, i16 1, i32 0, <32 x i64> undef)
   ret <32 x i64> %data
 }
@@ -66,7 +67,8 @@ define <32 x i64> @test_positive_offset(i8 addrspace(1)* %base, <32 x i32> %inde
   ret <32 x i64> %data
 }
 
-; A zero-extended index already uses a32u and is never affected.
+; A zero-extended index uses a32u, which zero-extends (src0 << scale) + offset,
+; so the negative offset goes to the base.
 ; CHECK-LABEL: test_negative_offset_zext
 define <32 x i64> @test_negative_offset_zext(i8 addrspace(1)* %base, <32 x i32> %index) {
   %ibase = ptrtoint i8 addrspace(1)* %base to i64
@@ -76,7 +78,8 @@ define <32 x i64> @test_negative_offset_zext(i8 addrspace(1)* %base, <32 x i32> 
   %scale = shl <32 x i64> %ext, <i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3, i64 3>
   %offset = sub <32 x i64> %scale, <i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256, i64 256>
   %addr = add <32 x i64> %broadcast, %offset
-; CHECK: %data = tail call <32 x i64> @llvm.vc.internal.lsc.load.ugm.v32i64.v32i1.v2i8.v32i32(<32 x i1> {{(splat \(i1 true\)|<i1 true(, i1 true)*>)}}, i8 4, i8 4, i8 1, <2 x i8> zeroinitializer, i64 %ibase, <32 x i32> %index, i16 8, i32 -256, <32 x i64> undef)
+; CHECK: [[BASE:%.*]] = add i64 %ibase, -256
+; CHECK: %data = tail call <32 x i64> @llvm.vc.internal.lsc.load.ugm.v32i64.v32i1.v2i8.v32i32(<32 x i1> {{(splat \(i1 true\)|<i1 true(, i1 true)*>)}}, i8 4, i8 4, i8 1, <2 x i8> zeroinitializer, i64 [[BASE]], <32 x i32> %index, i16 8, i32 0, <32 x i64> undef)
   %data = tail call <32 x i64> @llvm.vc.internal.lsc.load.ugm.v32i64.v32i1.v2i8.v32i64(<32 x i1> <i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true, i1 true>, i8 3, i8 4, i8 1, <2 x i8> zeroinitializer, i64 0, <32 x i64> %addr, i16 1, i32 0, <32 x i64> undef)
   ret <32 x i64> %data
 }

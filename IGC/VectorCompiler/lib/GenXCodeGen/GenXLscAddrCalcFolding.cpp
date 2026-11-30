@@ -538,7 +538,7 @@ bool GenXLscAddrCalcFolding::needsA32SWorkaround(CallInst &Inst) const {
 
 bool GenXLscAddrCalcFolding::foldLscAddrExtend(CallInst &Inst) {
   IGC_ASSERT(vc::InternalIntrinsic::isInternalMemoryIntrinsic(&Inst));
-  constexpr unsigned AddrIdx = 6;
+  constexpr unsigned BaseIdx = 5, AddrIdx = 6, OffsetIdx = 8;
 
   auto *Addr = Inst.getArgOperand(AddrIdx);
   auto *Ty = Addr->getType();
@@ -585,6 +585,15 @@ bool GenXLscAddrCalcFolding::foldLscAddrExtend(CallInst &Inst) {
     NewAddrSize = LSC_ADDR_SIZE_32bU;
   }
 
+  // a32u zero-extends (src0 << scale) + offset, so the sum must be >= 0.
+  auto *Base = Inst.getArgOperand(BaseIdx);
+  auto *Offset = cast<ConstantInt>(Inst.getArgOperand(OffsetIdx));
+  bool MoveOffsetToBase =
+      NewAddrSize == LSC_ADDR_SIZE_32bU && Offset->isNegative();
+  if (MoveOffsetToBase && isa<Constant>(Base) &&
+      cast<Constant>(Base)->isNullValue())
+    return false;
+
   auto IID = vc::getAnyIntrinsicID(&Inst);
   unsigned AddrSizeIdx = IID == vc::InternalIntrinsic::lsc_atomic_ugm ? 2 : 1;
 
@@ -602,6 +611,12 @@ bool GenXLscAddrCalcFolding::foldLscAddrExtend(CallInst &Inst) {
                     << "\n");
   Inst.setArgOperand(AddrSizeIdx, Builder.getInt8(NewAddrSize));
   Inst.setArgOperand(AddrIdx, NewAddr);
+  if (MoveOffsetToBase) {
+    auto *BaseOffset =
+        ConstantInt::getSigned(Base->getType(), Offset->getSExtValue());
+    Inst.setArgOperand(BaseIdx, Builder.CreateAdd(Base, BaseOffset));
+    Inst.setArgOperand(OffsetIdx, Builder.getInt32(0));
+  }
   Inst.setCalledFunction(NewFunc);
   LLVM_DEBUG(dbgs() << "Updated instruction: " << Inst << "\n");
 
