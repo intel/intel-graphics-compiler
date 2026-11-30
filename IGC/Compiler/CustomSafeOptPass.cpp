@@ -5843,6 +5843,32 @@ bool FCmpPaternMatch::runOnFunction(Function &F) {
   return change;
 }
 
+static void replaceConditionUses(ICmpInst *Cmp, Value *NewCond, bool Invert) {
+  SmallVector<Instruction *, 4> CondUsers;
+  for (Use &U : Cmp->uses()) {
+    if (U.getOperandNo() != 0)
+      continue;
+    auto *UserInst = cast<Instruction>(U.getUser());
+    if (isa<IGCLLVM::CondBrInst>(UserInst) || isa<SelectInst>(UserInst))
+      CondUsers.push_back(UserInst);
+  }
+
+  for (Instruction *Inst : CondUsers) {
+    if (Invert) {
+      if (auto *Br = dyn_cast<IGCLLVM::CondBrInst>(Inst)) {
+        Br->swapSuccessors();
+      } else {
+        auto *Sel = cast<SelectInst>(Inst);
+        Value *TrueVal = Sel->getTrueValue();
+        Sel->setTrueValue(Sel->getFalseValue());
+        Sel->setFalseValue(TrueVal);
+        Sel->swapProfMetadata();
+      }
+    }
+    Inst->setOperand(0, NewCond);
+  }
+}
+
 void FCmpPaternMatch::visitSelectInst(SelectInst &I) {
   /*
   from
@@ -5857,63 +5883,35 @@ void FCmpPaternMatch::visitSelectInst(SelectInst &I) {
   %.01 = select i1 %7, float %11, float %4
   br i1 %7, label %then, label %endif
   */
-  {
-    bool swapNodesFromSel = false;
-    bool isSelWithConstants = false;
-    ConstantFP *Cfp1 = dyn_cast<ConstantFP>(I.getOperand(1));
-    ConstantFP *Cfp2 = dyn_cast<ConstantFP>(I.getOperand(2));
-    if (Cfp1 && Cfp1->getValueAPF().isFiniteNonZero() && Cfp2 && Cfp2->getValueAPF().isPosZero()) {
-      isSelWithConstants = true;
-    }
-    if (Cfp1 && Cfp1->getValueAPF().isPosZero() && Cfp2 && Cfp2->getValueAPF().isFiniteNonZero()) {
-      isSelWithConstants = true;
-      swapNodesFromSel = true;
-    }
-    if (isSelWithConstants && dyn_cast<FCmpInst>(I.getOperand(0))) {
-      for (auto bitCastI : I.users()) {
-        if (BitCastInst *bitcastInst = dyn_cast<BitCastInst>(bitCastI)) {
-          for (auto cmpI : bitcastInst->users()) {
-            ICmpInst *iCmpInst = dyn_cast<ICmpInst>(cmpI);
-            if (iCmpInst && iCmpInst->isEquality()) {
-              ConstantInt *icmpC = dyn_cast<ConstantInt>(iCmpInst->getOperand(1));
-              if (!icmpC || !icmpC->isZero()) {
-                continue;
-              }
+  auto *FCmp = dyn_cast<FCmpInst>(I.getCondition());
+  auto *TrueC = dyn_cast<ConstantFP>(I.getTrueValue());
+  auto *FalseC = dyn_cast<ConstantFP>(I.getFalseValue());
+  if (!FCmp || !TrueC || !FalseC)
+    return;
 
-              bool swapNodes = swapNodesFromSel;
-              if (iCmpInst->getPredicate() == CmpInst::Predicate::ICMP_EQ) {
-                swapNodes = (swapNodes != true);
-              }
+  bool BitsNonZeroIsNotFCmp;
+  if (TrueC->getValueAPF().isFiniteNonZero() && FalseC->getValueAPF().isPosZero())
+    BitsNonZeroIsNotFCmp = false;
+  else if (TrueC->getValueAPF().isPosZero() && FalseC->getValueAPF().isFiniteNonZero())
+    BitsNonZeroIsNotFCmp = true;
+  else
+    return;
 
-              SmallVector<Instruction *, 4> matchedBrSelInsts;
-              for (auto brOrSelI : iCmpInst->users()) {
-                if (IGCLLVM::CondBrInst *brInst = dyn_cast<IGCLLVM::CondBrInst>(brOrSelI)) {
-                  // match
-                  matchedBrSelInsts.push_back(brInst);
-                  if (swapNodes) {
-                    brInst->swapSuccessors();
-                  }
-                }
+  for (User *SelUser : I.users()) {
+    auto *BitCast = dyn_cast<BitCastInst>(SelUser);
+    if (!BitCast)
+      continue;
 
-                if (SelectInst *selInst = dyn_cast<SelectInst>(brOrSelI)) {
-                  // match
-                  matchedBrSelInsts.push_back(selInst);
-                  if (swapNodes) {
-                    Value *selTrue = selInst->getTrueValue();
-                    Value *selFalse = selInst->getFalseValue();
-                    selInst->setTrueValue(selFalse);
-                    selInst->setFalseValue(selTrue);
-                    selInst->swapProfMetadata();
-                  }
-                }
-              }
-              for (Instruction *inst : matchedBrSelInsts) {
-                inst->setOperand(0, I.getOperand(0));
-              }
-            }
-          }
-        }
-      }
+    for (User *BitCastUser : BitCast->users()) {
+      auto *ICmp = dyn_cast<ICmpInst>(BitCastUser);
+      if (!ICmp || !ICmp->isEquality())
+        continue;
+      auto *ICmpC = dyn_cast<ConstantInt>(ICmp->getOperand(1));
+      if (!ICmpC || !ICmpC->isZero())
+        continue;
+
+      bool Invert = BitsNonZeroIsNotFCmp != (ICmp->getPredicate() == CmpInst::ICMP_EQ);
+      replaceConditionUses(ICmp, FCmp, Invert);
     }
   }
 }
