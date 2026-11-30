@@ -8640,9 +8640,10 @@ bool GraphColor::regAlloc(bool doBankConflictReduction,
 // The new spill cost also sets the coloring order, and that order can fail
 // where the legacy one colors. It also ignores variable size, so its spill set
 // can bump up the GRF where the legacy set would not. Recolor with the legacy
-// cost and keep that result if it is spill-free, or if only the new-cost set
-// would bump up the GRF and the legacy set would not abort. Otherwise restore
-// the new-cost result. Only called while the GRF can still be bumped up.
+// cost and keep that result if it is spill-free, or if the legacy set neither
+// aborts nor bumps up the GRF while the new-cost set aborts, bumps up the GRF,
+// or alone exceeds the spill threshold. Otherwise restore the new-cost result.
+// Only called while the GRF can still be bumped up.
 bool GraphColor::recolorGRFsWithLegacyCost(bool doBankConflictReduction,
                                            bool highInternalConflict,
                                            bool doBundleConflictReduction,
@@ -8694,16 +8695,31 @@ bool GraphColor::recolorGRFsWithLegacyCost(bool doBankConflictReduction,
                                                *rpe, gra.fastCompileRA);
 
   unsigned nscSize = gra.computeSpillSize(nscSpilled);
+  unsigned nscRefs = 0;
   bool nscInfCost = false;
-  for (auto lr : nscSpilled)
+  for (auto lr : nscSpilled) {
+    nscRefs += lr->getRefCount();
     nscInfCost |= nscState[lr->getVar()->getId()].cost == MAXSPILLCOST;
+  }
+  bool nscAborts =
+      builder.getOption(vISA_AbortOnSpill) &&
+      !gra.underAbortThreshold(gra.priorSpillFillCount + nscRefs,
+                               gra.priorSpillSize + nscSize, nscSpilled);
   // The fill cost estimate reads the coloring's spill set.
   std::swap(spilledLRs, nscSpilled);
   bool nscBumpsGRF = gra.spillForcesGRFBump(nscSize, nscInfCost, *this, *rpe,
                                             gra.fastCompileRA);
   std::swap(spilledLRs, nscSpilled);
 
-  if (!legacyAborts && !legacyBumpsGRF && nscBumpsGRF) {
+  // IGC drops a SIMD variant whose spill exceeds the spill threshold, but only
+  // a variant compiled with abort-on-spill has a fallback to drop to.
+  unsigned threshold = kernel.grfMode.getSpillThreshold();
+  bool nscOverBudget = builder.getOption(vISA_AbortOnSpill) &&
+                       legacySize <= threshold && nscSize > threshold;
+  // Keep the legacy set if it neither aborts nor bumps up the GRF while the
+  // new-cost set aborts, bumps up the GRF, or alone exceeds the threshold.
+  if (!legacyAborts && !legacyBumpsGRF &&
+      (nscBumpsGRF || nscAborts || nscOverBudget)) {
     RA_TRACE(std::cout << "\t--keep legacy spill set (" << legacySize << " vs "
                        << nscSize << " bytes)\n");
     return false;
