@@ -14,6 +14,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/ADT/DenseMap.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/IR/Dominators.h>
+#include <llvm/IR/ValueHandle.h>
 #include "common/LLVMWarningsPop.hpp"
 #include "llvmWrapper/IR/Instructions.h"
 
@@ -180,7 +181,7 @@ class WaveShuffleIndexSinkingImpl {
       return numProfitableHoistable;
     }
 
-    bool hoist(DenseMap<BasicBlock *, SmallVector<Instruction *, 4>> &MoveToCommonDominatorInstMap, DominatorTree &DT) {
+    bool hoist(DenseMap<BasicBlock *, SmallVector<WeakVH, 4>> &MoveToCommonDominatorInstMap, DominatorTree &DT) {
       // If there is no common dominator abort hoisting
       BasicBlock *CommonDominator = findCommonDominator(DT);
       if (!CommonDominator)
@@ -353,7 +354,7 @@ private:
   static bool isHoistableOverAnchor(BinaryOperator *instToHoist, BinaryOperator *anchorInst);
   Function &F;
   DominatorTree DT;
-  DenseMap<BasicBlock *, SmallVector<Instruction *, 4>> MoveToCommonDominatorInstMap;
+  DenseMap<BasicBlock *, SmallVector<WeakVH, 4>> MoveToCommonDominatorInstMap;
   DenseMap<Value *, SmallVector<ShuffleGroup, 4>> ShuffleGroupMap;
   DenseSet<WaveShuffleIndexIntrinsic *> Visited;
 };
@@ -424,21 +425,27 @@ bool WaveShuffleIndexSinkingImpl::moveToCommonDominator() {
   // there is a risk of non-dominating all users.
   bool Changed = false;
   for (auto &bb : MoveToCommonDominatorInstMap) {
+    // A later hoisting iteration can erase a queued instruction, leaving a null handle.
+    SmallVector<Instruction *, 4> Insts;
+    for (Value *V : bb.second)
+      if (V)
+        Insts.push_back(cast<Instruction>(V));
+
     auto instrInsertPtr = (&*bb.first->getFirstInsertionPt());
     // If shuffle's source (shuffled value) is not of the hoisted instruction,
     // and is defined in target basic block, then hoist after source.
     // If source is a PHI node, then hoist after all PHI nodes.
-    for (auto &inst : bb.second) {
+    for (auto &inst : Insts) {
       if (auto *waveShuffleInst = dyn_cast<WaveShuffleIndexIntrinsic>(inst)) {
         if (auto *srcInst = dyn_cast<Instruction>(waveShuffleInst->getSrc())) {
           if (srcInst->getParent() == bb.first && !isa<PHINode>(srcInst) &&
-              std::find(bb.second.begin(), bb.second.end(), srcInst) == bb.second.end()) {
+              std::find(Insts.begin(), Insts.end(), srcInst) == Insts.end()) {
             instrInsertPtr = srcInst->getNextNode();
           }
         }
       }
     }
-    for (auto &inst : bb.second) {
+    for (auto &inst : Insts) {
       IGCLLVM::moveBefore(inst, instrInsertPtr);
       Changed = true;
     }
