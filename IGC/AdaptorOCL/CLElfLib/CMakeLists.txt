@@ -6,8 +6,8 @@
 #
 #============================ end_copyright_notice =============================
 
-# We require cmake 3.31 or later
-cmake_minimum_required(VERSION 3.31 FATAL_ERROR)
+# We require cmake 3.25.1 or later
+cmake_minimum_required(VERSION 3.25.1 FATAL_ERROR)
 
 # We want to organize our IDE targets into folders
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
