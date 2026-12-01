@@ -3499,8 +3499,8 @@ int16_t GetVectorAliasControl(const CodeGenContext *ctx, bool HasCalls) {
   if (HasCalls)
     return 1;
 
-  // OpenCL: isolated subvectors (0x1) + isolated and non-isolated extractelement (0x8)
-  return 0x9;
+  // OpenCL: isolated subvectors (0x1)
+  return 0x1;
 }
 
 ExtractBoundsResult ExtractBounds(llvm::Use &U, llvm::AssumptionCache &AC, llvm::Instruction *CtxI,
