@@ -1890,7 +1890,7 @@ DECLARE_IGC_REGKEY_UMD(bool, AllowNonLoopConstantPromotion, false,
 DECLARE_IGC_REGKEY(DWORD, ConstantPromotionSize, 2, "Threshold in number of GRFs", DEBUG_ONLY)
 DECLARE_IGC_REGKEY(DWORD, ConstantPromotionCmpSelSize, 4, "Array size threshold for cmp-sel transform", DEBUG_ONLY)
 DECLARE_IGC_REGKEY_UMD(bool, FuseResourceLoop, true, "Enable fusing resource loops", DEBUG_ONLY)
-DECLARE_IGC_REGKEY(DWORD, MaxFuseResourceLoopSize, 2, "Maximum fuse resource loop size", DEBUG_ONLY)
+DECLARE_IGC_REGKEY(DWORD, MaxFuseResourceLoopSize, 3, "Maximum fuse resource loop size", DEBUG_ONLY)
 DECLARE_IGC_REGKEY(DWORD, MaxMemOpsInFuseResourceLoop, 4,
                    "Maximum number of non-memory ALU instructions allowed between memory operations in each fused "
                    "resource loop",
