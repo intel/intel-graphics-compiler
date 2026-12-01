@@ -81,8 +81,7 @@ bool HoistCongruentPHI::checkCongruent(const llvm::DominatorTree &DT, std::vecto
   Instruction *src0 = values.first;
   Instruction *src1 = values.second;
 
-  if (depth > 32 || src0->getOpcode() != src1->getOpcode() || src0->getNumOperands() != src1->getNumOperands() ||
-      src0->getType() != src1->getType() || isa<PHINode, CmpInst>(src0) ||
+  if (depth > 32 || !src0->isSameOperationAs(src1) || isa<PHINode, CmpInst>(src0) ||
       !(src0->getNumOperands() == 1 || src0->getNumOperands() == 2) || (isa<AllocaInst>(src0) && src0 != src1))
     return false;
 
