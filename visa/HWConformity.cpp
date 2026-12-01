@@ -9031,6 +9031,12 @@ void HWConformity::fixUnalignedRegions(INST_LIST_ITER it, G4_BB *bb) {
       }
     }
     bb->insertBefore(it, movInst);
+    // The aligned tmp dst can span more than 2 GRFs, e.g.
+    //   mov (32) V1<4>:uw V2<2;2,0>:ub
+    // which is illegal, so the move must be split as well.
+    if (tmp->getByteSize() > 2u * (unsigned)builder.getGRFSize()) {
+      movNeedsFix = true;
+    }
     if (movNeedsFix) {
       // try splitting the move as last resort
       // it may be successful if we are not in SIMD CF
