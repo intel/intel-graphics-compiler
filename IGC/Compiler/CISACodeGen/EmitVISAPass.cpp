@@ -3213,7 +3213,7 @@ void EmitPass::EmitInsertValueToStruct(InsertValueInst *inst) {
       m_encoder->Lifetime(VISAVarLifetime::LIFETIME_START, DstV);
       // Only copy SrcV's elements that have been initialized already.
       // For the example, DstV = %13, SrcV = %9;
-      // 'toBeCopied' will be field {0, 1}, not {0,1,2,3}.
+      // getAllDefinedMembers(src0) will return {0, 1}, not {0,1,2,3}.
       //
       //  %8 = insertvalue undef, i32 %3, 0
       //  %9 = insertvalue %8, i32 % 4, 1
@@ -3221,9 +3221,7 @@ void EmitPass::EmitInsertValueToStruct(InsertValueInst *inst) {
       //  %13 = insertvalue %9, i32 %scalar40, 2
       //  %14 = insertvalue %13, i32 %scalar41, 3
       //
-      SmallVector<std::vector<unsigned>> toBeCopied;
-      getAllDefinedMembers(src0, toBeCopied);
-      for (const auto &II : toBeCopied) {
+      for (const auto &II : getAllDefinedMembers(src0)) {
         // skip one that will be written by this inst
         auto theIdx = inst->getIndices();
         if (theIdx.equals(II)) {
@@ -3368,9 +3366,7 @@ void EmitPass::EmitInsertValueToLayoutStruct(InsertValueInst *IVI) {
       // Most often, SrcV has just one defined value and calling
       // emitCopyToOrFromLayoutStruct() would copy all, thus special
       // handling here to avoid copy undefined values.
-      SmallVector<std::vector<unsigned>> toBeCopied;
-      getAllDefinedMembers(src0, toBeCopied);
-      for (const auto &II : toBeCopied) {
+      for (const auto &II : getAllDefinedMembers(src0)) {
         Type *ty0;
         Type *ty1;
         uint32_t byteOff0, byteOff1;
@@ -3488,9 +3484,7 @@ void EmitPass::EmitSelectStruct(SelectInst *SI) {
     if (srcS == destS)
       continue;
 
-    SmallVector<std::vector<unsigned>> toBeCopied;
-    getAllDefinedMembers(srcV, toBeCopied);
-    for (const auto &II : toBeCopied) {
+    for (const auto &II : getAllDefinedMembers(srcV)) {
 
       Type *ty;
       uint32_t byteOffset;

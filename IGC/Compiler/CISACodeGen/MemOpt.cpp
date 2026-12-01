@@ -5237,41 +5237,30 @@ void getStructMemberOffsetAndType_2(const DataLayout *DL, StructType *StTy, cons
   return;
 }
 
-static void searchForDefinedMembers(const ConstantAggregate *S, const std::vector<unsigned> &currentIndices,
-                                    SmallVectorImpl<std::vector<unsigned>> &fieldsTBC) {
-  for (unsigned i = 0; i < S->getNumOperands(); i++) {
-    auto indices = currentIndices;
-    indices.push_back(i);
-    auto *E = S->getAggregateElement(i);
-    if (isa<UndefValue>(E))
-      continue;
-
-    if (auto *SE = dyn_cast<ConstantAggregate>(E)) {
-      searchForDefinedMembers(SE, indices, fieldsTBC);
-    } else {
-      fieldsTBC.push_back(indices);
+static void collectDefinedMembers(const Value *V, Type *Ty, SmallVectorImpl<unsigned> &Prefix,
+                                  SmallVectorImpl<SmallVector<unsigned, 2>> &Members) {
+  if (auto *STy = dyn_cast<StructType>(Ty)) {
+    for (unsigned I = 0, E = STy->getNumElements(); I != E; ++I) {
+      Prefix.push_back(I);
+      collectDefinedMembers(V, STy->getElementType(I), Prefix, Members);
+      Prefix.pop_back();
     }
+    return;
   }
+
+  // A member may be skipped only if it is provably undef. FindInsertedValue
+  // returns nullptr whenever it can't see where the member came from
+  // (arguments, calls, PHIs, selects, loads), which must be copied.
+  Value *Elt = FindInsertedValue(const_cast<Value *>(V), Prefix);
+  if (!Elt || !isa<UndefValue>(Elt))
+    Members.emplace_back(Prefix.begin(), Prefix.end());
 }
 
-void getAllDefinedMembers(const Value *IVI, SmallVectorImpl<std::vector<unsigned>> &fieldsTBC) {
-  IGC_ASSERT(IVI != nullptr);
-  const Value *V = IVI;
-  while (isa<InsertValueInst>(V)) {
-    const InsertValueInst *I = cast<const InsertValueInst>(V);
-    fieldsTBC.push_back(I->getIndices().vec());
-    V = I->getOperand(0);
-  }
-
-  // at the end we may have a constant struct like this:
-  // % 28 = insertvalue % __StructSOALayout_ < { i32 194816, i32 undef, i32 undef, <1 x float> undef } > , i32 % 17, 1
-  // we should traverse it and find the indices pointing to the constant values
-  if (auto *S = dyn_cast<ConstantAggregate>(V)) {
-    std::vector<unsigned> indices = {};
-    searchForDefinedMembers(S, indices, fieldsTBC);
-  }
-
-  // reverse the vector to get the ascending order of indices
-  std::reverse(fieldsTBC.begin(), fieldsTBC.end());
+SmallVector<SmallVector<unsigned, 2>, 8> getAllDefinedMembers(const Value *V) {
+  IGC_ASSERT(V != nullptr);
+  SmallVector<unsigned, 2> Prefix;
+  SmallVector<SmallVector<unsigned, 2>, 8> Members;
+  collectDefinedMembers(V, V->getType(), Prefix, Members);
+  return Members;
 }
 } // namespace IGC

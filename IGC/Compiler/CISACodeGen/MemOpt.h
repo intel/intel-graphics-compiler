@@ -11,6 +11,7 @@ SPDX-License-Identifier: MIT
 
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/ADT/ArrayRef.h>
+#include <llvm/ADT/SmallVector.h>
 #include "common/LLVMWarningsPop.hpp"
 #include <stdint.h>
 
@@ -83,7 +84,7 @@ void getStructMemberOffsetAndType_2(const DataLayout *DL, StructType *StTy, cons
 //  %10 = insertvalue %9,    i32 %5, 2
 //
 //  The value %9 will return {0, 1}, and %10 will return {0, 1, 2}.
-void getAllDefinedMembers(const Value *IVI, SmallVectorImpl<std::vector<unsigned>> &fieldsTBC);
+SmallVector<SmallVector<unsigned, 2>, 8> getAllDefinedMembers(const Value *V);
 } // namespace IGC
 
 #endif // _CISA_MEMOPT_H_
