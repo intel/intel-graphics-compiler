@@ -2515,6 +2515,10 @@ bool G4_INST::canPropagateTo(G4_INST *useInst, Gen4_Operand_Number opndNum,
       // BF operand does not like source modifier
       return false;
     }
+    // BF->F conversion mov does not support predicate or conditional modifier
+    if (useInst->isMov() && (useInst->getPredicate() || useInst->getCondMod())) {
+      return false;
+    }
     if (src->isSrcRegRegion() && src->asSrcRegRegion()->isScalar() &&
         useInst->opcode() != G4_mov) {
       // HW has bug with scalar bfloat in mix mode instructions
@@ -2806,6 +2810,13 @@ bool G4_INST::canHoistTo(const G4_INST *defInst, bool simdBB) const {
   }
 
   if (!defInst->isLegalType(dstType, Opnd_dst)) {
+    return false;
+  }
+
+  // Hoisting would turn the BF->F conversion mov into a predicated/cond-mod
+  // one, which is not supported.
+  if ((getPredicate() || getCondMod()) && defInst->isMov() &&
+      defInst->getSrc(0) && defInst->getSrc(0)->getType() == Type_BF) {
     return false;
   }
 
