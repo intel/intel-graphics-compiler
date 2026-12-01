@@ -1,6 +1,6 @@
 /*========================== begin_copyright_notice ============================
 
-Copyright (C) 2021-2023 Intel Corporation
+Copyright (C) 2021-2026 Intel Corporation
 
 SPDX-License-Identifier: MIT
 
@@ -13,51 +13,31 @@ SPDX-License-Identifier: MIT
 #ifndef VC_PLATFORM_SELECTOR_H
 #define VC_PLATFORM_SELECTOR_H
 
-#include "llvm/Support/ErrorHandling.h"
-
 #include "Probe/Assertion.h"
 #include "StringMacros.hpp"
 #include "igfxfmid.h"
 
+#include <optional>
 #include <sstream>
+#include <string>
 
 namespace cmc {
 
 constexpr int ComputeTileMaskPVC = 0x7;
-inline const char *getPlatformStr(PLATFORM Platform, unsigned &RevId) {
+inline std::optional<std::string> getPlatformStr(PLATFORM Platform, unsigned &RevId) {
   auto GmdId = Platform.sRenderBlockID;
-  auto Core = Platform.eRenderCoreFamily;
   auto Product = Platform.eProductFamily;
   auto DeviceId = Platform.usDeviceID;
   IGC_ASSERT(RevId == Platform.usRevId);
 
   if (GmdId.Value != 0) {
-    static std::string PlatformId;
     std::ostringstream Out;
     Out << GmdId.GmdID.GMDArch << '.' << GmdId.GmdID.GMDRelease << '.' << GmdId.GmdID.RevisionID;
-    PlatformId = Out.str();
-    return PlatformId.c_str();
+    return Out.str();
   }
 
   // If GdmId is not defined, fallback to product id scheme
   switch (Product) {
-  case IGFX_BROADWELL:
-    return "bdw";
-  case IGFX_SKYLAKE:
-    return "skl";
-  case IGFX_KABYLAKE:
-    return "kbl";
-  case IGFX_COFFEELAKE:
-    return "cfl";
-  case IGFX_BROXTON:
-    return "bxt";
-  case IGFX_GEMINILAKE:
-    return "glk";
-  case IGFX_ICELAKE:
-  case IGFX_ICELAKE_LP:
-    return "icllp";
-  case IGFX_JASPERLAKE:
-    return "jsl";
   case IGFX_TIGERLAKE_LP:
     return "tgllp";
   case IGFX_ROCKETLAKE:
@@ -106,19 +86,8 @@ inline const char *getPlatformStr(PLATFORM Platform, unsigned &RevId) {
   case IGFX_NVL:
     return "nvl-p";
   default:
-    break;
+    return std::nullopt;
   }
-
-  switch (Core) {
-  case IGFX_GEN9_CORE:
-    return "skl";
-  case IGFX_GEN11_CORE:
-    return "icllp";
-  default:
-    break;
-  }
-
-  return nullptr;
 }
 
 } // namespace cmc

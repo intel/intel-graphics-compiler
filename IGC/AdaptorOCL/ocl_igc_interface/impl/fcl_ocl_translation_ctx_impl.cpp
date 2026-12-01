@@ -71,7 +71,7 @@ struct FeShaderDumpData {
     llvm::StringRef OutputName;
     llvm::StringRef Contents;
   };
-  FeShaderDumpData(PLATFORM *Platform, const char *Selected, int Stepping, CIF::Builtins::BufferSimple *src,
+  FeShaderDumpData(const PLATFORM &Platform, const char *Selected, int Stepping, CIF::Builtins::BufferSimple *src,
                    CIF::Builtins::BufferSimple *options, CIF::Builtins::BufferSimple *internalOptions,
                    CIF::Builtins::BufferSimple *tracingOptions);
   std::vector<DumpDescriptor> getDumps() const;
@@ -84,23 +84,14 @@ private:
   CIF::Builtins::BufferSimple *TracingOptions = nullptr;
 };
 
-[[maybe_unused]] FeShaderDumpData::FeShaderDumpData(PLATFORM *Platform, const char *Selected, int Stepping,
+[[maybe_unused]] FeShaderDumpData::FeShaderDumpData(const PLATFORM &Platform, const char *Selected, int Stepping,
                                                     CIF::Builtins::BufferSimple *Src, CIF::Builtins::BufferSimple *Opts,
                                                     CIF::Builtins::BufferSimple *InternalOpts,
                                                     CIF::Builtins::BufferSimple *TracingOpts) {
   std::ostringstream Os;
-  if (Platform) {
-    auto Core = Platform->eDisplayCoreFamily;
-    auto RenderCore = Platform->eRenderCoreFamily;
-    auto Product = Platform->eProductFamily;
-    auto RevId = Platform->usRevId;
-
-    Os << "NEO passed: DisplayCore = " << Core << ", RenderCore = " << RenderCore << ", Product = " << Product
-       << ", Revision = " << RevId << "\n";
-    Os << "IGC translated into: " << Selected << ", " << Stepping << "\n";
-  } else {
-    Os << "Nothing came from NEO\n";
-  }
+  Os << "NEO passed: DisplayCore = " << Platform.eDisplayCoreFamily << ", RenderCore = " << Platform.eRenderCoreFamily
+     << ", Product = " << Platform.eProductFamily << ", Revision = " << Platform.usRevId << "\n";
+  Os << "IGC translated into: " << Selected << ", " << Stepping << "\n";
   PlatformInformation = Os.str();
 
   InputSource = Src;
@@ -124,7 +115,7 @@ std::vector<FeShaderDumpData::DumpDescriptor> FeShaderDumpData::getDumps() const
           {"tracing_options", AsStringRef(TracingOptions)}};
 }
 
-std::optional<FeShaderDumpData> getShaderDumpData(PLATFORM *Platform, const char *Selected, int Stepping,
+std::optional<FeShaderDumpData> getShaderDumpData(const PLATFORM &Platform, const char *Selected, int Stepping,
                                                   CIF::Builtins::BufferSimple *Src,
                                                   CIF::Builtins::BufferSimple *Options,
                                                   CIF::Builtins::BufferSimple *InternalOptions,
@@ -333,7 +324,7 @@ static bool processCmSrcOptions(llvm::SmallVectorImpl<const char *> &userArgs, s
 
 static std::vector<const char *> processFeOptions(llvm::sys::DynamicLibrary &LibInfo, CIF::Builtins::BufferSimple *Src,
                                                   OclTranslationOutputBase &outI, CIF::Builtins::BufferSimple *options,
-                                                  llvm::StringSaver &stringSaver, const char *platform,
+                                                  llvm::StringSaver &stringSaver, llvm::StringRef platform,
                                                   unsigned stepping, bool &isMemFile) {
 
   llvm::SmallVector<const char *, 20> userArgs;
@@ -347,11 +338,6 @@ static std::vector<const char *> processFeOptions(llvm::sys::DynamicLibrary &Lib
   auto toErase =
       std::remove_if(userArgs.begin(), userArgs.end(), [](const auto &Item) { return std::strcmp(Item, "-cmc") == 0; });
   userArgs.erase(toErase, userArgs.end());
-
-  // this was old hack before FE can pass platform, now we prefer to use argument
-  // but if it is null, it may be still useful, so let it be for a while
-  auto cmfeDefaultArchOpt = IGCLLVM::makeOptional(llvm::sys::Process::GetEnv("IGC_CMFE_DEFAULT_ARCH"));
-  const std::string &cmfeDefaultArch = cmfeDefaultArchOpt ? cmfeDefaultArchOpt.value() : "";
 
   std::string inputFile = "src.cm";
   isMemFile = processCmSrcOptions(userArgs, "-cm-src", inputFile) || processCmSrcOptions(userArgs, "-s", inputFile);
@@ -368,10 +354,7 @@ static std::vector<const char *> processFeOptions(llvm::sys::DynamicLibrary &Lib
 
   // Pass the runtime-specified architecture.
   // User still can override it if -march is passed in user arguments
-  if (platform)
-    result.push_back(stringSaver.save("-march=" + std::string(platform)).data());
-  else
-    result.push_back(stringSaver.save("-march=" + cmfeDefaultArch).data());
+  result.push_back(stringSaver.save("-march=" + platform).data());
 
   result.push_back(stringSaver.save(inputFile).data());
   result.insert(result.end(), userArgs.begin(), userArgs.end());
@@ -463,29 +446,25 @@ OclTranslationOutputBase *CIF_PIMPL(FclOclTranslationCtx)::TranslateCM(CIF::Vers
   if (outputInterface == nullptr)
     return nullptr;
 
-  PLATFORM *platformDescr = nullptr;
-  const char *platformStr = nullptr;
-  unsigned stepping = 0U;
+  IGC_ASSERT_EXIT_MESSAGE(globalState.GetPlatformImpl(), "Platform implementation is not available");
 
-  if (globalState.GetPlatformImpl()) {
-    // NEO supports platform interface
-    auto *PlatformImpl = globalState.GetPlatformImpl();
-    platformDescr = &PlatformImpl->p;
-    stepping = PlatformImpl->p.usRevId;
-    platformStr = cmc::getPlatformStr(PlatformImpl->p, /* inout */ stepping);
-  }
+  const PLATFORM &platformDescr = globalState.GetPlatformImpl()->p;
+  unsigned stepping = platformDescr.usRevId;
+  auto platformStr = cmc::getPlatformStr(platformDescr, /* inout */ stepping);
 
   // we need output shader dumps before reporting fatal error for
   // unsupported/empty platform
-  auto ShaderDumpData = getShaderDumpData(platformDescr, platformStr ? platformStr : "(empty)", stepping, src, options,
-                                          internalOptions, tracingOptions);
+  auto ShaderDumpData = getShaderDumpData(platformDescr, platformStr ? platformStr->c_str() : "(empty)", stepping, src,
+                                          options, internalOptions, tracingOptions);
   if (ShaderDumpData)
     DoShaderDumpPreFE(*ShaderDumpData);
 
-  if (platformStr == nullptr) {
-    // llvm::report_fatal_error("TranslateCM: unsupported platform");
-    // this is temporary to unblock customers
-    platformStr = "SKL";
+  if (!platformStr) {
+    std::string Err = "CM frontend: unsupported platform, Product: " +
+                      std::to_string(static_cast<int>(platformDescr.eProductFamily)) +
+                      " DeviceId: " + std::to_string(platformDescr.usDeviceID);
+    outputInterface->GetImpl()->SetError(TranslationErrorType::Internal, Err.c_str());
+    return outputInterface;
   }
 
   OclTranslationOutputBase &Out = *outputInterface;
@@ -502,7 +481,7 @@ OclTranslationOutputBase *CIF_PIMPL(FclOclTranslationCtx)::TranslateCM(CIF::Vers
   llvm::StringSaver Saver(A);
   auto &FE = MaybeFE.value();
   bool isMemFile = false;
-  auto FeArgs = processFeOptions(FE.LibInfo(), src, Out, options, Saver, platformStr, stepping, isMemFile);
+  auto FeArgs = processFeOptions(FE.LibInfo(), src, Out, options, Saver, *platformStr, stepping, isMemFile);
   if (FeArgs.empty())
     return outputInterface; // proper error message is already set
 
