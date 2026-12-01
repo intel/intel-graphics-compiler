@@ -1326,6 +1326,45 @@ bool CustomUnsafeOptPass::visitBinaryOperatorFDivFMulCancellation(llvm::BinaryOp
   return false;
 }
 
+// True if visitBinaryOperatorFDivFMulCancellation will fold a user b * (a / b) of the fdiv to a.
+static bool hasCancellableFMulUser(CodeGenContext *Ctx, BinaryOperator &I) {
+  // The cancellation only runs for non-fast instructions in a module without FastRelaxedMath.
+  if (Ctx->getModuleMetaData()->compOpt.FastRelaxedMath)
+    return false;
+  Value *Divisor = I.getOperand(1);
+  return llvm::any_of(I.users(), [&](User *U) {
+    auto *Mul = dyn_cast<BinaryOperator>(U);
+    if (!Mul || Mul->getOpcode() != Instruction::FMul || allowUnsafeMathOpt(Ctx, *Mul))
+      return false;
+    // Same operand order as the cancellation.
+    auto *S0 = dyn_cast<Instruction>(Mul->getOperand(0));
+    if (S0 && S0->getOpcode() == Instruction::FDiv)
+      return S0 == &I && Mul->getOperand(1) == Divisor;
+    return Mul->getOperand(1) == &I && Mul->getOperand(0) == Divisor;
+  });
+}
+
+bool CustomUnsafeOptPass::visitBinaryOperatorFDivToFMulInv(llvm::BinaryOperator &I) {
+  // FDIV to FMUL+INV, skipped for double type.
+  Type *OpType = I.getType();
+  if (!OpType->isFloatTy() && !OpType->isHalfTy())
+    return false;
+  if (m_ctx->getCompilerOption().DisableFDivToFMulInvOpt)
+    return false;
+  if (!m_ctx->getModuleMetaData()->compOpt.FastRelaxedMath && !I.hasAllowReciprocal())
+    return false;
+  ConstantFP *FP0 = dyn_cast<ConstantFP>(I.getOperand(0));
+  if (FP0 && FP0->isExactlyValue(1.0))
+    return false;
+
+  Value *InvOp = copyIRFlags(
+      BinaryOperator::CreateFDiv(ConstantFP::get(OpType, 1.0), I.getOperand(1), "", IGCLLVM::insertPosition(&I)), &I);
+  I.replaceAllUsesWith(
+      copyIRFlags(BinaryOperator::CreateFMul(I.getOperand(0), InvOp, "", IGCLLVM::insertPosition(&I)), &I));
+  collectForErase(I);
+  return true;
+}
+
 bool CustomUnsafeOptPass::visitExchangeCB(llvm::BinaryOperator &I) {
   // a = b x CB0
   // c = b x CB1
@@ -1630,19 +1669,8 @@ void CustomUnsafeOptPass::visitBinaryOperator(BinaryOperator &I) {
               patternFound = visitBinaryOperatorAddDiv(I);
             }
 
-            // FDIV to FMUL+INV
-            if (!patternFound && !m_ctx->getCompilerOption().DisableFDivToFMulInvOpt) {
-              if (!(fp0 && fp0->isExactlyValue(1.0))) {
-                if (m_ctx->getModuleMetaData()->compOpt.FastRelaxedMath || I.hasAllowReciprocal()) {
-                  Value *invOp = copyIRFlags(
-                      BinaryOperator::CreateFDiv(ConstantFP::get(opType, 1.0), op1, "", IGCLLVM::insertPosition(&I)),
-                      &I);
-                  I.replaceAllUsesWith(
-                      copyIRFlags(BinaryOperator::CreateFMul(op0, invOp, "", IGCLLVM::insertPosition(&I)), &I));
-                  collectForErase(I);
-                  patternFound = true;
-                }
-              }
+            if (!patternFound) {
+              patternFound = visitBinaryOperatorFDivToFMulInv(I);
             }
           }
           m_isChanged |= patternFound;
@@ -1655,6 +1683,9 @@ void CustomUnsafeOptPass::visitBinaryOperator(BinaryOperator &I) {
     } else if (I.getOpcode() == Instruction::Xor) {
       m_isChanged |= visitBinaryOperatorXor(I);
     }
+  } else if (I.getOpcode() == Instruction::FDiv && I.hasAllowReciprocal() && !hasCancellableFMulUser(m_ctx, I)) {
+    // arcp alone permits a / b => a * (1 / b); doing it here lets IGCVectorizer see the reciprocals.
+    m_isChanged |= visitBinaryOperatorFDivToFMulInv(I);
   } else if (m_ctx->getModuleMetaData()->compOpt.FastRelaxedMath) {
     if (I.getOpcode() == Instruction::Xor) {
       m_isChanged |= visitBinaryOperatorXor(I);
