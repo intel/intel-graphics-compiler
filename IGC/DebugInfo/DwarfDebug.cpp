@@ -1533,6 +1533,12 @@ void DwarfDebug::encodeImm(IGC::DotDebugLocEntry &dotLoc, const VarLocation &vl,
     Block->EmitToRawBuffer(buffer);
     Block->~DIEBlock();
     write(dotLoc.loc, buffer.data(), buffer.size());
+  } else if (vl.imm->getType()->isVectorTy()) {
+    DataVector bytes;
+    ExtractConstantData(vl.imm, bytes);
+    write(dotLoc.loc, (uint8_t)llvm::dwarf::DW_OP_implicit_value);
+    writeULEB128(dotLoc.loc, bytes.size());
+    write(dotLoc.loc, bytes.data(), bytes.size());
   } else {
     const unsigned int lebSize = 8;
     write(dotLoc.loc, (uint8_t)llvm::dwarf::DW_OP_implicit_value);
@@ -1884,6 +1890,26 @@ void DwarfDebug::resolveRangesToVarLocations(DbgVariable *RegVar, const std::vec
       const Constant *pConstVal = CurLoc.GetImmediate();
       if (!isa<ConstantInt>(pConstVal) && !isa<ConstantFP>(pConstVal))
         continue;
+
+      if (pConstVal->getType()->isVectorTy()) {
+        // Only a plain vector value can be emitted as an implicit_value block of the variable's size.
+        bool hasExprOps = false;
+        for (const auto &DIOp : dbgEntry->getExpression()->expr_ops()) {
+          if (DIOp.getOp() != dwarf::DW_OP_stack_value)
+            hasExprOps = true;
+        }
+        if (hasExprOps)
+          continue;
+
+        const DIType *VarType = dbgEntry->getVariable()->getType();
+        if (!VarType)
+          continue;
+
+        DataLayout DL(GetVISAModule()->GetDataLayout());
+        const uint64_t ConstBits = DL.getTypeStoreSize(pConstVal->getType()) * 8;
+        if (ConstBits != getBaseTypeSize(VarType))
+          continue;
+      }
 
       if (prev.canExtendImm(endIp, pConstVal, dbgEntry->getExpression(), FI)) {
         prev.extendTo(endIp);
