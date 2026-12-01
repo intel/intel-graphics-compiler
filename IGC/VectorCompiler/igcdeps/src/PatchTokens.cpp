@@ -42,7 +42,8 @@ CGen8CMProgram::extractRawDebugInfo(llvm::raw_ostream &ErrStream) {
         const auto &KO = Kernel->getProgramOutput();
         if (!KO.m_debugData)
           return DebugInfo{KernelName, llvm::StringRef{}};
-        const auto *RawData = reinterpret_cast<const char *>(KO.m_debugData);
+        const auto *RawData =
+            reinterpret_cast<const char *>(KO.m_debugData.get());
         return DebugInfo{KernelName,
                          llvm::StringRef{RawData, KO.m_debugDataSize}};
       });
@@ -159,11 +160,12 @@ void CGen8CMProgram::GetZEBinary(llvm::raw_pwrite_stream &programBinary,
   zebuilder.setGmdID(m_Platform.sRenderBlockID);
 
   for (const auto &kernel : m_kernels) {
-    zebuilder.createKernel(
-        reinterpret_cast<const char *>(kernel->getProgramOutput().m_programBin),
-        kernel->getProgramOutput().m_programSize, kernel->m_kernelInfo,
-        kernel->m_kernelCostExpInfo, kernel->m_GRFSizeInBytes,
-        kernel->getProgramOutput().m_VISAAsm);
+    zebuilder.createKernel(reinterpret_cast<const char *>(
+                               kernel->getProgramOutput().m_programBin.get()),
+                           kernel->getProgramOutput().m_programSize,
+                           kernel->m_kernelInfo, kernel->m_kernelCostExpInfo,
+                           kernel->m_GRFSizeInBytes,
+                           kernel->getProgramOutput().m_VISAAsm);
   }
 
   bool HasDebugInformation =

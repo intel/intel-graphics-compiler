@@ -138,12 +138,12 @@ void ZEBinaryBuilder::addGTPinInfo(const IGC::SOpenCLKernelInfo &annotations) {
     break;
   }
 
-  uint8_t *buffer = (uint8_t *)output->m_gtpinBuffer;
+  uint8_t *buffer = (uint8_t *)output->m_gtpinBuffer.get();
   uint32_t size = output->m_gtpinBufferSize;
   if (buffer != nullptr && size)
     mBuilder.addSectionGTPinInfo(annotations.m_kernelName, buffer, size);
   for (auto &funcGTPin : output->m_FuncGTPinInfoList) {
-    buffer = (uint8_t *)funcGTPin.buffer;
+    buffer = (uint8_t *)funcGTPin.buffer.get();
     size = funcGTPin.bufferSize;
     if (buffer != nullptr && size)
       mBuilder.addSectionGTPinInfo(funcGTPin.name, buffer, size);

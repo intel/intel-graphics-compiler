@@ -122,7 +122,7 @@ bool DebugInfoPass::runOnModule(llvm::Module &M) {
     std::vector<std::pair<unsigned int, std::pair<llvm::Function *, IGC::VISAModule *>>> sortedVISAModules;
 
     // Sort modules in order of their placement in binary
-    IGC::VISADebugInfo VisaDbgInfo(m_currShader->ProgramOutput()->m_debugDataGenISA);
+    IGC::VISADebugInfo VisaDbgInfo(m_currShader->ProgramOutput()->m_debugDataGenISA.get());
     const auto &decodedDbg = VisaDbgInfo.getRawDecodedData();
     auto getGenOff = [&decodedDbg](const std::vector<std::pair<unsigned int, unsigned int>> &data,
                                    unsigned int VISAIndex) {
@@ -239,11 +239,8 @@ bool DebugInfoPass::runOnModule(llvm::Module &M) {
     }
 
     // set VISA dbg info to nullptr to indicate 1-step debug is enabled
-    if (currShader->ProgramOutput()->m_debugDataGenISA) {
-      IGC::aligned_free(currShader->ProgramOutput()->m_debugDataGenISA);
-    }
     currShader->ProgramOutput()->m_debugDataGenISASize = 0;
-    currShader->ProgramOutput()->m_debugDataGenISA = nullptr;
+    currShader->ProgramOutput()->m_debugDataGenISA.reset();
 
     if (finalize)
       currShader->GetDebugInfoData().releaseDebugEmitter();
@@ -292,8 +289,7 @@ void DebugInfoPass::EmitDebugInfo(bool finalize, const IGC::VISADebugInfo &VisaD
     memcpy_s(dbgInfo, buffer.size(), buffer.data(), buffer.size());
 
   SProgramOutput *pOutput = m_currShader->ProgramOutput();
-  IGC::aligned_free(pOutput->m_debugData);
-  pOutput->m_debugData = dbgInfo;
+  pOutput->m_debugData.reset(dbgInfo);
   pOutput->m_debugDataSize = dbgInfo ? buffer.size() : 0;
 }
 

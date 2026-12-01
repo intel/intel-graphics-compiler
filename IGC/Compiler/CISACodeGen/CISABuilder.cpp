@@ -6210,11 +6210,11 @@ void CEncoder::Compile(bool hasSymbolTable, GenXFunctionGroupAnalysis *&pFGA) {
     freeBlock(genxdbgInfo);
   }
 
-  pOutput->m_programBin = kernel;
+  pOutput->m_programBin.reset(kernel);
   pOutput->m_programSize = size + padding;
   pOutput->m_unpaddedProgramSize = size;
   pOutput->m_scratchSpaceUsedBySpills = 0; // initializing
-  pOutput->m_debugDataGenISA = dbgInfo;
+  pOutput->m_debugDataGenISA.reset(dbgInfo);
   pOutput->m_debugDataGenISASize = dbgSize;
   pOutput->m_InstructionCount = jitInfo->stats.numAsmCountUnweighted;
   pOutput->m_BasicBlockCount = jitInfo->BBNum;
@@ -6228,8 +6228,10 @@ void CEncoder::Compile(bool hasSymbolTable, GenXFunctionGroupAnalysis *&pFGA) {
   if (pOutput->m_UseScratchSpacePrivateMemory && !pOutput->m_SeparatingSpillAndPrivateScratchMemorySpace)
     scratchUsage = pOutput->m_scratchSpaceUsedByShader;
 
-  pMainKernel->GetGTPinBuffer(pOutput->m_gtpinBuffer, pOutput->m_gtpinBufferSize,
+  void *gtpinBuffer = nullptr;
+  pMainKernel->GetGTPinBuffer(gtpinBuffer, pOutput->m_gtpinBufferSize,
                               pOutput->m_scratchSpaceUsedBySpills + scratchUsage);
+  pOutput->m_gtpinBuffer.reset(gtpinBuffer);
 
   createSymbolAndGlobalHostAccessTables(hasSymbolTable, *pMainKernel, pOutput->m_scratchSpaceUsedBySpills);
   createRelocationTables(*pMainKernel);
@@ -6364,7 +6366,7 @@ void CEncoder::createSymbolAndGlobalHostAccessTables(bool hasSymbolTable, VISAKe
       if (sym.s_type != vISA::GenSymType::S_UNDEF) {
         IGC_ASSERT(vbuilder->GetVISAKernel(sym.s_name) != nullptr);
         vbuilder->GetVISAKernel(sym.s_name)->GetGTPinBuffer(buffer, size, scratchOffset);
-        pOutput->m_FuncGTPinInfoList.push_back({sym.s_name, buffer, size});
+        pOutput->m_FuncGTPinInfoList.push_back(SProgramOutput::ZEBinFuncGTPinInfo(sym.s_name, MallocPtr(buffer), size));
       }
     }
 
@@ -6404,7 +6406,7 @@ void CEncoder::createSymbolAndGlobalHostAccessTables(bool hasSymbolTable, VISAKe
     void *buffer = nullptr;
     unsigned size = 0;
     visaFunc->GetGTPinBuffer(buffer, size, 0);
-    pOutput->m_FuncGTPinInfoList.push_back({funcName, buffer, size});
+    pOutput->m_FuncGTPinInfoList.push_back(SProgramOutput::ZEBinFuncGTPinInfo(funcName, MallocPtr(buffer), size));
   }
 
   // create symbols for kernel.

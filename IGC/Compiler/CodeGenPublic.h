@@ -15,6 +15,7 @@ SPDX-License-Identifier: MIT
 #include "common/Stats.hpp"
 #include "common/Types.hpp"
 #include "common/allocator.h"
+#include "common/OwnedBuffers.h"
 #include "common/igc_resourceDimTypes.h"
 // hack
 #include "common/debug/Debug.hpp"
@@ -22,6 +23,7 @@ SPDX-License-Identifier: MIT
 #include "common/debug/Dump.hpp"
 #include <memory>
 #include <set>
+#include <type_traits>
 #include <string.h>
 #include <sstream>
 #include <unordered_map>
@@ -123,29 +125,59 @@ public:
   };
   // function scope gtpin info
   struct ZEBinFuncGTPinInfo {
+    ZEBinFuncGTPinInfo(std::string name, MallocPtr buffer, unsigned bufferSize)
+        : name(std::move(name)), buffer(std::move(buffer)), bufferSize(bufferSize) {}
+    ZEBinFuncGTPinInfo(ZEBinFuncGTPinInfo &&) noexcept = default;
+    ZEBinFuncGTPinInfo &operator=(ZEBinFuncGTPinInfo &&) noexcept = default;
+    ZEBinFuncGTPinInfo(const ZEBinFuncGTPinInfo &) = delete;
+    ZEBinFuncGTPinInfo &operator=(const ZEBinFuncGTPinInfo &) = delete;
+
     std::string name;
-    void *buffer = nullptr;
+    MallocPtr buffer; // vISA GetGTPinBuffer allocation (malloc)
     unsigned bufferSize = 0;
   };
-  typedef std::vector<ZEBinFuncGTPinInfo> FuncGTPinInfoListTy;
+  /// Per-function GTPin buffers. Move-only; the copy (reserved to
+  /// SProgramOutput::clone()) deep-copies every buffer.
+  class FuncGTPinInfoListTy {
+  public:
+    FuncGTPinInfoListTy() = default;
+    FuncGTPinInfoListTy(FuncGTPinInfoListTy &&) noexcept = default;
+    FuncGTPinInfoListTy &operator=(FuncGTPinInfoListTy &&) noexcept = default;
+    FuncGTPinInfoListTy &operator=(const FuncGTPinInfoListTy &) = delete;
+
+    void push_back(ZEBinFuncGTPinInfo &&info) { m_list.push_back(std::move(info)); }
+    std::vector<ZEBinFuncGTPinInfo>::const_iterator begin() const { return m_list.begin(); }
+    std::vector<ZEBinFuncGTPinInfo>::const_iterator end() const { return m_list.end(); }
+    size_t size() const { return m_list.size(); }
+
+  private:
+    friend struct SProgramOutput;
+    FuncGTPinInfoListTy(const FuncGTPinInfoListTy &other) {
+      m_list.reserve(other.m_list.size());
+      for (const ZEBinFuncGTPinInfo &info : other.m_list)
+        m_list.emplace_back(info.name, copyMalloc(info.buffer.get(), info.bufferSize), info.bufferSize);
+    }
+
+    std::vector<ZEBinFuncGTPinInfo> m_list;
+  };
 
 public:
-  void *m_programBin = nullptr;                //<! Must be 16 byte aligned, and padded to a 64 byte boundary
+  CloneableAlignedPtr<SProgramOutput> m_programBin; //<! Must be 16 byte aligned, and padded to a 64 byte boundary
   unsigned int m_programSize = 0;              //<! Number of bytes of program data (including padding)
   unsigned int m_unpaddedProgramSize = 0;      //<! program size without padding used for binary linking
   unsigned int m_startReg = 0;                 //<! Which GRF to start with
   unsigned int m_scratchSpaceUsedBySpills = 0; //<! amount of scratch space needed for BE stack (spilling and call)
   unsigned int m_scratchSpaceUsedByShader = 0; //<! amount of scratch space needed by shader
   unsigned int m_scratchSpaceUsedByGtpin = 0;  //<! amount of scratch space used by gtpin
-  void *m_debugData = nullptr;      //<! elf file containing debug information for the kernel (source->genIsa)
+  CloneableAlignedPtr<SProgramOutput> m_debugData; //<! elf file containing debug information (source->genIsa)
   unsigned int m_debugDataSize = 0; //<! size of the elf file containing debug information
   // TODO: m_debugDataGenISA and m_debugDataGenISASize
   // are not really needed, consider removal
-  void *m_debugDataGenISA = nullptr;      //<! GenISA debug data (VISA -> GenISA)
+  CloneableAlignedPtr<SProgramOutput> m_debugDataGenISA; //<! GenISA debug data (VISA -> GenISA)
   unsigned int m_debugDataGenISASize = 0; //<! Number of bytes of GenISA debug data
   unsigned int m_InstructionCount = 0;
   unsigned int m_BasicBlockCount = 0;
-  void *m_gtpinBuffer = nullptr; // Will be populated by VISA only when special switch is passed by gtpin
+  CloneableMallocPtr<SProgramOutput> m_gtpinBuffer; // Populated by VISA only when special switch is passed by gtpin
   unsigned int m_gtpinBufferSize = 0;
   FuncGTPinInfoListTy m_FuncGTPinInfoList;
   ZEBinFuncSymbolTable m_symbols;
@@ -178,35 +210,28 @@ public:
 
   unsigned int m_perThreadArgumentStackSize = 0;
 
-  void Destroy() {
-    if (m_programBin) {
-      IGC::aligned_free(m_programBin);
-    }
-    if (m_debugData) {
-      IGC::aligned_free(m_debugData);
-    }
-    if (m_debugDataGenISA) {
-      IGC::aligned_free(m_debugDataGenISA);
-    }
+  SProgramOutput() = default;
+  // Moves transfer the owners (source owners become null) and copy every
+  // scalar, so a moved-from object keeps its sizes.
+  SProgramOutput(SProgramOutput &&) noexcept = default;
+  SProgramOutput &operator=(SProgramOutput &&) noexcept = default;
+  SProgramOutput &operator=(const SProgramOutput &) = delete;
+
+  /// Deep copy: every field is copied; the ISA and both debug buffers are
+  /// duplicated iff non-null with a non-zero size (else null, size kept). The
+  /// GTPin buffers are duplicated too, so a clone never aliases.
+  [[nodiscard]] SProgramOutput clone() const {
+    SProgramOutput out(*this); // scalars and containers; owners start empty
+    cloneBuffersInto(out);
+    return out;
   }
 
-  inline void Copy(const SProgramOutput &in) {
-    *this = in;
-    if (m_programBin && m_programSize > 0) {
-      void *buffer = IGC::aligned_malloc(m_programSize, 16 /* sizeof(DQWORD) */);
-      memcpy_s(buffer, m_programSize, m_programBin, m_programSize);
-      m_programBin = buffer;
-    }
-    if (m_debugData && m_debugDataSize > 0) {
-      void *buffer = IGC::aligned_malloc(m_debugDataSize, sizeof(void *));
-      memcpy_s(buffer, m_debugDataSize, m_debugData, m_debugDataSize);
-      m_debugData = buffer;
-    }
-    if (m_debugDataGenISA && m_debugDataGenISASize > 0) {
-      void *buffer = IGC::aligned_malloc(m_debugDataGenISASize, sizeof(void *));
-      memcpy_s(buffer, m_debugDataGenISASize, m_debugDataGenISA, m_debugDataGenISASize);
-      m_debugDataGenISA = buffer;
-    }
+  /// Frees the ISA and both debug buffers; every scalar,
+  /// including the sizes, and the GTPin buffers are kept.
+  void destroyBuffers() noexcept {
+    m_programBin.reset();
+    m_debugData.reset();
+    m_debugDataGenISA.reset();
   }
 
   void init(bool roundPower2KBytes, unsigned int scratchSpaceSizeLimitT, bool useScratchSpacePrivateMemory,
@@ -265,6 +290,30 @@ public:
   }
 
 private:
+  // Member-wise copy with empty owners; only used to implement clone() here and
+  // in the kernel-program structs that embed SProgramOutput.
+  SProgramOutput(const SProgramOutput &) = default;
+  friend struct SKernelProgram;
+  friend struct SBindlessProgram;
+  friend struct SPixelShaderKernelProgram;
+  friend struct SDomainShaderKernelProgram;
+
+  void cloneBuffersInto(SProgramOutput &out) const {
+    cloneBinariesInto(out);
+    cloneAuxBuffersInto(out);
+  }
+
+  void cloneBinariesInto(SProgramOutput &out) const {
+    out.m_programBin = copyAligned(m_programBin.get(), m_programSize, 16 /* sizeof(DQWORD) */);
+    out.m_debugData = copyAligned(m_debugData.get(), m_debugDataSize, sizeof(void *));
+    out.m_debugDataGenISA = copyAligned(m_debugDataGenISA.get(), m_debugDataGenISASize, sizeof(void *));
+  }
+
+  void cloneAuxBuffersInto(SProgramOutput &out) const {
+    out.m_gtpinBuffer = copyMalloc(m_gtpinBuffer.get(), m_gtpinBufferSize);
+    // m_FuncGTPinInfoList deep-copies its buffers in its own copy.
+  }
+
   unsigned int roundSize(unsigned int size) const {
     if (m_roundPower2KBytes) {
       size = roundPower2KBbyte(size);
@@ -453,7 +502,7 @@ struct SKernelProgram {
   SProgramOutput simd32;
   unsigned int bindingTableEntryCount = 0;
 
-  char *gatherMap = nullptr;
+  CloneableArrayPtr<char, SKernelProgram> gatherMap; // gatherMapSize entries of USC::SConstantGatherEntry
   unsigned int gatherMapSize = 0;
   unsigned int ConstantBufferLength = 0;
   unsigned int ConstantBufferMask = 0;
@@ -473,7 +522,7 @@ struct SKernelProgram {
   bool hasEvalSampler = false;
   std::vector<SResInfoFoldingOutput> m_ResInfoFoldingOutput;
   // GenUpdateCB outputs
-  void *m_ConstantBufferReplaceShaderPatterns = nullptr;
+  CloneableAlignedPtr<SKernelProgram> m_ConstantBufferReplaceShaderPatterns;
   uint m_ConstantBufferReplaceShaderPatternsSize = 0;
   uint m_ConstantBufferUsageMask = 0;
   uint m_ConstantBufferReplaceSize = 0;
@@ -487,6 +536,60 @@ struct SKernelProgram {
 
   uint numSyncRTStacks = 0;
   bool hasSliceLayoutDependency = false;
+
+  SKernelProgram() = default;
+  // Moves transfer the owners and copy every scalar (see SProgramOutput).
+  SKernelProgram(SKernelProgram &&) noexcept = default;
+  SKernelProgram &operator=(SKernelProgram &&) noexcept = default;
+  SKernelProgram &operator=(const SKernelProgram &) = delete;
+
+  /// Deep copy: all fields; gatherMap, the CB replacement
+  /// patterns and the four simd slots are duplicated (see SProgramOutput::clone).
+  [[nodiscard]] SKernelProgram clone() const {
+    SKernelProgram out(*this);
+    cloneBuffersInto(out);
+    return out;
+  }
+
+  /// Frees gatherMap and the CB replacement patterns (and
+  /// zeroes their sizes) and the buffers of the simd1/8/16/32 slots.
+  void destroyBuffers() noexcept {
+    gatherMap.reset();
+    gatherMapSize = 0;
+    m_ConstantBufferReplaceShaderPatterns.reset();
+    m_ConstantBufferReplaceShaderPatternsSize = 0;
+    simd1.destroyBuffers();
+    simd8.destroyBuffers();
+    simd16.destroyBuffers();
+    simd32.destroyBuffers();
+  }
+
+  /// Frees the simd8/16/32 binaries and zeroes their size and instruction
+  /// count; slots without a binary are left untouched.
+  void releaseSlotBinaries() noexcept {
+    for (SProgramOutput *slot : {&simd8, &simd16, &simd32}) {
+      if (slot->m_programBin) {
+        slot->m_programBin.reset();
+        slot->m_programSize = 0;
+        slot->m_InstructionCount = 0;
+      }
+    }
+  }
+
+protected:
+  // Member-wise copy with empty owners; only used to implement clone().
+  SKernelProgram(const SKernelProgram &) = default;
+
+  void cloneBuffersInto(SKernelProgram &out) const {
+    out.gatherMap = copyArray(gatherMap.get(), size_t(gatherMapSize) * sizeof(USC::SConstantGatherEntry));
+    out.m_ConstantBufferReplaceShaderPatterns =
+        copyAligned(m_ConstantBufferReplaceShaderPatterns.get(), m_ConstantBufferReplaceShaderPatternsSize,
+                    16 /* sizeof(DQWORD) */);
+    simd1.cloneBuffersInto(out.simd1);
+    simd8.cloneBuffersInto(out.simd8);
+    simd16.cloneBuffersInto(out.simd16);
+    simd32.cloneBuffersInto(out.simd32);
+  }
 };
 
 /// Gen10+, corresponds to 3DSTATE_VF_SGVS_2 as described below
@@ -553,6 +656,35 @@ struct SBindlessProgram : SKernelProgram {
 
   // Informs if the kernel requires extra allocation of the sync HW stack
   bool UsesSyncHWStack = false;
+
+  SBindlessProgram() = default;
+  SBindlessProgram(SBindlessProgram &&) noexcept = default;
+  SBindlessProgram &operator=(SBindlessProgram &&) noexcept = default;
+  SBindlessProgram &operator=(const SBindlessProgram &) = delete;
+
+  [[nodiscard]] SBindlessProgram clone() const {
+    SBindlessProgram out(*this);
+    cloneBuffersInto(out);
+    simdProgram.cloneBuffersInto(out.simdProgram);
+    return out;
+  }
+
+  /// clone() except that simdProgram's ISA and debug buffers are left null
+  /// (their sizes are kept), for callers that replace them.
+  [[nodiscard]] SBindlessProgram cloneWithoutBinaries() const {
+    SBindlessProgram out(*this);
+    cloneBuffersInto(out);
+    simdProgram.cloneAuxBuffersInto(out.simdProgram);
+    return out;
+  }
+
+  void destroyBuffers() noexcept {
+    SKernelProgram::destroyBuffers();
+    simdProgram.destroyBuffers();
+  }
+
+private:
+  SBindlessProgram(const SBindlessProgram &) = default;
 };
 
 struct SRayTracingShadersGroup {
@@ -571,7 +703,39 @@ struct SRayTracingShadersGroup {
   BindlessShaderVec m_Continuations;
 
   std::optional<SBindlessProgram> prologueKernel;
+
+  [[nodiscard]] SRayTracingShadersGroup clone() const {
+    auto cloneOpt = [](const std::optional<SBindlessProgram> &p) -> std::optional<SBindlessProgram> {
+      if (p)
+        return p->clone();
+      return std::nullopt;
+    };
+    auto cloneVec = [](const BindlessShaderVec &v) {
+      BindlessShaderVec out;
+      out.reserve(v.size());
+      for (const SBindlessProgram &p : v)
+        out.push_back(p.clone());
+      return out;
+    };
+    SRayTracingShadersGroup out;
+    out.callStackHandler = cloneOpt(callStackHandler);
+    out.m_DispatchPrograms = cloneVec(m_DispatchPrograms);
+    out.m_CallableShaders = cloneVec(m_CallableShaders);
+    out.m_Continuations = cloneVec(m_Continuations);
+    out.prologueKernel = cloneOpt(prologueKernel);
+    return out;
+  }
 };
+
+// Program outputs own their buffers: move-only, deep copies only via clone().
+static_assert(!std::is_copy_constructible_v<SProgramOutput> && !std::is_copy_assignable_v<SProgramOutput> &&
+              std::is_nothrow_move_constructible_v<SProgramOutput>);
+static_assert(!std::is_copy_constructible_v<SKernelProgram> && !std::is_copy_assignable_v<SKernelProgram> &&
+              std::is_nothrow_move_constructible_v<SKernelProgram>);
+static_assert(!std::is_copy_constructible_v<SBindlessProgram> && !std::is_copy_assignable_v<SBindlessProgram> &&
+              std::is_nothrow_move_constructible_v<SBindlessProgram>);
+static_assert(!std::is_copy_constructible_v<SRayTracingShadersGroup> &&
+              !std::is_copy_assignable_v<SRayTracingShadersGroup>);
 
 struct SRayTracingPipelineConfig {
   unsigned int maxTraceRecursionDepth = 0;

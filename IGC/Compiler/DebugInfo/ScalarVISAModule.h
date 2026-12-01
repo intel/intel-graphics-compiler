@@ -46,11 +46,11 @@ public:
 
   llvm::ArrayRef<char> getGenDebug() const override {
     const auto &PO = *m_pShader->ProgramOutput();
-    return llvm::ArrayRef<char>((const char *)PO.m_debugDataGenISA, PO.m_debugDataGenISASize);
+    return llvm::ArrayRef<char>((const char *)PO.m_debugDataGenISA.get(), PO.m_debugDataGenISASize);
   }
   llvm::ArrayRef<char> getGenBinary() const override {
     const auto &PO = *m_pShader->ProgramOutput();
-    return llvm::ArrayRef<char>((const char *)PO.m_programBin, PO.m_programSize);
+    return llvm::ArrayRef<char>((const char *)PO.m_programBin.get(), PO.m_programSize);
   }
   VISAVariableLocation GetVariableLocation(const llvm::Instruction *pInst) const override;
   VISAVariableLocation GetVariableLocation(const DbgVarInstEntry *pEntry) const override;

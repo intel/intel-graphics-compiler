@@ -35,11 +35,7 @@ CMKernel::CMKernel(const PLATFORM &platform)
               sizeof(USC::SShaderStageBTLayout));
 }
 
-CMKernel::~CMKernel() {
-  // TODO: refactor memory managment.
-  m_kernelInfo.m_kernelProgram.simd1.Destroy();
-  delete m_btiLayout.getModifiableLayout();
-}
+CMKernel::~CMKernel() { delete m_btiLayout.getModifiableLayout(); }
 
 static zebin::PreDefinedAttrGetter::ArgType
 getZEArgType(iOpenCL::DATA_PARAMETER_TOKEN type) {
@@ -604,7 +600,7 @@ static void setGenBinary(const vISA::FINALIZER_INFO &JitterInfo,
 
   // Update program info.
   IGC::SProgramOutput &PO = Kernel.getProgramOutput();
-  PO.m_programBin = KernelBin;
+  PO.m_programBin.reset(KernelBin);
   PO.m_programSize = Size + Padding;
   PO.m_unpaddedProgramSize = Size;
   PO.m_InstructionCount = JitterInfo.stats.numAsmCountUnweighted;
@@ -623,7 +619,7 @@ static void setDebugInfo(const std::vector<char> &DebugInfo, CMKernel &Kernel) {
   const size_t DebugInfoSize = DebugInfo.size();
   void *DebugInfoBuf = IGC::aligned_malloc(DebugInfoSize, sizeof(void *));
   memcpy_s(DebugInfoBuf, DebugInfoSize, DebugInfo.data(), DebugInfoSize);
-  Kernel.getProgramOutput().m_debugData = DebugInfoBuf;
+  Kernel.getProgramOutput().m_debugData.reset(DebugInfoBuf);
   Kernel.getProgramOutput().m_debugDataSize = DebugInfoSize;
 }
 
@@ -637,10 +633,12 @@ static void setGtpinInfo(const vISA::FINALIZER_INFO &JitterInfo,
 
   if (!GtpinInfo.empty()) {
     const size_t BufSize = GtpinInfo.size();
-    void *GtpinBuffer = IGC::aligned_malloc(BufSize, 16);
+    // GTPin buffers are malloc'd (SProgramOutput::m_gtpinBuffer frees them
+    // with free(), as for vISA's GetGTPinBuffer()).
+    void *GtpinBuffer = std::malloc(BufSize);
     memcpy_s(GtpinBuffer, BufSize, GtpinInfo.data(), BufSize);
     Kernel.getProgramOutput().m_gtpinBufferSize = BufSize;
-    Kernel.getProgramOutput().m_gtpinBuffer = GtpinBuffer;
+    Kernel.getProgramOutput().m_gtpinBuffer.reset(GtpinBuffer);
   }
 }
 

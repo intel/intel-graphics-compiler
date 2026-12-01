@@ -221,6 +221,23 @@ bool CGen8OpenCLProgram::GetZEBinary(llvm::raw_pwrite_stream &programBinary, uns
   std::string linkedElfFileNameStr = "";           // Output file name created and filled by the linker
   int kernelID = 0;                                // Index of kernels; inserted into temporary ELF files names
 
+  // Program output of a gathered kernel: COpenCLKernel::FillKernel() moves the
+  // shader's program into the kernel info slot matching the compiled SIMD size
+  // (same mapping as ZEBinaryBuilder).
+  auto GetFilledProgramOutput = [](IGC::COpenCLKernel *kernel) -> IGC::SProgramOutput * {
+    IGC::SKernelProgram &program = kernel->m_kernelInfo.m_kernelProgram;
+    switch (kernel->m_kernelInfo.m_executionEnvironment.CompiledSIMDSize) {
+    case 8:
+      return &program.simd8;
+    case 16:
+      return &program.simd16;
+    case 32:
+      return &program.simd32;
+    default:
+      return &program.simd1;
+    }
+  };
+
   // If a single kernel in a program then neither temporary files are created nor the linker is in use,
   // hence ELF data is taken directly from the first found kernel's output (i.e. from m_debugData).
   IGC::SProgramOutput *pFirstKernelOutput = nullptr;
@@ -266,10 +283,10 @@ bool CGen8OpenCLProgram::GetZEBinary(llvm::raw_pwrite_stream &programBinary, uns
     }
 
     for (auto kernel : kernelVec) {
-      IGC::SProgramOutput *pOutput = kernel->ProgramOutput();
+      IGC::SProgramOutput *pOutput = GetFilledProgramOutput(kernel);
       kernelID++; // 0 is reserved for an output linked file name
 
-      zebuilder.createKernel((const char *)pOutput->m_programBin, pOutput->m_programSize, kernel->m_kernelInfo,
+      zebuilder.createKernel((const char *)pOutput->m_programBin.get(), pOutput->m_programSize, kernel->m_kernelInfo,
                              kernel->m_kernelCostexpInfo, kernel->getGRFSize(), pOutput->m_VISAAsm);
 
       // FIXME: Handle IGC_IS_FLAG_ENABLED(ShaderDumpEnable) and
@@ -317,7 +334,7 @@ bool CGen8OpenCLProgram::GetZEBinary(llvm::raw_pwrite_stream &programBinary, uns
           auto EC = sys::fs::openFileForReadWrite(Twine(elfFileNameStr), writeFD, disp, flags, mode);
           if (!EC) {
             raw_fd_ostream OS(writeFD, true, true); // shouldClose=true, unbuffered=true
-            OS << StringRef((const char *)pOutput->m_debugData, pOutput->m_debugDataSize);
+            OS << StringRef((const char *)pOutput->m_debugData.get(), pOutput->m_debugDataSize);
             // close(writeFD) is not required due to shouldClose parameter in ostream
 
             // A temporary input ELF file filled, so its name can be added to a vector of parameters for the linker
@@ -342,7 +359,7 @@ bool CGen8OpenCLProgram::GetZEBinary(llvm::raw_pwrite_stream &programBinary, uns
         if (pFirstKernelOutput) {
           // Single kernel in a program, no ELF linking required
           // Copy sections one by one from ELF file to zeBinary with relocations adjusted.
-          zebuilder.addElfSections(pFirstKernelOutput->m_debugData, pFirstKernelOutput->m_debugDataSize);
+          zebuilder.addElfSections(pFirstKernelOutput->m_debugData.get(), pFirstKernelOutput->m_debugDataSize);
         }
       } else {
         // Multiple kernels in a program, ELF linking required before moving debuig info to zeBinary

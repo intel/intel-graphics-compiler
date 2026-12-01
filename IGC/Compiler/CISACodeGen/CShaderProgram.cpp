@@ -82,7 +82,7 @@ bool CShaderProgram::hasShaderOutput(CShader *shader) { return (shader && shader
 
 void CShaderProgram::freeShaderOutput(CShader *shader) {
   if (hasShaderOutput(shader)) {
-    shader->ProgramOutput()->Destroy();
+    shader->ProgramOutput()->destroyBuffers();
     shader->ProgramOutput()->m_programSize = 0;
   }
 }

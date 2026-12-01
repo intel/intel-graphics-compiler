@@ -2165,7 +2165,9 @@ static const unsigned int CRastHeader_SIMD32[] = {
 unsigned int AppendConservativeRastWAHeader(IGC::SProgramOutput *program, SIMDMode simdmode) {
   uint32_t headerSize = 0;
   if (program && (program->m_programSize > 0)) {
-    headerSize = AppendConservativeRastWAHeader(program->m_programBin, program->m_programSize, simdmode);
+    void *binary = program->m_programBin.release();
+    headerSize = AppendConservativeRastWAHeader(binary, program->m_programSize, simdmode);
+    program->m_programBin.reset(binary);
   }
   return headerSize;
 }

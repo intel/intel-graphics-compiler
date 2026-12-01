@@ -69,8 +69,8 @@ void GenericShaderState::CreateConstantBufferOutput(SKernelProgram *pKernelProgr
   pKernelProgram->ConstantBufferMask = m_constantBufferMask;
   pKernelProgram->gatherMapSize = gatherMap.size();
   if (pKernelProgram->gatherMapSize > 0) {
-    pKernelProgram->gatherMap = new char[pKernelProgram->gatherMapSize * sizeof(USC::SConstantGatherEntry)];
-    memcpy_s(pKernelProgram->gatherMap, pKernelProgram->gatherMapSize * sizeof(USC::SConstantGatherEntry),
+    pKernelProgram->gatherMap.reset(new char[pKernelProgram->gatherMapSize * sizeof(USC::SConstantGatherEntry)]);
+    memcpy_s(pKernelProgram->gatherMap.get(), pKernelProgram->gatherMapSize * sizeof(USC::SConstantGatherEntry),
              &gatherMap[0], gatherMap.size() * sizeof(USC::SConstantGatherEntry));
     pKernelProgram->ConstantBufferLength = m_ConstantBufferLength / getMinPushConstantBufferAlignmentInBytes();
   }
@@ -95,7 +95,7 @@ void GenericShaderState::CreateConstantBufferOutput(SKernelProgram *pKernelProgr
   }
 
   if (GetContext().m_ConstantBufferReplaceShaderPatterns) {
-    pKernelProgram->m_ConstantBufferReplaceShaderPatterns = GetContext().m_ConstantBufferReplaceShaderPatterns;
+    pKernelProgram->m_ConstantBufferReplaceShaderPatterns.reset(GetContext().m_ConstantBufferReplaceShaderPatterns);
     pKernelProgram->m_ConstantBufferReplaceShaderPatternsSize = GetContext().m_ConstantBufferReplaceShaderPatternsSize;
     pKernelProgram->m_ConstantBufferUsageMask = GetContext().m_ConstantBufferUsageMask;
     pKernelProgram->m_ConstantBufferReplaceSize = GetContext().m_ConstantBufferReplaceSize;

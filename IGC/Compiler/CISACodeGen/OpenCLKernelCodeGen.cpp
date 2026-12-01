@@ -375,7 +375,7 @@ COpenCLKernel::COpenCLKernel(OpenCLProgramContext *ctx, Function *pFunc, CShader
   }
 }
 
-COpenCLKernel::~COpenCLKernel() { m_simdProgram.Destroy(); }
+COpenCLKernel::~COpenCLKernel() = default;
 
 void COpenCLKernel::PreCompile() {
   CreateImplicitArgs();
@@ -2029,11 +2029,11 @@ void COpenCLKernel::FillZEUserAttributes(IGC::IGCMD::FunctionInfoMetaDataHandle 
 void COpenCLKernel::FillKernel(SIMDMode simdMode) {
   auto pOutput = ProgramOutput();
   if (simdMode == SIMDMode::SIMD32)
-    m_kernelInfo.m_kernelProgram.simd32 = *pOutput;
+    m_kernelInfo.m_kernelProgram.simd32 = std::move(*pOutput);
   else if (simdMode == SIMDMode::SIMD16)
-    m_kernelInfo.m_kernelProgram.simd16 = *pOutput;
+    m_kernelInfo.m_kernelProgram.simd16 = std::move(*pOutput);
   else if (simdMode == SIMDMode::SIMD8)
-    m_kernelInfo.m_kernelProgram.simd8 = *pOutput;
+    m_kernelInfo.m_kernelProgram.simd8 = std::move(*pOutput);
 
   m_Context->SetSIMDInfo(SIMD_SELECTED, simdMode, ShaderDispatchMode::NOT_APPLICABLE);
 
