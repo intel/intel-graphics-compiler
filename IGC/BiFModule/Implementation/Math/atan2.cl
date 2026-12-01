@@ -39,19 +39,19 @@ float __attribute__((overloadable)) __spirv_ocl_atan2(float y, float x) {
     // y =  1, x =  0;     1.570796370506287;     1.5707963267948966;    2.78e-08
     // y =  1, x = -0;     1.570796370506287;     1.5707963267948966;    2.78e-08
     float px = __spirv_ocl_atan(y / x);
-    float c = (x >= 0.0f) ? 0.0f : __spirv_ocl_copysign(M_PI_F, x * px);
+    float c = (x >= 0.0f) ? 0.0f : __builtin_copysignf(M_PI_F, x * px);
     result = px + c;
-    result = (0.0f == x) ? result = __spirv_ocl_copysign(result, y) : result;
-    result = (0.0f == y) ? result = __spirv_ocl_copysign(result, -x * y) : result;
+    result = (0.0f == x) ? result = __builtin_copysignf(result, y) : result;
+    result = (0.0f == y) ? result = __builtin_copysignf(result, -x * y) : result;
   } else {
     // The LA atan2 implementation (IMF/FP32/atan2_s_la.cl)
     // seems to be slower on Mandelbulb algorithm..
     if (__intel_relaxed_isnan(x) | __intel_relaxed_isnan(y)) {
       result = __spirv_ocl_nan((uint)0);
     } else {
-      float signy = __spirv_ocl_copysign(1.0f, y);
+      float signy = __builtin_copysignf(1.0f, y);
       if (y == 0.0f) {
-        float signx = __spirv_ocl_copysign(1.0f, x);
+        float signx = __builtin_copysignf(1.0f, x);
         float px = signy * 0.0f;
         float nx = signy * M_PI_F;
         // In this case, we need to compare signx against

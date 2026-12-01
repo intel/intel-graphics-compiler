@@ -29,7 +29,7 @@ float __attribute__((overloadable)) __spirv_ocl_atan(float value) {
   temp1 = __spirv_ocl_fabs(value);
 
   if (flag) {
-    temp1 = __spirv_ocl_native_recip(temp1);
+    temp1 = 1.0f / temp1;
   }
 
   temp2 = temp1 * temp1;

@@ -33,7 +33,7 @@ INLINE float __attribute__((overloadable)) __spirv_ocl_sinpi(float x) {
   //  - "sinpi(+-0) returns +-0",
   //  - "sinpi(-n) returns -0 for negative integers n".
   //  When the result is zero, ensure the sign matches the input.
-  result = (result == 0.0f) ? __spirv_ocl_copysign(0.0f, x) : result;
+  result = (result == 0.0f) ? __builtin_copysignf(0.0f, x) : result;
   return result;
 }
 
