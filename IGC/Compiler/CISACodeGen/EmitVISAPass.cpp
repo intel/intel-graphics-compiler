@@ -23626,11 +23626,15 @@ void EmitPass::emitSrnd(llvm::GenIntrinsicInst *GII) {
   }
 
   // set src1 types
-  if (!src1->IsImmediate()) {
-    if (src1->GetType() == ISA_TYPE_W)
-      src1 = m_currShader->GetNewAlias(src1, ISA_TYPE_UW, 0, 0);
-    if (src1->GetType() == ISA_TYPE_B)
-      src1 = m_currShader->GetNewAlias(src1, ISA_TYPE_UB, 0, 0);
+  if (src1->GetType() == ISA_TYPE_W || src1->GetType() == ISA_TYPE_B) {
+    bool IsWord = src1->GetType() == ISA_TYPE_W;
+    VISA_Type UnsignedTy = IsWord ? ISA_TYPE_UW : ISA_TYPE_UB;
+    if (src1->IsImmediate()) {
+      uint64_t Mask = IsWord ? 0xFFFF : 0xFF;
+      src1 = m_currShader->ImmToVariable(src1->GetImmediateValue() & Mask, UnsignedTy);
+    } else {
+      src1 = m_currShader->GetNewAlias(src1, UnsignedTy, 0, 0);
+    }
   }
 
   uint16_t nsimdsize = numLanes(m_currShader->m_SIMDSize);
