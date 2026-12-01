@@ -14,6 +14,7 @@ SPDX-License-Identifier: MIT
 // #include "common/Stats.hpp"
 #include "common/LLVMUtils.h"
 #include "common/LLVMWarningsPush.hpp"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/Dominators.h"
@@ -882,6 +883,19 @@ public:
 
     Value *Source = getNoOpSource(V);
     return Source ? getRealOp(Source) : V;
+  }
+
+  // True if I is the last use of a value of an HLV. The HLV is freed only when
+  // its last value dies, so until then estimate(I) counts no release.
+  bool releasesHangingValue(Instruction *I) {
+    for (Value *V : I->operands()) {
+      if (!isa<Instruction>(V) && !isa<Argument>(V))
+        continue;
+      Value *RealOp = getRealOp(V);
+      if (HangingLiveVars.count(RealOp) && operandDies(RealOp, I))
+        return true;
+    }
+    return false;
   }
 
   // The value whose registers Vec uses, through no-op casts and no-op subvectors.
@@ -2143,6 +2157,21 @@ private:
       return It == DPASForwardPartner->end() ? nullptr : It->second;
     }
 
+    // Needed: the DPAS of the block that an instruction depends on, directly or
+    // transitively, as bits of Index (Stage 5). Null if the block has no DPAS.
+    struct DPASDependencies {
+      DenseMap<Instruction *, unsigned> Index;
+      DenseMap<Instruction *, BitVector> Needed;
+    };
+    std::shared_ptr<const DPASDependencies> DPASDeps;
+
+    bool needsUnscheduledDPAS(Instruction *I, const BitVector &Scheduled) const {
+      if (!DPASDeps)
+        return false;
+      auto It = DPASDeps->Needed.find(I);
+      return It != DPASDeps->Needed.end() && It->second.test(Scheduled);
+    }
+
     DepGraph() {}
 
     DepGraph(const DepGraph &) = delete;
@@ -2731,6 +2760,35 @@ private:
           ExtendedMathOf = std::move(MathOf);
       }
 
+      // Stage 5. DPAS dependencies. Defs precede uses in the block, so one pass
+      // is enough.
+      if (C[Option::DeferValuesWaitingForDPASHighRP]) {
+        auto Deps = std::make_shared<DPASDependencies>();
+        for (auto &Node : InstNodes) {
+          if (isDPAS(Node.I)) {
+            unsigned Index = Deps->Index.size();
+            Deps->Index[Node.I] = Index;
+          }
+        }
+        const unsigned NumDPAS = Deps->Index.size();
+        for (auto &Node : InstNodes) {
+          BitVector Needed(NumDPAS);
+          for (Value *Op : Node.I->operands()) {
+            auto *OpI = dyn_cast<Instruction>(Op);
+            if (!OpI || OpI->getParent() != BB)
+              continue;
+            if (auto It = Deps->Needed.find(OpI); It != Deps->Needed.end())
+              Needed |= It->second;
+            if (auto It = Deps->Index.find(OpI); It != Deps->Index.end())
+              Needed.set(It->second);
+          }
+          if (Needed.any())
+            Deps->Needed[Node.I] = std::move(Needed);
+        }
+        if (NumDPAS > 0)
+          DPASDeps = std::move(Deps);
+      }
+
       if (IGC_GET_FLAG_VALUE(CodeSchedulingDumpLevel) >= VerbosityLevel::High) {
         PrintDumpLevel(VerbosityLevel::High, "Dependency graph dump:\n");
         this->print(*LogStream);
@@ -2776,6 +2834,9 @@ private:
         }
       }
 
+      if (G.DPASDeps)
+        ScheduledDPAS.resize(G.DPASDeps->Index.size());
+
       if (G.MaskSelects) {
         PrintDump("Masks: " << G.MaskSelects->size() << ", open mask limit: " << getOpenMaskLimit(true)
                             << ", below high register pressure: " << getOpenMaskLimit(false) << "\n");
@@ -2794,7 +2855,8 @@ private:
           GreedyMW(S.GreedyMW), RegpressureWasCritical(S.RegpressureWasCritical),
           AllInstructionsScheduledByRP(S.AllInstructionsScheduledByRP), MaxRegpressure(S.MaxRegpressure),
           RefLiveIntervals(S.RefLiveIntervals), ScheduledInstructions(S.ScheduledInstructions),
-          ActiveLargeLoad(S.ActiveLargeLoad), MWDecisions(S.MWDecisions), RPDecisions(S.RPDecisions),
+          ScheduledDPAS(S.ScheduledDPAS), NotWaitingForDPAS(S.NotWaitingForDPAS), ActiveLargeLoad(S.ActiveLargeLoad),
+          MWDecisions(S.MWDecisions), RPDecisions(S.RPDecisions),
           ImmediateOverrideDecisions(S.ImmediateOverrideDecisions), OpenMasks(S.OpenMasks),
           StartedExtendedMath(S.StartedExtendedMath), StartedExtendedMathElements(S.StartedExtendedMathElements) {
       G.InstNodes.reserve(S.G.InstNodes.size());
@@ -2837,6 +2899,7 @@ private:
       G.ExtendedMathOf = S.G.ExtendedMathOf;
       G.MaskSelects = S.G.MaskSelects;
       G.DPASForwardPartner = S.G.DPASForwardPartner;
+      G.DPASDeps = S.G.DPASDeps;
 
       IGC_ASSERT(VSA->getDestVector(BB->getTerminator()) == nullptr);
     }
@@ -2880,6 +2943,11 @@ private:
 
       ScheduledList.push_back(Node);
       ScheduledInstructions.insert(Node->I);
+      if (G.DPASDeps) {
+        auto It = G.DPASDeps->Index.find(Node->I);
+        if (It != G.DPASDeps->Index.end())
+          ScheduledDPAS.set(It->second);
+      }
       if (G.MaskSelects)
         updateOpenMasks(Node->I);
       if (G.ExtendedMathOf)
@@ -3037,6 +3105,10 @@ private:
 
     // Phase-aware scheduling state
     DenseSet<Instruction *> ScheduledInstructions;
+    // Bit i is set when the DPAS with G.DPASDeps->Index i is scheduled.
+    BitVector ScheduledDPAS;
+    // Never cleared: scheduling a DPAS can end a wait but not start one.
+    DenseSet<Instruction *> NotWaitingForDPAS;
     Instruction *ActiveLargeLoad = nullptr;
     uint64_t MWDecisions = 0;
     uint64_t RPDecisions = 0;
@@ -4037,6 +4109,92 @@ private:
         return Nodes;
       };
 
+      // Defer an instruction that increases the pressure if every use of its
+      // result waits for an unscheduled DPAS. Going first gains nothing in
+      // register pressure: the result stays live through these DPAS and their
+      // 2D block reads, at the peak pressure of the block. Example: mask
+      // compares and selects whose mask is added to a DPAS result. Loads are
+      // deferred too: this choice does not weigh latency.
+      //
+      // Rebuilt for each choice, because scheduling a DPAS ends a wait.
+      DenseSet<Instruction *> WaitingForDPAS;
+      // False if I can never wait. Otherwise adds to Uses the uses that do not
+      // need an unscheduled DPAS; their own uses decide.
+      auto collectUsesToCheck = [&](Instruction *I, SmallVectorImpl<Instruction *> &Uses) {
+        auto RealUses = RT.getRealUses(I);
+        if (RealUses.empty())
+          return false;
+        for (Value *U : RealUses) {
+          auto *UI = dyn_cast<Instruction>(U);
+          if (!UI || UI->getParent() != BB || isa<PHINode>(UI) || isDPAS(UI))
+            return false;
+          if (!G.needsUnscheduledDPAS(UI, ScheduledDPAS))
+            Uses.push_back(UI);
+        }
+        return true;
+      };
+      auto waitsForDPAS = [&](Instruction *Root) {
+        if (NotWaitingForDPAS.count(Root))
+          return false;
+        if (WaitingForDPAS.count(Root))
+          return true;
+        // Each stack entry is a use of the one below it, so a use that does not
+        // wait means that no entry waits.
+        struct Frame {
+          Instruction *I = nullptr;
+          SmallVector<Instruction *, 8> Uses;
+          unsigned Next = 0;
+        };
+        SmallVector<Frame, 16> Stack;
+        auto push = [&](Instruction *I) {
+          Stack.emplace_back();
+          Stack.back().I = I;
+          return collectUsesToCheck(I, Stack.back().Uses);
+        };
+        auto stopNotWaiting = [&]() {
+          for (const Frame &F : Stack)
+            NotWaitingForDPAS.insert(F.I);
+          return false;
+        };
+        if (!push(Root))
+          return stopNotWaiting();
+        while (!Stack.empty()) {
+          Frame &F = Stack.back();
+          if (F.Next == F.Uses.size()) {
+            WaitingForDPAS.insert(F.I);
+            Stack.pop_back();
+            continue;
+          }
+          Instruction *U = F.Uses[F.Next];
+          if (NotWaitingForDPAS.count(U))
+            return stopNotWaiting();
+          if (WaitingForDPAS.count(U)) {
+            ++F.Next;
+            continue;
+          }
+          if (!push(U))
+            return stopNotWaiting();
+        }
+        return true;
+      };
+
+      auto deferValuesWaitingForDPAS = [&](InstNodePtrList &Nodes) -> InstNodePtrList & {
+        if (!G.DPASDeps || ScheduledDPAS.all())
+          return Nodes;
+        InstNodePtrList NonFilteredNodes;
+        for (InstructionNode *Node : Nodes) {
+          if (isDPAS(Node->I) || RT.estimate(Node->I) <= 0 || RT.releasesHangingValue(Node->I) ||
+              !waitsForDPAS(Node->I))
+            NonFilteredNodes.push_back(Node);
+        }
+        if (NonFilteredNodes.size() > 0 && NonFilteredNodes.size() < Nodes.size()) {
+          PrintDumpLevel(VerbosityLevel::Medium, "Values waiting for DPAS: deferring "
+                                                     << Nodes.size() - NonFilteredNodes.size() << " instructions\n");
+          Nodes = std::move(NonFilteredNodes);
+        }
+        return Nodes;
+      };
+
       auto getMaxNumWaveAll = [&](InstNodePtrList &Nodes) -> InstNodePtrList & {
         // Experimental heuristic: Add only maxnum (llvm.maxnum) and waveall instructions to the list
         // The idea is that maxnum->waveall(max) is a common pattern
@@ -4274,6 +4432,9 @@ private:
           }
           if (C[Option::PrioritizeDataLoadsOverPrefetches]) {
             FilteredReadyList = prioritizeDataLoadsOverPrefetches(FilteredReadyList);
+          }
+          if (C[Option::DeferValuesWaitingForDPASHighRP]) {
+            FilteredReadyList = deferValuesWaitingForDPAS(FilteredReadyList);
           }
 
           FilteredReadyList = getLowestRegpressureNodes(FilteredReadyList);

@@ -156,6 +156,9 @@ DECLARE_SCHEDULING_OPTION(PrioritizeDPASOperandConversions, 1,
                           "float to bf16) whose result is only an A or B operand of DPAS instructions of the block, "
                           "unless that makes the register pressure high, so that consecutive DPAS operands are live "
                           "together and get different registers (0/1)")
+DECLARE_SCHEDULING_OPTION(DeferValuesWaitingForDPASHighRP, 1,
+                          "Heuristic: when choosing by register pressure, defer an instruction that increases the "
+                          "pressure if every use of its result waits for an unscheduled DPAS (0/1)")
 
 // RP management control options
 DECLARE_SCHEDULING_OPTION(GreedyRPThresholdDelta, 20, "Threshold delta for greedy register pressure scheduling")
