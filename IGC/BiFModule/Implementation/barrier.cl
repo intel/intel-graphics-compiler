@@ -59,6 +59,26 @@ uint __intel_get_local_linear_id(void);
 uint __intel_get_global_linear_id(void);
 uint __intel_get_local_size(void);
 
+// Poll syncVar bypassing L1 to observe arrivals without invalidating L1 each spin.
+// _se_ prevents hoisting; surrounding workgroup barriers provide memory ordering.
+static INLINE void __global_barrier_wait(const __global uint *syncVar) {
+  if (BIF_FLAG_CTRL_GET(RenderFamily) >= IGFX_XE3P_CORE) {
+    // On Xe3P, L1UC_L3C is L2-cached; continuous L2-cached polling can starve another
+    // group's entry fence. Bypass L2 periodically to break the stall without paying it every spin.
+    const uint L2BypassPollInterval = 1024;
+    for (uint Spins = 1; __builtin_IB_lsc_load_se_global_uint(syncVar, 0, LSC_LDCC_L1UC_L3C) != 0; ++Spins) {
+      if (Spins % L2BypassPollInterval == 0 &&
+          __builtin_IB_lsc_load_se_global_uint(syncVar, 0, LSC_LDCC_L1UC_L2UC_L3C) == 0) {
+        break;
+      }
+    }
+    return;
+  }
+
+  while (__builtin_IB_lsc_load_se_global_uint(syncVar, 0, LSC_LDCC_L1UC_L3C) != 0) {
+  }
+}
+
 // Implementation of global_barrier using atomic instructions.
 // First two integers in the sync buffer are used for global synchronization, they are used interchangeably:
 // first call to global_barrier() will use syncBuffer + 0, second call will use syncBuffer + 1, third call will use
@@ -84,11 +104,7 @@ void __global_barrier_atomic() {
       atomic_inc(syncVar);
     }
 
-    // Bypass L1 to observe updates in L3 without invalidating the whole L1 each spin.
-    // The _se_ load prevents the compiler from hoisting or eliminating polls.
-    // The surrounding workgroup barriers provide memory ordering.
-    while (__builtin_IB_lsc_load_se_global_uint((const __global uint *)syncVar, 0, LSC_LDCC_L1UC_L3C) != 0) {
-    }
+    __global_barrier_wait((const __global uint *)syncVar);
 
     if (offset) {
       atomic_and(offsetVar, 0);

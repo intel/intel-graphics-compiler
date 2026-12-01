@@ -38,30 +38,39 @@ SPDX-License-Identifier: MIT
 // Reject atomic RMWs and an acquire-only fence between the arrival and the poll.
 // That fence has L1 invalidate=true and evict=false; the surrounding AcquireRelease
 // fences also set evict=true and are not excluded.
-// Load operands 3/1 encode D32V1; cache control 2 is LSC_LDCC_L1UC_L3C, needed because
-// the arrivals land in L3 and a poll that reads L1 can spin on a stale line.
-// The side-effecting intrinsic prevents loop-invariant hoisting; the vISA checks
-// below verify that the load remains inside the polling loop.
+// Load operands 3/1 encode D32V1. Cache control 2 (LSC_LDCC_L1UC_L3C) bypasses L1; on Xe3P
+// every 1024th spin also polls with 19 (LSC_LDCC_L1UC_L2UC_L3C) to bypass L2.
+// _se_ prevents hoisting; vISA checks below verify the loads stay in the loop.
 // CHECK-ATOMIC-NOT:   GenISA.intatomicraw
 // CHECK-ATOMIC-NOT:   call void @llvm.genx.GenISA.memoryfence(i1 true, i1 true, i1 false, i1 false, i1 false, i1 true, i1 true, i1 false, i32 3)
-// CHECK-ATOMIC:       %[[POLL:[0-9]+]] = call i32 @llvm.genx.GenISA.LSCLoadWithSideEffects.{{[^(]*}}({{.*}}addrspace(1){{.*}}, i32 0, i32 3, i32 1, i32 2)
-// CHECK-ATOMIC-NEXT:  icmp {{eq|ne}} i32 %[[POLL]], 0
+// CHECK-ATOMIC:       %[[POLL1:[0-9]+]] = call i32 @llvm.genx.GenISA.LSCLoadWithSideEffects.{{[^(]*}}({{.*}}addrspace(1){{.*}}, i32 0, i32 3, i32 1, i32 2)
+// CHECK-ATOMIC-NEXT:  icmp eq i32 %[[POLL1]], 0
+// CHECK-ATOMIC-NOT:   GenISA.intatomicraw
+// CHECK-ATOMIC:       %[[POLL2:[0-9]+]] = call i32 @llvm.genx.GenISA.LSCLoadWithSideEffects.{{[^(]*}}({{.*}}addrspace(1){{.*}}, i32 0, i32 3, i32 1, i32 19)
+// CHECK-ATOMIC-NEXT:  icmp eq i32 %[[POLL2]], 0
+// CHECK-ATOMIC-NOT:   GenISA.intatomicraw
+// CHECK-ATOMIC:       %[[POLL3:[0-9]+]] = call i32 @llvm.genx.GenISA.LSCLoadWithSideEffects.{{[^(]*}}({{.*}}addrspace(1){{.*}}, i32 0, i32 3, i32 1, i32 2)
+// CHECK-ATOMIC-NEXT:  icmp eq i32 %[[POLL3]], 0
 //
 // The offset selector flip after the wait stays atomic as well: AND 0 then OR 1.
 // CHECK-ATOMIC:       call i32 @llvm.genx.GenISA.intatomicraw{{.*}}, i32 0, i32 8)
 // CHECK-ATOMIC:       call i32 @llvm.genx.GenISA.intatomicraw{{.*}}, i32 1, i32 9)
 
-// The same poll in vISA, where the loop itself can be pinned: lsc_atomic_isub is the
-// arrival and anchors the scan, then the poll block must be a plain lsc_load (not
-// lsc_atomic_*, and not preceded by a fence), a compare against zero, and a branch back
-// to its own label. IsaDisassembly.cpp prints cache controls only when they are not the
-// default, so the .uc suffix is what shows the load bypasses L1; the rest of the suffix
-// differs between the 2-level and 3-level cache encodings and is left unmatched.
+// Same poll in vISA, anchored at lsc_atomic_isub: plain lsc_loads (no atomics or fences),
+// L2-cached (.uc.ca.uc) every spin and L2-bypass (.uc.uc.ca) every 1024th spin.
 // CHECK-ISA-LABEL: .kernel "test"
 // CHECK-ISA:       lsc_atomic_isub.ugm
+// CHECK-ISA-NOT:   lsc_fence
+// CHECK-ISA:       lsc_load.ugm.uc.ca.uc {{.*}}
+// CHECK-ISA:       mov {{.*}} 0x1:d
 // CHECK-ISA:       {{^}}[[POLL:[_a-zA-Z0-9]+]]:
-// CHECK-ISA-NEXT:    lsc_load.ugm.uc
-// CHECK-ISA-NEXT:    cmp.eq
+// CHECK-ISA-NEXT:    and {{.*}} 0x3ff:d
+// CHECK-ISA-NOT:     lsc_fence
+// CHECK-ISA:         lsc_load.ugm.uc.uc.ca {{.*}}
+// CHECK-ISA-NOT:     lsc_fence
+// CHECK-ISA:         lsc_load.ugm.uc.ca.uc {{.*}}
+// CHECK-ISA-NOT:     lsc_fence
+// CHECK-ISA:         add {{.*}} 0x1:w
 // CHECK-ISA-NEXT:    goto {{.*}}[[POLL]]
 
 // __global_barrier_nonatomic() uses no atomics at all - arrival is a flag-byte store and
