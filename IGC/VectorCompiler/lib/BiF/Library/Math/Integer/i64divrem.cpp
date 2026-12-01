@@ -1,6 +1,6 @@
 /*========================== begin_copyright_notice ============================
 
-Copyright (C) 2021-2023 Intel Corporation
+Copyright (C) 2021-2026 Intel Corporation
 
 SPDX-License-Identifier: MIT
 
@@ -112,3 +112,4 @@ DIVREM(2)
 DIVREM(4)
 DIVREM(8)
 DIVREM(16)
+DIVREM(32)
