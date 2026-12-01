@@ -220,6 +220,8 @@ class WaveShuffleIndexSinkingImpl {
           for (unsigned anchorIdx = 0; anchorIdx < idx; anchorIdx++) {
             // found anchor
             if (!HoistOrAnchorInstsIdx[anchorIdx]) {
+              // The distributed form can wrap where the original did not.
+              hoistedInst->dropPoisonGeneratingFlags();
               // clone the inst to be hoisted
               auto *anchorHoistedInst = hoistedInst->clone();
               anchorHoistedInst->setName(hoistedInst->getName() + "_for_" + InstChains.front()[anchorIdx]->getName());
@@ -260,6 +262,7 @@ class WaveShuffleIndexSinkingImpl {
                 } else {
                   InstChains[i][anchorIdx]->setOperand(0, anchorHoistedInst);
                 }
+                InstChains[i][anchorIdx]->dropPoisonGeneratingFlags();
               }
 
               // If hoisted instruction is moved, it's safe to move anchor as well.
@@ -682,7 +685,18 @@ bool WaveShuffleIndexSinkingImpl::isHoistableOverAnchor(BinaryOperator *instToHo
 
     return false;
   } else {
-    return anchorInst->isBitwiseLogicOp() || instToHoist->isShift();
+    // Only a shift by a constant distributes; the chain must be the shifted value, not the shift amount
+    if (!instToHoist->isShift() || !isa<ConstantInt>(instToHoist->getOperand(1)))
+      return false;
+
+    // (X {&|^} Y) >> Z <--> (X >> Z) {&|^} (Y >> Z) for all shifts
+    if (anchorInst->isBitwiseLogicOp())
+      return true;
+
+    // (X {+|-} Y) << Z <--> (X << Z) {+|-} (Y << Z), shl by a constant is a mul
+    Instruction::BinaryOps AnchorOp = anchorInst->getOpcode();
+    return instToHoist->getOpcode() == Instruction::Shl &&
+           (AnchorOp == Instruction::Add || AnchorOp == Instruction::Sub);
   }
 }
 

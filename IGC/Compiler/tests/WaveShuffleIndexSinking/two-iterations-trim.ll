@@ -25,43 +25,43 @@ define void @test_wave_shuffle_index_sinking(i32* %dst0, i32* %dst1, i32* %dst2,
   %ws0 = call i32 @llvm.genx.GenISA.WaveShuffleIndex.i32(i32 %a, i32 0, i32 0)
 ; CHECK: [[ANCHOR1_HOISTED_I1:%.*]] = shl i32 %b, 2
 ; CHECK: [[ANCHOR1_HOISTED_I2:%.*]] = ashr i32 [[ANCHOR1_HOISTED_I1]], 1
-; CHECK-NEXT: [[ANCHOR1_WS0:%.*]] = add i32 [[WS0]], [[ANCHOR1_HOISTED_I2]]
-  %add0 = add i32 %ws0, %b
-  %shl0 = shl i32 %add0, 2
+; CHECK-NEXT: [[ANCHOR1_WS0:%.*]] = or i32 [[WS0]], [[ANCHOR1_HOISTED_I2]]
+  %or0 = or i32 %ws0, %b
+  %shl0 = shl i32 %or0, 2
 ; CHECK: [[ANCHOR2_HOISTED_I2:%.*]] = ashr i32 %c, 1
-; CHECK-NEXT: [[ANCHOR2_WS0:%.*]] = mul i32 [[ANCHOR1_WS0]], [[ANCHOR2_HOISTED_I2]]
-  %mul0 = mul i32 %shl0, %c
-  %ashr0 = ashr i32 %mul0, 1
+; CHECK-NEXT: [[ANCHOR2_WS0:%.*]] = and i32 [[ANCHOR1_WS0]], [[ANCHOR2_HOISTED_I2]]
+  %and0 = and i32 %shl0, %c
+  %ashr0 = ashr i32 %and0, 1
 ; CHECK-TYPED: store i32 [[ANCHOR2_WS0]], i32* %dst0
 ; CHECK-OPAQUE: store i32 [[ANCHOR2_WS0]], ptr %dst0
   store i32 %ashr0, i32* %dst0
 ; CHECK: [[WS1:%.*]] = call i32 @llvm.genx.GenISA.WaveShuffleIndex.i32(i32 [[HOISTED_I2]], i32 1, i32 0)
   %ws1 = call i32 @llvm.genx.GenISA.WaveShuffleIndex.i32(i32 %a, i32 1, i32 0)
-; CHECK: [[ANCHOR1_WS1:%.*]] = add i32 [[WS1]], [[ANCHOR1_HOISTED_I2]]
-  %add1 = add i32 %ws1, %b
-  %shl1 = shl i32 %add1, 2
-; CHECK: [[ANCHOR2_WS1:%.*]] = mul i32 [[ANCHOR1_WS1]], [[ANCHOR2_HOISTED_I2]]
-  %mul1 = mul i32 %shl1, %c
-  %ashr1 = ashr i32 %mul1, 1
+; CHECK: [[ANCHOR1_WS1:%.*]] = or i32 [[WS1]], [[ANCHOR1_HOISTED_I2]]
+  %or1 = or i32 %ws1, %b
+  %shl1 = shl i32 %or1, 2
+; CHECK: [[ANCHOR2_WS1:%.*]] = and i32 [[ANCHOR1_WS1]], [[ANCHOR2_HOISTED_I2]]
+  %and1 = and i32 %shl1, %c
+  %ashr1 = ashr i32 %and1, 1
 ; CHECK-TYPED: store i32 [[ANCHOR2_WS1]], i32* %dst1
 ; CHECK-OPAQUE: store i32 [[ANCHOR2_WS1]], ptr %dst1
   store i32 %ashr1, i32* %dst1
 ; CHECK: [[WS2:%.*]] = call i32 @llvm.genx.GenISA.WaveShuffleIndex.i32(i32 [[HOISTED_I2]], i32 2, i32 0)
   %ws2 = call i32 @llvm.genx.GenISA.WaveShuffleIndex.i32(i32 %a, i32 2, i32 0)
-; CHECK: [[ANCHOR1_WS2:%.*]] = add i32 [[WS2]], [[ANCHOR1_HOISTED_I2]]
-  %add2 = add i32 %ws2, %b
-  %shl2 = shl i32 %add2, 2
-; CHECK: [[ANCHOR2_WS2:%.*]] = mul i32 [[ANCHOR1_WS2]], [[ANCHOR2_HOISTED_I2]]
-  %mul2 = mul i32 %shl2, %c
-  %ashr2 = ashr i32 %mul2, 1
+; CHECK: [[ANCHOR1_WS2:%.*]] = or i32 [[WS2]], [[ANCHOR1_HOISTED_I2]]
+  %or2 = or i32 %ws2, %b
+  %shl2 = shl i32 %or2, 2
+; CHECK: [[ANCHOR2_WS2:%.*]] = and i32 [[ANCHOR1_WS2]], [[ANCHOR2_HOISTED_I2]]
+  %and2 = and i32 %shl2, %c
+  %ashr2 = ashr i32 %and2, 1
 ; CHECK-TYPED: store i32 [[ANCHOR2_WS2]], i32* %dst2
 ; CHECK-OPAQUE: store i32 [[ANCHOR2_WS2]], ptr %dst2
   store i32 %ashr2, i32* %dst2
 ; CHECK: [[WS3:%.*]] = call i32 @llvm.genx.GenISA.WaveShuffleIndex.i32(i32 [[HOISTED_I1]], i32 3, i32 0)
   %ws3 = call i32 @llvm.genx.GenISA.WaveShuffleIndex.i32(i32 %a, i32 3, i32 0)
-; CHECK: [[ANCHOR1_WS3:%.*]] = add i32 [[WS3]], [[ANCHOR1_HOISTED_I1]]
-  %add3 = add i32 %ws3, %b
-  %shl3 = shl i32 %add3, 2
+; CHECK: [[ANCHOR1_WS3:%.*]] = or i32 [[WS3]], [[ANCHOR1_HOISTED_I1]]
+  %or3 = or i32 %ws3, %b
+  %shl3 = shl i32 %or3, 2
 ; CHECK-TYPED: store i32 [[ANCHOR1_WS3]], i32* %dst3
 ; CHECK-OPAQUE: store i32 [[ANCHOR1_WS3]], ptr %dst3
   store i32 %shl3, i32* %dst3

@@ -21,10 +21,10 @@ define void @test_unprofitable(i32* %dst0, i32* %dst1, i32 %a, i32 %b, i32 %c) {
 ; CHECK: [[ANCHOR0_WS0:%.*]] = add i32 [[WS0]], %b
   %add0 = add i32 %ws0, %b
 ; CHECK-NOT: shl i32 %c, 2
-; CHECK: [[ANCHOR1_WS0:%.*]] = mul i32 [[ANCHOR0_WS0]], %c
-  %mul0 = mul i32 %add0, %c
+; CHECK: [[ANCHOR1_WS0:%.*]] = xor i32 [[ANCHOR0_WS0]], %c
+  %xor0 = xor i32 %add0, %c
 ; CHECK: [[UNPROFITABLE_WS0:%.*]] = shl i32 [[ANCHOR1_WS0]], 2
-  %shl0 = shl i32 %mul0, 2
+  %shl0 = shl i32 %xor0, 2
 ; CHECK-TYPED: store i32 [[UNPROFITABLE_WS0]], i32* %dst0
 ; CHECK-OPAQUE: store i32 [[UNPROFITABLE_WS0]], ptr %dst0
   store i32 %shl0, i32* %dst0
@@ -32,10 +32,10 @@ define void @test_unprofitable(i32* %dst0, i32* %dst1, i32 %a, i32 %b, i32 %c) {
   %ws1 = call i32 @llvm.genx.GenISA.WaveShuffleIndex.i32(i32 %a, i32 1, i32 0)
 ; CHECK: [[ANCHOR0_WS1:%.*]] = add i32 [[WS1]], %b
   %add1 = add i32 %ws1, %b
-; CHECK: [[ANCHOR1_WS1:%.*]] = mul i32 [[ANCHOR0_WS1]], %c
-  %mul1 = mul i32 %add1, %c
+; CHECK: [[ANCHOR1_WS1:%.*]] = xor i32 [[ANCHOR0_WS1]], %c
+  %xor1 = xor i32 %add1, %c
 ; CHECK: [[UNPROFITABLE_WS1:%.*]] = shl i32 [[ANCHOR1_WS1]], 2
-  %shl1 = shl i32 %mul1, 2
+  %shl1 = shl i32 %xor1, 2
 ; CHECK-TYPED: store i32 [[UNPROFITABLE_WS1]], i32* %dst1
 ; CHECK-OPAQUE: store i32 [[UNPROFITABLE_WS1]], ptr %dst1
   store i32 %shl1, i32* %dst1
