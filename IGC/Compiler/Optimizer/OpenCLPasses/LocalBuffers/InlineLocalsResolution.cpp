@@ -443,6 +443,12 @@ void InlineLocalsResolution::computeOffsetList(Module &M, llvm::MapVector<Functi
     return;
   }
 
+  m_FuncsReachingIndirectCall.clear();
+  for (Function &F : M)
+    for (Instruction &I : instructions(F))
+      if (auto *Call = dyn_cast<CallBase>(&I); Call && Call->isIndirectCall())
+        m_FuncsReachingIndirectCall.insert(&F);
+
   // let's traverse the CallGraph to calculate the local
   // variables of kernel from all user functions.
   m_chkSet.clear();
@@ -451,6 +457,26 @@ void InlineLocalsResolution::computeOffsetList(Module &M, llvm::MapVector<Functi
     if (!f || f->isDeclaration() || m_chkSet.find(f) != m_chkSet.end())
       continue;
     traverseCGN(*N.second);
+  }
+
+  // Indirect callees compile once, taking offsets from any kernel, so their locals lead the layout of every kernel
+  // that makes an indirect call or uses one of them.
+  GlobalVariableSet IndirectCalleeVars;
+  for (auto &[F, Vars] : m_FuncToVarsMap)
+    if (F->hasFnAttribute("referenced-indirectly"))
+      IndirectCalleeVars.insert(Vars.begin(), Vars.end());
+  for (Function &F : M) {
+    if (IndirectCalleeVars.empty() || !isEntryFunc(pMdUtils, &F))
+      continue;
+    GlobalVariableSet &KernelVars = m_FuncToVarsMap[&F];
+    bool NeedsIndirectCalleeBlock =
+        m_FuncsReachingIndirectCall.contains(&F) ||
+        llvm::any_of(KernelVars, [&](GlobalVariable *G) { return IndirectCalleeVars.count(G); });
+    if (!NeedsIndirectCalleeBlock)
+      continue;
+    GlobalVariableSet Layout = IndirectCalleeVars;
+    Layout.insert(KernelVars.begin(), KernelVars.end());
+    KernelVars = std::move(Layout);
   }
 
   // set up the offsetMap;
@@ -468,7 +494,8 @@ void InlineLocalsResolution::computeOffsetList(Module &M, llvm::MapVector<Functi
 
       // And the total size after this local is added
       Type *varType = G->getValueType();
-      if (G == m_pGV) {
+      // In the indirect callee block the pool takes its module-wide size, so the offsets after it match across kernels.
+      if (G == m_pGV && !IndirectCalleeVars.count(G)) {
         // it is GetMemPoolPtr usage
         offset += m_FuncToMemPoolSizeMap[F];
       } else {
@@ -541,6 +568,9 @@ void InlineLocalsResolution::traverseCGN(const llvm::CallGraphNode &CGN) {
     GlobalVariableSet &GS_f = m_FuncToVarsMap[f];
     const GlobalVariableSet &GS_sub = m_FuncToVarsMap[sub];
     GS_f.insert(GS_sub.begin(), GS_sub.end());
+
+    if (m_FuncsReachingIndirectCall.contains(sub))
+      m_FuncsReachingIndirectCall.insert(f);
 
     // automatic storages
     if (m_FuncToMemPoolSizeMap.find(sub) != m_FuncToMemPoolSizeMap.end()) {

@@ -16,6 +16,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/PassManager.h>
 #include <llvm/ADT/MapVector.h>
 #include <llvm/ADT/SetVector.h>
+#include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/StringRef.h>
 #include <llvm/Analysis/CallGraph.h>
 #include "common/LLVMWarningsPop.hpp"
@@ -55,6 +56,7 @@ protected:
 
 private:
   llvm::MapVector<llvm::Function *, GlobalVariableSet> m_FuncToVarsMap;
+  llvm::SmallPtrSet<llvm::Function *, 8> m_FuncsReachingIndirectCall;
   llvm::MapVector<llvm::Function *, unsigned int> m_FuncToMemPoolSizeMap;
   std::set<llvm::Function *> m_chkSet;
   llvm::GlobalVariable *m_pGV = nullptr;

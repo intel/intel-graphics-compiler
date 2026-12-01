@@ -398,6 +398,12 @@ void COpenCLKernel::PreCompile() {
       m_localOffsetsMap[loHandle.m_Var] = loHandle.m_Offset;
     }
   }
+  // Indirect callees compile under symbol table kernels; each of their locals has one offset in all kernels.
+  if (isIntelSymbolTableVoidProgram(entry)) {
+    for (const auto &[F, FuncMD] : modMD->FuncMD)
+      for (const LocalOffsetMD &LO : FuncMD.localOffsets)
+        m_localOffsetsMap.try_emplace(LO.m_Var, LO.m_Offset);
+  }
   if (m_Platform->supportHWGenerateTID() && m_DriverInfo->SupportHWGenerateTID())
     tryHWGenerateLocalIDs();
 }
