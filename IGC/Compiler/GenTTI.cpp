@@ -359,7 +359,8 @@ void GenIntrinsicsTTIImpl::getUnrollingPreferences(Loop *L, ScalarEvolution &SE,
              getLoopSize(L, *this) * MaxTripCount <= 2 * LoopUnrollThreshold;
     };
     bool LimitToRemainingBudget =
-        ctx->m_DriverInfo.LimitLoopUnrollToRemainingBudget() && totalInstCountInShader < LoopUnrollThreshold;
+        ctx->m_DriverInfo.LimitLoopUnrollToRemainingBudget() && totalInstCountInShader < LoopUnrollThreshold &&
+        (ctx->type != ShaderType::COMPUTE_SHADER || ctx->m_DriverInfo.LimitComputeLoopUnrollToRemainingBudget());
     if (LimitToRemainingBudget && !IsTinyTripCountLoop()) {
       // The shader-size threshold bounds the whole shader, not each loop separately. Limit a loop's threshold to the
       // budget still unused, so one loop does not usually exhaust it and push all later loops to the high-pressure
@@ -371,7 +372,20 @@ void GenIntrinsicsTTIImpl::getUnrollingPreferences(Loop *L, ScalarEvolution &SE,
       unsigned MinRemaining = HighRegPressureThreshold + HighRegPressureThreshold / 2;
       unsigned Remaining = std::max(LoopUnrollThreshold - totalInstCountInShader, MinRemaining);
       UP.Threshold = std::min(UP.Threshold, Remaining);
+      unsigned UnlimitedPartialThreshold = UP.PartialThreshold;
       UP.PartialThreshold = std::min(UP.PartialThreshold, Remaining);
+      // A loop only a little too big for the unused budget may still be unrolled by 2, as long as the shader stays
+      // within the margin of the gate. Unrolling by 2 adds one copy of the loop to the shader.
+      unsigned MarginPercent = ctx->m_DriverInfo.LimitLoopUnrollPartialMarginPercent();
+      if (MarginPercent) {
+        uint64_t LoopSize = getLoopSize(L, *this);
+        if (UP.PartialThreshold < 2 * LoopSize &&
+            (totalInstCountInShader + LoopSize) * 100 <= uint64_t(LoopUnrollThreshold) * MarginPercent)
+          // LLVM's own estimate of the loop size can be a little larger than ours, so leave some slack. It cannot
+          // make LLVM choose a factor above 2.
+          // The margin only relaxes the remaining-budget cut; never go past what the limit-free path would allow.
+          UP.PartialThreshold = std::min(unsigned(2 * LoopSize + LoopSize / 8 + UP.BEInsns), UnlimitedPartialThreshold);
+      }
     }
   } else // for high registry pressure shaders, limit the unrolling to small loops and only fully unroll
   {

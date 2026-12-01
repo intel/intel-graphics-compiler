@@ -222,6 +222,16 @@ public:
   /// (UP.MaxPercentThresholdBoost) for a loop whose full unroll is expected to simplify.
   virtual bool LimitLoopUnrollToRemainingBudget() const { return false; }
 
+  /// Whether the limit above also applies to compute shaders. A compute loop that is the main work of the shader can
+  /// legitimately use the whole threshold, and limiting it only reduces its unrolling.
+  virtual bool LimitComputeLoopUnrollToRemainingBudget() const { return true; }
+
+  /// When the limit above is enabled, a loop that does not fit in the unused part of the threshold may still be
+  /// unrolled by 2 if the shader then stays within this percentage of the threshold (0 disables it). Without it, a
+  /// loop that is a little too big to be unrolled by 2 stays rolled, although unrolling it by 2 only exceeds the
+  /// threshold slightly.
+  virtual unsigned LimitLoopUnrollPartialMarginPercent() const { return 0; }
+
   /// Need HDC memory fence when raster order views are used
   virtual bool NeedUavPixelSyncAddedInPSLowering() const { return true; }
 
