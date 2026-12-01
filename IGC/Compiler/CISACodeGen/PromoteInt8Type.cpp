@@ -700,6 +700,21 @@ void PromoteInt8Type::promoteInstructions() {
         valinfo->IsValDead = true;
         break;
       }
+      case Instruction::PHI: {
+        // A phi uses an incoming value at the end of its incoming block, so the i8 value is re-generated there.
+        PHINode *phi = cast<PHINode>(Inst);
+        DenseMap<BasicBlock *, Value *> newIncoming; // a block that is listed more than once must get the same value
+        for (unsigned j = 0, n = phi->getNumIncomingValues(); j < n; ++j) {
+          BasicBlock *B = phi->getIncomingBlock(j);
+          auto [it, inserted] = newIncoming.try_emplace(B, nullptr);
+          if (inserted) {
+            m_builder->SetInsertPoint(B->getTerminator());
+            it->second = getI8Value(phi->getIncomingValue(j));
+          }
+          phi->setIncomingValue(j, it->second);
+        }
+        break;
+      }
       default:
         regenInstOpnd(Inst, valinfo);
         break;
