@@ -284,14 +284,10 @@ void ConstantCoalescing::ProcessFunction(Function *function) {
     }
     // Remove all base offsets that do not dominate the current block, i.e., remove values
     // that were added to the map when processing dominance tree side branches before
-    // the depth-first search backtracked.
-    while (!m_BaseOffsets.empty()) {
-      auto &lastEntry = m_BaseOffsets.back();
-      Instruction *baseOffset = lastEntry.second;
-      if (dom_tree.dominates(baseOffset->getParent(), cur_blk))
-        break;
-      m_BaseOffsets.pop_back();
-    }
+    // the depth-first search backtracked. Check every entry, not just the ones after the
+    // last dominating entry, because stopping there can keep entries cached by a previously
+    // visited side branch that do not dominate the current block.
+    m_BaseOffsets.remove_if([&](const auto &Entry) { return !dom_tree.dominates(Entry.second->getParent(), cur_blk); });
 
     // scan and rewrite cb-load in this block
     ProcessBlock(cur_blk, dircb_owloads, indcb_owloads, indcb_gathers);
