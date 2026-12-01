@@ -18,6 +18,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/Analysis/LoopInfo.h>
 #include <llvm/IR/InstVisitor.h>
+#include <llvm/IR/PatternMatch.h>
 #include "common/LLVMWarningsPop.hpp"
 #include <llvmWrapper/IR/DerivedTypes.h>
 #include "Probe/Assertion.h"
@@ -197,7 +198,7 @@ bool GenSimplification::simplifyVectorPHINodeCase2(PHINode &PN) const {
       // Move next.
       V = IEI->getOperand(0);
     }
-    if (!isa<UndefValue>(V) || (EntryLoad && !IdxMask.isAllOnes()))
+    if (!PatternMatch::match(V, PatternMatch::m_Undef()) || (EntryLoad && !IdxMask.isAllOnes()))
       return false;
     Values.push_back(Lanes);
   }
