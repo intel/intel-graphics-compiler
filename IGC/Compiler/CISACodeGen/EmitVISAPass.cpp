@@ -19519,9 +19519,15 @@ void EmitPass::emitLSCVectorLoad_uniform(LSC_CACHE_OPTS CacheOpts, bool UseA32, 
 
 void EmitPass::prepareLSCUniformBase(CVariable *&uniformBase, int &immOffset, LSC_ADDR_SIZE addrSize,
                                      const ResourceDescriptor &resource) {
-  if (immOffset < 0 && addrSize == LSC_ADDR_SIZE_32bS && resource.m_surfaceType == ESURFACE_STATELESS &&
+  // A32U zero-extends the scaled lane offset plus immOffset before adding IND0.
+  // The lane offset has no known lower bound here, so every negative immOffset
+  // moves, even where the lane offset would keep the sum nonnegative.
+  const bool NeedsNonNegativeImm =
+      addrSize == LSC_ADDR_SIZE_32bU ||
+      (addrSize == LSC_ADDR_SIZE_32bS && m_currShader->m_Platform->needsLSCA32SNegativeOffsetWA());
+  if (immOffset < 0 && NeedsNonNegativeImm && resource.m_surfaceType == ESURFACE_STATELESS &&
       !resource.m_isStatefulForEfficient64b && !resource.m_isThreadArg &&
-      m_currShader->m_Platform->hasEfficient64bEnabled() && m_currShader->m_Platform->needsLSCA32SNegativeOffsetWA()) {
+      m_currShader->m_Platform->hasEfficient64bEnabled()) {
     IGC_ASSERT(!uniformBase || (uniformBase->IsUniform() && uniformBase->GetElemSize() == 8));
     // Keep the descriptor offset nonnegative without widening the per-lane
     // payload. IND0 and the immediate are byte offsets, independent of scale.
@@ -19539,8 +19545,8 @@ void EmitPass::prepareLSCUniformBase(CVariable *&uniformBase, int &immOffset, LS
     immOffset = 0;
   }
 
-  // GetUniformSource only supports 32-bit immediates for IND0, including when
-  // A64/A32U bypass the workaround and retain the original constant base.
+  // GetUniformSource only supports 32-bit immediates for IND0, including an
+  // original constant base that skipped the adjustment above.
   if (uniformBase && uniformBase->IsImmediate() && !llvm::isUInt<32>(uniformBase->GetImmediateValue())) {
     CVariable *baseReg = m_currShader->GetNewVariable(1, ISA_TYPE_UQ, EALIGN_QWORD, true, "LSCUniformBase");
     m_encoder->SetNoMask();

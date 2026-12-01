@@ -7,13 +7,14 @@
 ;============================ end_copyright_notice =============================
 
 ; Stateless loads, stores and atomics share the address calculation.
-; FOLD moves a negative descriptor offset into IND0 while retaining A32S.
+; A32U moves a negative descriptor offset into IND0; FOLD does the same for A32S.
 ; FORCE also avoids A32S when the adjusted IND0 may be nonzero.
 ; A64 retains the original full-width base and negative descriptor offset.
 ; Large constant bases are tested on the platforms that adjust IND0.
 ; The encoder accepts only 32-bit immediate IND0; larger values need a register.
 ; REQUIRES: llvm-14-plus, regkeys
 ;
+; RUN: igc_opt --opaque-pointers -platformCri -simd-mode 32 -igc-emit-visa %s -regkey DumpVISAASMToConsole -regkey EnableEfficient64b | FileCheck %s --check-prefixes=CHECK
 ; RUN: igc_opt --opaque-pointers -platformCri -simd-mode 32 -igc-emit-visa %s -regkey DumpVISAASMToConsole -regkey EnableEfficient64b -regkey ForceLSCA32SNegativeOffsetWA | FileCheck %s --check-prefixes=CHECK,FOLD
 ; RUN: igc_opt --opaque-pointers -platformNvl -simd-mode 32 -igc-emit-visa %s -regkey DumpVISAASMToConsole -regkey EnableEfficient64b -regkey ForceLSCA32SNegativeOffsetWA | FileCheck %s --check-prefixes=CHECK,FOLD
 ; RUN: igc_opt --opaque-pointers -platformNvl -simd-mode 32 -igc-emit-visa %s -regkey DumpVISAASMToConsole -regkey EnableEfficient64b -regkey ForceLSCA32SUniformBaseWA -regkey ForceLSCA32SNegativeOffsetWA | FileCheck %s --check-prefixes=CHECK,FORCE --implicit-check-not=LSCAdjustedBase
@@ -126,17 +127,14 @@ entry:
 ; CHECK-LABEL: .kernel "negative_large_base_a32u"
 ; CHECK-NOT: LSCAdjustedBase
 ; CHECK-DAG: .decl [[BASE_LD:LSCUniformBase[a-zA-Z0-9_]*]] v_type=G type=uq num_elts=1
-; CHECK-DAG: .decl [[COPY_LD:LSCUniformBase[a-zA-Z0-9_]*]] v_type=G type=q num_elts=1 align=qword alias=<[[BASE_LD]], 0>
 ; CHECK-DAG: .decl [[BASE_ST:LSCUniformBase[a-zA-Z0-9_]*]] v_type=G type=uq num_elts=1
-; CHECK-DAG: .decl [[COPY_ST:LSCUniformBase[a-zA-Z0-9_]*]] v_type=G type=q num_elts=1 align=qword alias=<[[BASE_ST]], 0>
 ; CHECK-DAG: .decl [[BASE_AT:LSCUniformBase[a-zA-Z0-9_]*]] v_type=G type=uq num_elts=1
-; CHECK-DAG: .decl [[COPY_AT:LSCUniformBase[a-zA-Z0-9_]*]] v_type=G type=q num_elts=1 align=qword alias=<[[BASE_AT]], 0>
-; CHECK: mov (M1_NM, 1) [[COPY_LD]](0,0)<1> 0x100000018:q
-; CHECK: lsc_load.ugm (M1, 32) {{.*}}:d32  flat([[BASE_LD]])[0x4*{{[a-zA-Z_][a-zA-Z0-9_]*}}-0x10]:a32u
-; CHECK: mov (M1_NM, 1) [[COPY_ST]](0,0)<1> 0x100000018:q
-; CHECK: lsc_store.ugm (M1, 32)  flat([[BASE_ST]])[0x4*{{[a-zA-Z_][a-zA-Z0-9_]*}}-0x10]:a32u {{.*}}:d32
-; CHECK: mov (M1_NM, 1) [[COPY_AT]](0,0)<1> 0x100000018:q
-; CHECK: lsc_atomic_iadd.ugm (M1, 32) {{.*}}:d32  flat([[BASE_AT]])[0x4*{{[a-zA-Z_][a-zA-Z0-9_]*}}-0x10]:a32u
+; CHECK: mov (M1_NM, 1) [[BASE_LD]](0,0)<1> 0x100000008:uq
+; CHECK: lsc_load.ugm (M1, 32) {{.*}}:d32  flat([[BASE_LD]])[0x4*{{[a-zA-Z_][a-zA-Z0-9_]*}}]:a32u
+; CHECK: mov (M1_NM, 1) [[BASE_ST]](0,0)<1> 0x100000008:uq
+; CHECK: lsc_store.ugm (M1, 32)  flat([[BASE_ST]])[0x4*{{[a-zA-Z_][a-zA-Z0-9_]*}}]:a32u {{.*}}:d32
+; CHECK: mov (M1_NM, 1) [[BASE_AT]](0,0)<1> 0x100000008:uq
+; CHECK: lsc_atomic_iadd.ugm (M1, 32) {{.*}}:d32  flat([[BASE_AT]])[0x4*{{[a-zA-Z_][a-zA-Z0-9_]*}}]:a32u
 define spir_kernel void @negative_large_base_a32u(i32 %seed) {
 entry:
   %lane16 = call i16 @llvm.genx.GenISA.simdLaneId()
