@@ -1533,7 +1533,9 @@ void PeepholeTypeLegalizer::cleanupBitCastInst(Instruction &I) {
       for (unsigned i = 0; i < numElements; i++) {
         for (unsigned k = 0; k < newInQuotient; k++) {
           Value *extractedVal =
-              m_builder->CreateExtractElement(newInVecValue, m_builder->getInt32(newInQuotient * i + k));
+              newInVecValue->getType()->isVectorTy()
+                  ? m_builder->CreateExtractElement(newInVecValue, m_builder->getInt32(newInQuotient * i + k))
+                  : newInVecValue;
           newExtVec = m_builder->CreateInsertElement(newExtVec, extractedVal, m_builder->getInt32(extQuotient * i + k));
         }
         for (unsigned k = newInQuotient; k < extQuotient; k++) {
