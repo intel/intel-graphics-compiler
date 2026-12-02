@@ -2430,6 +2430,21 @@ bool MinMaxMatcher::matchMinMax() {
       ID = Inverse ? Intrinsic::umax : Intrinsic::umin;
       break;
     }
+
+    if (ID == Intrinsic::minnum || ID == Intrinsic::maxnum) {
+      // On a NaN input the select yields its false operand while
+      // minnum/maxnum yield the non-NaN one; signed zeros may differ too.
+      // nsz has no effect on fcmp, so only the select's nsz counts.
+      auto *FPSel = dyn_cast<FPMathOperator>(SelInst);
+      bool NoNaNs = CmpInst->hasNoNaNs() || (FPSel && FPSel->hasNoNaNs());
+      bool NoSignedZeros = FPSel && FPSel->hasNoSignedZeros();
+      Value *FalseV = CmpSrcs[Inverse ? 0 : 1];
+      if (!NoNaNs && !match(FalseV, m_NonNaN()))
+        return false;
+      if (!NoSignedZeros && !match(CmpSrcs[0], m_NonZeroFP()) &&
+          !match(CmpSrcs[1], m_NonZeroFP()))
+        return false;
+    }
   }
 
   if (ID == Intrinsic::minnum || ID == Intrinsic::smin || ID == Intrinsic::umin)
