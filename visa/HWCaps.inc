@@ -897,8 +897,13 @@ bool hasSimplifiedRegions() const {
 
 bool needBothAcc(G4_Operand *opnd) const {
   if (hasSimplifiedRegions()) {
-    return (((unsigned)opnd->getInst()->getExecSize() * opnd->getTypeSize())
-        > getACCSize());
+    // Wide-destination instructions (e.g. mullh) write twice the usual
+    // number of bytes, so their dst spans two accumulators even when
+    // execSize * typeSize fits in one.
+    unsigned wide = (opnd->isDstRegRegion() &&
+                     INST_WIDE_DST(opnd->getInst()->opcode())) ? 2 : 1;
+    return (wide * (unsigned)opnd->getInst()->getExecSize() *
+            opnd->getTypeSize()) > getACCSize();
   }
   switch (opnd->getType()) {
   case Type_UD:
