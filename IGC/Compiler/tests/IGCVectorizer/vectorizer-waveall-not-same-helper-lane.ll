@@ -16,18 +16,18 @@
 
 ; Every WaveAll uses helper lane mode 1 -> vectorized, mode 1 is kept.
 ; CHECK-LABEL: @test_same_helper_lane
-; CHECK: %vectorized_joint_waveall = call <8 x float> @llvm.genx.GenISA.WaveAll.v8f32(<8 x float> %{{.*}}, i8 12, i1 true, i32 1)
+; CHECK: %vectorized_joint_reduction = call <8 x float> @llvm.genx.GenISA.WaveAll.v8f32(<8 x float> %{{.*}}, i8 12, i1 true, i32 1)
 
 ; Lane 3 uses helper lane mode 0 while the rest use 1 -> not vectorized.
 ; CHECK-LABEL: @test_mixed_helper_lane
-; CHECK-NOT: vectorized_joint_waveall
+; CHECK-NOT: vectorized_joint_reduction
 ; CHECK: %w0 = call float @llvm.genx.GenISA.WaveAll.f32(float %{{.*}}, i8 12, i1 true, i32 1)
 ; CHECK: %w3 = call float @llvm.genx.GenISA.WaveAll.f32(float %{{.*}}, i8 12, i1 true, i32 0)
 ; CHECK: %w7 = call float @llvm.genx.GenISA.WaveAll.f32(float %{{.*}}, i8 12, i1 true, i32 1)
-; CHECK-NOT: vectorized_joint_waveall
+; CHECK-NOT: vectorized_joint_reduction
 ; CHECK: ret void
 
-; LOG: Wavealls are not using same helper lane mode
+; LOG: Reductions are not using same helper lane mode
 
 target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
 target triple = "spir64-unknown-unknown"

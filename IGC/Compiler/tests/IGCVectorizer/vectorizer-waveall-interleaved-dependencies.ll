@@ -27,8 +27,8 @@
 ; CHECK: Slice Scope:   %tmp41 = call float @llvm.genx.GenISA.WaveAll.f32(float %tmp33, i8 12, i1 true, i32 0)
 ; CHECK: %tmp34 = call float @llvm.genx.GenISA.WaveAll.f32(float %tmp26, i8 12, i1 true, i32 0) ---   %tmp37 = call float @llvm.genx.GenISA.WaveAll.f32(float %tmp34, i8 12, i1 true, i32 0)  <-- operands inside the slice depend on slice results
 
-;CHECK-NOT: %vectorized_joint_waveall = call <8 x float> @llvm.genx.GenISA.WaveAll.v8f32(<8 x float> %{{.*}}, i8 12, i1 true, i32 0)
-;CHECK-NOT: %{{vectorized_joint_waveall.*}} = call <8 x float> @llvm.genx.GenISA.WaveAll.v8f32(<8 x float> %{{.*}}, i8 12, i1 true, i32 0)
+;CHECK-NOT: %vectorized_joint_reduction = call <8 x float> @llvm.genx.GenISA.WaveAll.v8f32(<8 x float> %{{.*}}, i8 12, i1 true, i32 0)
+;CHECK-NOT: %{{vectorized_joint_reduction.*}} = call <8 x float> @llvm.genx.GenISA.WaveAll.v8f32(<8 x float> %{{.*}}, i8 12, i1 true, i32 0)
 
 ; CHECK:   %tmp113 = fmul float %tmp105, 1.250000e-01
 ; CHECK:   %tmp120 = fmul float %tmp112, 1.250000e-01

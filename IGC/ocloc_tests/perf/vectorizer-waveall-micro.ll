@@ -11,7 +11,7 @@
 ; RUN: ocloc compile -llvm_input -file %t.bc -device bmg -options "-igc_opts 'VectorizerAllowWAVEALLJoint=1, PrintToConsole=1, PrintAfter=IGCVectorizer, EnableOpaquePointersBackend=1'" &> %t_output.ll
 ; RUN: FileCheck --input-file %t_output.ll %s
 
-; CHECK: %vectorized_joint_waveall = call <8 x float> @llvm.genx.GenISA.WaveAll.v8f32(<8 x float>
+; CHECK: %vectorized_joint_reduction = call <8 x float> @llvm.genx.GenISA.WaveAll.v8f32(<8 x float>
 
 ; ModuleID = 'reduced.ll'
 source_filename = "initial_waveall.ll"

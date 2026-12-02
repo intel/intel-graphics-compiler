@@ -14140,6 +14140,12 @@ CVariable *EmitPass::CastFlagToVariable(CVariable *flag) {
 // Execution mask for the entire dispatch size, not for either first or second
 // half instance.
 CVariable *EmitPass::GetExecutionMask(CVariable *&vecMaskVar) {
+  vecMaskVar = GetExecutionMaskFlag();
+  return CastFlagToVariable(vecMaskVar);
+}
+
+// Returns a flag with one bit set per active lane, without copying it to a GRF.
+CVariable *EmitPass::GetExecutionMaskFlag() {
   bool isSecondHalf = m_encoder->IsSecondHalf();
   bool isSubSpanDst = m_encoder->IsSubSpanDestination();
   m_encoder->SetSecondHalf(false);
@@ -14156,9 +14162,8 @@ CVariable *EmitPass::GetExecutionMask(CVariable *&vecMaskVar) {
 
   m_encoder->SetSecondHalf(isSecondHalf);
   m_encoder->SetSubSpanDestination(isSubSpanDst);
-  vecMaskVar = flag;
 
-  return CastFlagToVariable(flag);
+  return flag;
 }
 
 CVariable *EmitPass::GetExecutionMask() {
@@ -23246,21 +23251,249 @@ void EmitPass::emitWaveClustered(llvm::GenIntrinsicInst *inst) {
   }
 }
 
+constexpr unsigned WaveInterleaveFoldWidth = 32;
+constexpr unsigned WaveInterleaveElementSize = 4;
+void EmitPass::vectorWaveInterleaveRecursion(unsigned LayerPacketSize, CVariable *Src, e_opcode OpCode, unsigned Pitch,
+                                             unsigned FoldWidth, unsigned Target, unsigned NumFolds) {
+
+  if (LayerPacketSize < Target)
+    return;
+
+  CVariable *Even = nullptr;
+  unsigned RegSize = m_pCtx->platform.getGRFSize();
+  bool FastLayer = LayerPacketSize * WaveInterleaveElementSize == RegSize;
+
+  auto SimdMode = (m_currShader->m_State.m_dispatchSize);
+  unsigned int FoldSizeInBytes = WaveInterleaveFoldWidth * WaveInterleaveElementSize;
+
+  // we can reuse for SIMD32 (fast layer is the first and doesn't need temp)
+  // we can reuse for SIMD16 (after first layer, when workset already shrank)
+  bool NotTheFirstLayer = LayerPacketSize < static_cast<unsigned>(numLanes(SimdMode)) / 2;
+  if (FastLayer)
+    // temp not needed
+    Even = nullptr;
+  else if (NotTheFirstLayer)
+    Even = m_currShader->GetNewAlias(Src, Src->GetType(), FoldSizeInBytes * NumFolds, FoldWidth, false);
+  else
+    Even = m_currShader->GetNewVariable(FoldWidth, Src->GetType(), Src->GetAlign(), CName("even_temp"));
+
+  CVariable *Mask = nullptr;
+  if (!FastLayer) {
+    // creates a checker pattern: Packet: 8 -> 0x00FF Packet: 4 -> 0x0F0F Packet: 2 -> 0x3333
+    // ugly? yes, but saves instructions
+    uint16_t CheckerMask = 0xFFFF / ((1 << LayerPacketSize) + 1);
+    CVariable *ImmMask = m_currShader->ImmToVariable(CheckerMask, ISA_TYPE_UD);
+    unsigned MaskSize = numLanes(m_currShader->m_State.m_dispatchSize);
+    Mask = m_currShader->GetNewVariable(MaskSize, ISA_TYPE_BOOL, EALIGN_GRF, CName::NONE);
+    m_encoder->SetP(Mask, ImmMask);
+    m_encoder->Push();
+  }
+
+  // we reduce 2 folds at once
+  for (unsigned int i = 0; i < NumFolds / 2; ++i) {
+
+    unsigned int OffsetToNext = i * Pitch * WaveInterleaveElementSize;
+    unsigned DstOffset = i * FoldSizeInBytes;
+
+    CVariable *A = m_currShader->GetNewAlias(Src, Src->GetType(), OffsetToNext + 0, FoldWidth, false);
+    CVariable *B = m_currShader->GetNewAlias(Src, Src->GetType(), OffsetToNext + FoldSizeInBytes, FoldWidth, false);
+    CVariable *Dst = m_currShader->GetNewAlias(Src, Src->GetType(), DstOffset, FoldWidth, false);
+
+    if (FastLayer) {
+      m_encoder->SetSimdSize(lanesToSIMDMode(16));
+
+      CVariable *DstLeft = m_currShader->GetNewAlias(Dst, A->GetType(), 0, FoldWidth / 2, false);
+      CVariable *DstRight =
+          m_currShader->GetNewAlias(Dst, A->GetType(), FoldWidth / 2 * WaveInterleaveElementSize, FoldWidth / 2, false);
+
+      CVariable *ALeft = m_currShader->GetNewAlias(A, A->GetType(), 0, FoldWidth / 2, false);
+      CVariable *ARight =
+          m_currShader->GetNewAlias(A, A->GetType(), FoldWidth / 2 * WaveInterleaveElementSize, FoldWidth / 2, false);
+
+      CVariable *BLeft = m_currShader->GetNewAlias(B, B->GetType(), 0, FoldWidth / 2, false);
+      CVariable *BRight =
+          m_currShader->GetNewAlias(B, B->GetType(), FoldWidth / 2 * WaveInterleaveElementSize, FoldWidth / 2, false);
+
+      m_encoder->SetNoMask();
+      m_encoder->GenericAlu(OpCode, DstLeft, ALeft, ARight);
+      m_encoder->GenericAlu(OpCode, DstRight, BLeft, BRight);
+      m_encoder->Push();
+      continue;
+    }
+
+    splitEvenOdd(Even, A, B, Mask, LayerPacketSize, FoldWidth);
+
+    // reduceOp, we target SIMD32 reduction
+    m_encoder->SetSimdSize(lanesToSIMDMode(FoldWidth));
+    m_encoder->SetNoMask();
+    m_encoder->GenericAlu(OpCode, Dst, A, Even);
+    m_encoder->Push();
+  }
+
+  vectorWaveInterleaveRecursion(LayerPacketSize / 2, Src, OpCode, Pitch, FoldWidth, Target, NumFolds / 2);
+  return;
+}
+
+void EmitPass::splitEvenOdd(CVariable *EvenDst, CVariable *A, CVariable *B, CVariable *Mask, unsigned PacketSize,
+                            unsigned FoldWidth) {
+
+  CVariable *ALeft = m_currShader->GetNewAlias(A, A->GetType(), 0, FoldWidth / 2, false);
+  CVariable *ARight =
+      m_currShader->GetNewAlias(A, A->GetType(), FoldWidth / 2 * WaveInterleaveElementSize, FoldWidth / 2, false);
+
+  CVariable *BLeft = m_currShader->GetNewAlias(B, B->GetType(), 0, FoldWidth / 2, false);
+  CVariable *BRight =
+      m_currShader->GetNewAlias(B, B->GetType(), FoldWidth / 2 * WaveInterleaveElementSize, FoldWidth / 2, false);
+
+  unsigned SIMDToExec = 16;
+
+  // sel only moves data: retype to UD so it runs on the int pipe, where an
+  // unaligned src0 is native (float sel sources must be flat).
+  EvenDst = m_currShader->GetNewAlias(EvenDst, ISA_TYPE_UD, 0, FoldWidth, false);
+  ALeft = m_currShader->GetNewAlias(ALeft, ISA_TYPE_UD, 0, FoldWidth / 2, false);
+  ARight = m_currShader->GetNewAlias(ARight, ISA_TYPE_UD, 0, FoldWidth / 2, false);
+  BLeft = m_currShader->GetNewAlias(BLeft, ISA_TYPE_UD, 0, FoldWidth / 2, false);
+  BRight = m_currShader->GetNewAlias(BRight, ISA_TYPE_UD, 0, FoldWidth / 2, false);
+
+  // this whole part just creates for packet: 8
+  // setp (M1_NM, 16) P2 0xff:ud                                                  /// $14
+  // (P2) sel (M1_NM, 16) even_temp_0v(0,0)<1> interleaveSrc_0v(0,8)<1;1,0> interleaveSrc_0v(2,0)<1;1,0> /// $15
+  // (P2) sel (M1_NM, 16) even_temp_0v(1,0)<1> interleaveSrc_0v(1,8)<1;1,0> interleaveSrc_0v(3,0)<1;1,0> /// $16
+  // (!P2) sel (M1_NM, 16) interleaveSrc_0v(0,0)<1> interleaveSrc_0v(1,8)<1;1,0> interleaveSrc_0v(0,0)<1;1,0> /// $17
+  // (!P2) sel (M1_NM, 16) interleaveSrc_0v(1,0)<1> interleaveSrc_0v(2,8)<1;1,0> interleaveSrc_0v(1,0)<1;1,0> /// $18
+
+  m_encoder->SetSrcSubReg(0, PacketSize);
+  m_encoder->SetSrcSubReg(1, 0);
+  m_encoder->SetDstSubVar(0); // First Part of Dst
+  m_encoder->SetNoMask();
+  m_encoder->SetSimdSize(lanesToSIMDMode(SIMDToExec));
+  m_encoder->Select(Mask, EvenDst, ALeft, BLeft);
+  m_encoder->Push();
+
+  m_encoder->SetSrcSubReg(0, PacketSize);
+  m_encoder->SetSrcSubReg(1, 0);
+  m_encoder->SetDstSubReg(FoldWidth / 2); // Second Part of Dst
+  m_encoder->SetNoMask();
+  m_encoder->SetSimdSize(lanesToSIMDMode(SIMDToExec));
+  m_encoder->Select(Mask, EvenDst, ARight, BRight);
+  m_encoder->Push();
+
+  // CRI can use offset only in src0, that's the reason for inversion
+  m_encoder->SetSrcSubReg(0, SIMDToExec - PacketSize);
+  m_encoder->SetSrcSubReg(1, 0);
+  m_encoder->SetNoMask();
+  m_encoder->SetSimdSize(lanesToSIMDMode(SIMDToExec));
+  m_encoder->SetInversePredicate(true);
+  m_encoder->Select(Mask, ALeft, ARight, ALeft);
+  m_encoder->Push();
+
+  m_encoder->SetSrcSubReg(0, SIMDToExec - PacketSize);
+  m_encoder->SetSrcSubReg(1, 0);
+  m_encoder->SetNoMask();
+  m_encoder->SetSimdSize(lanesToSIMDMode(SIMDToExec));
+  m_encoder->SetInversePredicate(true);
+  m_encoder->Select(Mask, ARight, BLeft, ARight);
+  m_encoder->Push();
+  return;
+}
+
+void EmitPass::emitVectorWaveInterleave(const e_opcode opCode, const uint64_t identity, const VISA_Type type,
+                                        const unsigned int step, const unsigned NumElts, CVariable *src,
+                                        CVariable *dst) {
+  const unsigned SimdWidth = numLanes(m_currShader->m_State.m_dispatchSize);
+  // our reduction is formed around 128 byte (32 x 4 bytes) folds
+  unsigned NumFolds = NumElts * SimdWidth / WaveInterleaveFoldWidth;
+
+  IGC_ASSERT_EXIT_MESSAGE(isPowerOf2_32(NumElts), "joint wave interleave: only power of 2 vector sizes supported");
+  IGC_ASSERT_EXIT_MESSAGE(isPowerOf2_32(step) && step >= 2 && step <= SimdWidth / 2,
+                          "joint wave interleave: unsupported step");
+  IGC_ASSERT_EXIT_MESSAGE(NumElts * step >= 32, "joint wave interleave: unsupported shape");
+  IGC_ASSERT_EXIT_MESSAGE(m_encoder->GetCISADataTypeSize(type) == WaveInterleaveElementSize,
+                          "joint wave interleave: only 4 byte elements");
+  IGC_ASSERT_EXIT_MESSAGE(getGRFSize() == 64, "joint wave interleave: only 64 byte GRF");
+  IGC_ASSERT_EXIT_MESSAGE(m_currShader->m_numberInstance == 1, "joint wave interleave: dual SIMD16 is not supported");
+  IGC_ASSERT_EXIT_MESSAGE(
+      !src->IsUniform(),
+      "joint wave interleave: uniform src inside vector waveinterleave do not make sense, use scalar");
+
+  // #TODO: vector wave - interleave supports only shapes that are
+  // numElts --> < 8 x float > = 8
+  // numElts * step of interleave >= 32
+  // shape: < 4 x float> step 4 --> is not supported currently, because main reduction loop
+  // is optimized for 2 reg fold
+  // we expect to get only IGCVectorizer suite provided vector intrinsics
+
+  // Prefill:
+  // #TODO: when src has a single use, fold the prefill into layer 0 and
+  // save instructions
+  CVariable *Work = m_currShader->GetNewVariable(NumElts * SimdWidth, type, EALIGN_GRF, false, CName("interleaveSrc"));
+  CVariable *Identity = m_currShader->ImmToVariable(identity, type);
+  CVariable *ActiveLanes = GetExecutionMaskFlag();
+  for (unsigned e = 0; e < NumElts; ++e) {
+    unsigned RowOffset = e * SimdWidth * WaveInterleaveElementSize;
+    CVariable *WorkRow = m_currShader->GetNewAlias(Work, type, RowOffset, SimdWidth, false);
+    CVariable *SrcRow = m_currShader->GetNewAlias(src, src->GetType(), RowOffset, SimdWidth, false);
+
+    m_encoder->SetSimdSize(lanesToSIMDMode(SimdWidth));
+    m_encoder->SetNoMask();
+    m_encoder->Select(ActiveLanes, WorkRow, SrcRow, Identity);
+    m_encoder->Push();
+  }
+  src = Work;
+
+  unsigned int LayerPacketSize = SimdWidth / 2;
+  unsigned Pitch = WaveInterleaveFoldWidth * 2;
+  // Reduction:
+  vectorWaveInterleaveRecursion(LayerPacketSize, src, opCode, Pitch, WaveInterleaveFoldWidth, step, NumFolds);
+
+  // Broadcast:
+  unsigned Bits = Log2_32(32 / step);
+  // final result is number of elements inside the vector
+  // times step (step is how many elements left after reduction)
+  unsigned PackedVarWidth = NumElts * step;
+  CVariable *Packed = m_currShader->GetNewAlias(src, ISA_TYPE_UD, 0, PackedVarWidth, false);
+  for (unsigned e = 0; e < NumElts; ++e) {
+    // bitrev as in FFT
+    unsigned Packet = llvm::reverseBits(e) >> (32 - Bits);
+    // in folds numEl * step > 32 we end up in 4 registers final result
+    // BUT, elements 0-7 never meet elements 8-15, so we use MOST SIGNIFICANT BIT of
+    // element as a register selector
+    unsigned Row = e >> Bits;
+
+    CVariable *DstRow =
+        m_currShader->GetNewAlias(dst, ISA_TYPE_UD, e * SimdWidth * WaveInterleaveElementSize, SimdWidth, false);
+    m_encoder->SetSimdSize(lanesToSIMDMode(SimdWidth));
+    m_encoder->SetSrcSubReg(0, Row * WaveInterleaveFoldWidth + Packet * step);
+    m_encoder->SetSrcRegion(0, 0, step, 1);
+    m_encoder->Copy(DstRow, Packed);
+    m_encoder->Push();
+  }
+}
+
 void EmitPass::emitWaveInterleave(llvm::GenIntrinsicInst *inst) {
+
   bool disableHelperLanes = int_cast<int>(cast<ConstantInt>(inst->getArgOperand(3))->getSExtValue()) == 2;
   if (disableHelperLanes) {
     ForceDMask();
   }
   CVariable *src = GetSymbol(inst->getOperand(0));
+
   const WaveOps op = static_cast<WaveOps>(cast<llvm::ConstantInt>(inst->getOperand(1))->getZExtValue());
   const unsigned int step = int_cast<uint32_t>(cast<llvm::ConstantInt>(inst->getOperand(2))->getZExtValue());
   VISA_Type type;
   e_opcode opCode;
   uint64_t identity = 0;
-  GetReductionOp(op, inst->getOperand(0)->getType(), identity, opCode, type);
+  GetReductionOp(op, inst->getOperand(0)->getType()->getScalarType(), identity, opCode, type);
   CVariable *dst = m_destination;
-  m_encoder->SetSubSpanDestination(false);
-  emitReductionInterleave(opCode, identity, type, false, step, src, dst);
+
+  if (inst->getOperand(0)->getType()->isVectorTy()) {
+    unsigned NumElts = cast<IGCLLVM::FixedVectorType>(inst->getType())->getNumElements();
+    emitVectorWaveInterleave(opCode, identity, type, step, NumElts, src, dst);
+  } else {
+    m_encoder->SetSubSpanDestination(false);
+    emitReductionInterleave(opCode, identity, type, false, step, src, dst);
+  }
+
   if (disableHelperLanes) {
     ResetVMask();
   }
@@ -23280,6 +23513,7 @@ void EmitPass::emitWaveClusteredInterleave(llvm::GenIntrinsicInst *inst) {
   uint64_t identity = 0;
   GetReductionOp(op, inst->getOperand(0)->getType(), identity, opCode, type);
   CVariable *dst = m_destination;
+
   m_encoder->SetSubSpanDestination(false);
   emitReductionClusteredInterleave(opCode, identity, type, false, clusterSize, interleaveStep, src, dst);
   if (disableHelperLanes) {

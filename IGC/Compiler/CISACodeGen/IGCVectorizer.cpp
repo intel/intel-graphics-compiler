@@ -1055,32 +1055,32 @@ bool IGCVectorizer::handleWaveAll(VecArr &Slice) {
     return true;
   }
 
-  auto *First = llvm::dyn_cast<WaveAllIntrinsic>(Slice.front());
+  auto *First = llvm::dyn_cast<GenIntrinsicInst>(Slice.front());
   if (!First)
     return false;
 
   for (auto El : Slice) {
-    auto *ElWave = llvm::dyn_cast<WaveAllIntrinsic>(El);
+    auto *ElWave = llvm::dyn_cast<GenIntrinsicInst>(El);
     if (!ElWave)
       return false;
-    bool SameType = First->getOpKind() == ElWave->getOpKind();
+    bool SameType = First->getOperand(1) == ElWave->getOperand(1);
     if (!SameType) {
-      PRINT_LOG_NL("Wavealls are not same type");
+      PRINT_LOG_NL("Reductions are not same type");
       return false;
     }
-    bool SamePredicate = First->getPredicate() == ElWave->getPredicate();
+    bool SamePredicate = First->getOperand(2) == ElWave->getOperand(2);
     if (!SamePredicate) {
-      PRINT_LOG_NL("Wavealls are not same predicate");
+      PRINT_LOG_NL("Reductions are not same predicate/step");
       return false;
     }
     bool SameHelperLane = First->getOperand(3) == ElWave->getOperand(3);
     if (!SameHelperLane) {
-      PRINT_LOG_NL("Wavealls are not using same helper lane mode");
+      PRINT_LOG_NL("Reductions are not using same helper lane mode");
       return false;
     }
   }
 
-  PRINT_DS("waveall: ", Slice);
+  PRINT_DS("reduction: ", Slice);
 
   Value *PrevVectorization = nullptr;
   if (checkPrevVectorization(Slice, PrevVectorization))
@@ -1105,7 +1105,7 @@ bool IGCVectorizer::handleWaveAll(VecArr &Slice) {
   PRINT_DECL_NL(Decl);
   auto *CreatedInst = llvm::CallInst::Create(Decl, Operands);
 
-  CreatedInst->setName("vectorized_joint_waveall");
+  CreatedInst->setName("vectorized_joint_reduction");
   CreatedInst->setDebugLoc(First->getDebugLoc());
   IGCLLVM::insertBefore(CreatedInst, InsertPoint);
   CreatedVectorInstructions.push_back(CreatedInst);
@@ -1210,6 +1210,7 @@ bool IGCVectorizer::handleGenIntrinsic(VecArr &Slice) {
     if (!handleWaveBroadcast(Slice))
       return false;
     break;
+  case llvm::GenISAIntrinsic::GenISA_WaveInterleave:
   case llvm::GenISAIntrinsic::GenISA_WaveAll:
     if (!handleWaveAll(Slice))
       return false;

@@ -470,6 +470,12 @@ public:
   void emitWaveClusteredPrefix(llvm::GenIntrinsicInst *I);
   void emitWaveAll(llvm::GenIntrinsicInst *inst);
   void emitWaveClustered(llvm::GenIntrinsicInst *inst);
+  void splitEvenOdd(CVariable *EvenDst, CVariable *A, CVariable *B, CVariable *Mask, unsigned PacketSize,
+                    unsigned FoldWidth);
+  void vectorWaveInterleaveRecursion(unsigned LayerPacketSize, CVariable *Src, e_opcode OpCode, unsigned Pitch,
+                                     unsigned FoldWidth, unsigned Target, unsigned NumFolds);
+  void emitVectorWaveInterleave(const e_opcode opCode, const uint64_t identity, const VISA_Type type,
+                                const unsigned int step, const unsigned NumElts, CVariable *src, CVariable *dst);
   void emitWaveInterleave(llvm::GenIntrinsicInst *inst);
   void emitWaveClusteredInterleave(llvm::GenIntrinsicInst *inst);
 
@@ -740,6 +746,7 @@ public:
   CVariable *CastFlagToVariable(CVariable *flag);
   CVariable *GetExecutionMask();
   CVariable *GetExecutionMask(CVariable *&vecMaskVar);
+  CVariable *GetExecutionMaskFlag();
   CVariable *GetHalfExecutionMask();
   CVariable *UniformCopy(CVariable *var, bool doSub = false);
   CVariable *UniformCopy(CVariable *var, CVariable *&LaneOffset, CVariable *eMask = nullptr, bool doSub = false,
