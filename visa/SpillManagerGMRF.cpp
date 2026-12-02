@@ -1032,7 +1032,8 @@ G4_Declare *SpillManagerGRF::createPostDstSpillRangeDeclare(G4_INST *sendOut) {
 
   if (failSafeSpill_) {
     if (!builder_->getOption(vISA_NewFailSafeRA)) {
-      if (useSplitSend()) {
+      // Without a predefined header, the spill header takes spillRegStart_.
+      if (useSplitSend() && getPreDefinedMRangeDeclare()) {
         transientRangeDeclare->getRegVar()->setPhyReg(
             builder_->phyregpool.getGreg(spillRegStart_), 0);
         spillRegOffset_ += nRows;

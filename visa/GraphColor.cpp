@@ -8526,6 +8526,14 @@ bool GlobalRA::livenessCandidate(const G4_Declare *decl) const {
 
 void GlobalRA::determineSpillRegSize(unsigned &spillRegSize,
                                      unsigned &indrSpillRegSize) {
+  // Without LSC, stack calls or scratch messages, each fill takes a header of
+  // up to 2 GRFs and each send/dpas dst spill 1 GRF from the reserved range.
+  const bool needsMsgHeader =
+      !useLscForSpillFill && !builder.usesStack() &&
+      kernel.getInt32KernelAttr(Attributes::ATTR_SpillMemOffset) >=
+          (int)(SCRATCH_MSG_LIMIT * 0.6);
+  const unsigned fillHeaderSize = needsMsgHeader ? 2 : 0;
+
   // Iterate over all BBs
   for (auto curBB : kernel.fg) {
     // Iterate over all insts
@@ -8550,13 +8558,18 @@ void GlobalRA::determineSpillRegSize(unsigned &spillRegSize,
 
         unsigned src0FillRegSize = 0;
         src0FillRegSize = msgDesc->getSrc0LenRegs();
+        if (src0FillRegSize)
+          src0FillRegSize += fillHeaderSize;
 
         unsigned src1FillRegSize = 0;
         if (curInst->isSplitSend()) {
           src1FillRegSize = msgDesc->getSrc1LenRegs();
+          if (src1FillRegSize)
+            src1FillRegSize += fillHeaderSize;
         }
 
-        if (!kernel.fg.builder->useSends()) {
+        if (!kernel.fg.builder->useSends() ||
+            (dstSpillRegSize && needsMsgHeader)) {
           dstSpillRegSize++;
         }
 
@@ -8568,6 +8581,8 @@ void GlobalRA::determineSpillRegSize(unsigned &spillRegSize,
         if (dst && dst->getBase()->isRegVar()) {
           dstSpillRegSize =
               dst->getBase()->asRegVar()->getDeclare()->getNumRows();
+          if (needsMsgHeader)
+            dstSpillRegSize++;
         }
 
         unsigned srcFillRegSize = 0;
@@ -8587,7 +8602,7 @@ void GlobalRA::determineSpillRegSize(unsigned &spillRegSize,
               // To save the spill registers, it's better the space can be
               // determined by checking if the variable is really spilled or
               // not.
-              srcFillRegSize += srcSize;
+              srcFillRegSize += srcSize + fillHeaderSize;
             }
           }
         }
@@ -8653,6 +8668,7 @@ void GlobalRA::determineSpillRegSize(unsigned &spillRegSize,
               } else {
                 srcFillRegSize += 1;
               }
+              srcFillRegSize += fillHeaderSize;
             } else if (src->asSrcRegRegion()->getRegAccess() == IndirGRF) {
               auto pointsToSet = pointsToAnalysis.getAllInPointsTo(
                   src->asSrcRegRegion()->getBase()->asRegVar());
