@@ -127,6 +127,8 @@ struct CompileOptions {
 
   std::string StatsFile;
   std::string LLVMOptions;
+  // Non-empty -llvm-options; LLVMOptions also holds driver-generated flags.
+  bool HasUserLLVMOptions = false;
   bool UseBindlessBuffers = false;
   bool UseBindlessImages = false;
   bool EmitZebinVisaSections = false;

@@ -1075,6 +1075,9 @@ fillOptions(const opt::ArgList &ApiOptions,
 
   // Prepare additional llvm options (like finalizer args).
   Opts.LLVMOptions = composeLLVMArgs(ApiOptions, InternalOptions);
+  Opts.HasUserLLVMOptions = llvm::any_of(
+      InternalOptions.getAllArgValues(IGC::options::internal::OPT_llvm_options),
+      [](StringRef Val) { return !Val.trim().empty(); });
 
   return {std::move(Opts)};
 }

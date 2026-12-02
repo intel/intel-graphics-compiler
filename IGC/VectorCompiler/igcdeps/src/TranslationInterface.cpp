@@ -605,6 +605,17 @@ translateBuild(const TC::STB_TranslateInputArgs *InputArgs,
   vc::CompileOptions &Opts = ExpOptions.get();
   adjustOptions(IGCPlatform, InputDataFormatTemp, Opts, Diag, Hash);
 
+  if (Opts.HasUserLLVMOptions && !Opts.IsAheadOfTime) {
+    constexpr const char *Msg =
+        "LLVM options set via -llvm-options are process-wide and may affect "
+        "other compilations running concurrently in the same process";
+    Diag.addWarning(Msg);
+#ifdef NDEBUG
+    // Debug builds already echo the whole build log to stderr.
+    llvm::errs() << "warning: " << Msg << "\n";
+#endif // NDEBUG
+  }
+
   dumpPlatform(Opts, IGCPlatform.getPlatformInfo(), *Dumper);
 
   if (Opts.CPUStr.empty())
