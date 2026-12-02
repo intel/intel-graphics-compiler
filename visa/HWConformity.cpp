@@ -743,10 +743,21 @@ bool HWConformity::fixMathInst(INST_LIST_ITER it, G4_BB *bb) {
     inst->setExecSize(nativeES);
     inst->setOptions(InstOpt_WriteEnable);
 
+    // The predicate is only meaningful for the original (currES, origOpt)
+    // lanes. Running the nativeES-wide math at M0 with it would guard temp
+    // element i with flag bit i instead of the original channel's bit, and
+    // the unpredicated copy-back would write unwritten temp data into
+    // disabled lanes. The math on the temp is harmless (srcs are inf-padded),
+    // so move the predicate onto the copy-back mov instead.
+    G4_Predicate *origPred = inst->getPredicate();
+    if (origPred) {
+      inst->setPredicate(nullptr);
+    }
+
     G4_SrcRegRegion *nSrc =
         builder.createSrcRegRegion(dDcl, builder.getRegionStride1());
     G4_INST *nMov =
-        builder.createMov(currES, dst, nSrc, origOpt, false);
+        builder.createMov(origPred, currES, dst, nSrc, origOpt, false);
     bb->insertAfter(it, nMov);
 
     // Update dst/src0/src1 as it needs further check on other restrictions.
