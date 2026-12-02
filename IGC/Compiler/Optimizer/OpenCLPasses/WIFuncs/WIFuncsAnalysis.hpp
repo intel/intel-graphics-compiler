@@ -63,6 +63,8 @@ public:
   static const llvm::StringRef GET_STAGE_IN_GRID_ORIGIN;
   static const llvm::StringRef GET_STAGE_IN_GRID_SIZE;
   static const llvm::StringRef GET_SYNC_BUFFER;
+  static const llvm::StringRef GET_PROGRAMMATIC_COUNTER_ADDRESS;
+  static const llvm::StringRef GET_PROGRAMMATIC_COUNTER_VALUE;
   static const llvm::StringRef GET_ASSERT_BUFFER;
   static const llvm::StringRef GET_REGION_GROUP_SIZE;
   static const llvm::StringRef GET_REGION_GROUP_WG_COUNT;
@@ -100,6 +102,7 @@ private:
   bool m_hasStageInGridSize = false;
   /// @brief  Marks whether sync buffer is needed by the current function
   bool m_hasSyncBuffer = false;
+  bool m_hasProgrammaticCounter = false;
   /// @brief  Marks whether assert buffer is needed by the current function
   bool m_hasAssertBuffer = false;
   /// @brief Marks whether kernel has stackcalls

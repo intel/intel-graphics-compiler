@@ -330,6 +330,10 @@ KernelArg::ArgType KernelArg::calcArgType(const ImplicitArg &arg) const {
     return KernelArg::ArgType::IMPLICIT_REGION_GROUP_WG_COUNT;
   case ImplicitArg::REGION_GROUP_BARRIER_BUFFER:
     return KernelArg::ArgType::IMPLICIT_REGION_GROUP_BARRIER_BUFFER;
+  case ImplicitArg::PROGRAMMATIC_COUNTER_ADDRESS:
+    return KernelArg::ArgType::IMPLICIT_PROGRAMMATIC_COUNTER_ADDRESS;
+  case ImplicitArg::PROGRAMMATIC_COUNTER_VALUE:
+    return KernelArg::ArgType::IMPLICIT_PROGRAMMATIC_COUNTER_VALUE;
   default:
     return KernelArg::ArgType::NOT_TO_ALLOCATE;
   }
@@ -635,6 +639,8 @@ KernelArgsOrder::KernelArgsOrder(InputType layout) {
         KernelArg::ArgType::IMPLICIT_REGION_GROUP_SIZE,
         KernelArg::ArgType::IMPLICIT_REGION_GROUP_WG_COUNT,
         KernelArg::ArgType::IMPLICIT_REGION_GROUP_BARRIER_BUFFER,
+        KernelArg::ArgType::IMPLICIT_PROGRAMMATIC_COUNTER_ADDRESS,
+        KernelArg::ArgType::IMPLICIT_PROGRAMMATIC_COUNTER_VALUE,
         KernelArg::ArgType::IMPLICIT_BINDLESS_OFFSET,
 
         KernelArg::ArgType::IMPLICIT_IMAGE_HEIGHT,
@@ -751,6 +757,8 @@ KernelArgsOrder::KernelArgsOrder(InputType layout) {
         KernelArg::ArgType::IMPLICIT_REGION_GROUP_SIZE,
         KernelArg::ArgType::IMPLICIT_REGION_GROUP_WG_COUNT,
         KernelArg::ArgType::IMPLICIT_REGION_GROUP_BARRIER_BUFFER,
+        KernelArg::ArgType::IMPLICIT_PROGRAMMATIC_COUNTER_ADDRESS,
+        KernelArg::ArgType::IMPLICIT_PROGRAMMATIC_COUNTER_VALUE,
         KernelArg::ArgType::IMPLICIT_BINDLESS_OFFSET,
 
         KernelArg::ArgType::IMPLICIT_ARG_BUFFER,

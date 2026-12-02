@@ -384,6 +384,10 @@ void Options::parseOptions(const char *opts) {
     UniformWGS = true;
   }
 
+  if (apiOptions.hasArg(OPT_insert_programmatic_wait_common)) {
+    InsertProgrammaticWait = true;
+  }
+
   if (apiOptions.hasArg(OPT_take_global_address_common)) {
     EnableTakeGlobalAddress = true;
   }

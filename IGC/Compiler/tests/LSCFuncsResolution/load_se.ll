@@ -20,12 +20,16 @@ define spir_kernel void @test_lsc(ptr addrspace(1) %base) {
 ; CHECK-LABEL: @test_lsc(
 ; CHECK:    call i32 @llvm.genx.GenISA.LSCLoadWithSideEffects.i32.p1(ptr addrspace(1) [[BASE:%.*]], i32 48, i32 3, i32 1, i32 2)
 ; CHECK:    call i32 @llvm.genx.GenISA.LSCLoad.i32.p1(ptr addrspace(1) [[BASE]], i32 48, i32 3, i32 1, i32 2)
+; CHECK:    call i64 @llvm.genx.GenISA.LSCLoadWithSideEffects.i64.p1(ptr addrspace(1) [[BASE]], i32 {{[0-9]+}}, i32 {{[0-9]+}}, i32 {{[0-9]+}}, i32 {{[0-9]+}})
 ; CHECK:    ret void
 ;
   %1 = call i32 @__builtin_IB_lsc_load_se_global_uint(ptr addrspace(1) %base, i32 12, i32 2)
   %2 = call i32 @__builtin_IB_lsc_load_global_uint(ptr addrspace(1) %base, i32 12, i32 2)
+  %3 = call i64 @__builtin_IB_lsc_load_se_global_ulong(ptr addrspace(1) %base, i32 12, i32 2)
   ret void
 }
+
+declare i64 @__builtin_IB_lsc_load_se_global_ulong(ptr addrspace(1), i32, i32)
 
 declare i32 @__builtin_IB_lsc_load_se_global_uint(ptr addrspace(1), i32, i32)
 declare i32 @__builtin_IB_lsc_load_global_uint(ptr addrspace(1), i32, i32)

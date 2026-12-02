@@ -116,6 +116,10 @@ public:
     REGION_GROUP_WG_COUNT,
     REGION_GROUP_BARRIER_BUFFER,
 
+    // Programmatic dependent launch: counter address (null when not a dependent launch) and the value to wait for
+    PROGRAMMATIC_COUNTER_ADDRESS,
+    PROGRAMMATIC_COUNTER_VALUE,
+
     // BufferBoundsChecking
     BUFFER_SIZE,
 

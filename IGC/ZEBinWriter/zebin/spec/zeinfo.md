@@ -150,6 +150,7 @@ If an attribute is **Required**, it must be present in execution_env. If it's **
 | has_printf_calls | bool | Optional | false | When this value is true, it indicates that the kernel/function itself uses printf calls in its body. |
 | require_assert_buffer | bool | Optional | false | When this value is true, it indicates that the kernel/function itself uses assert buffer in its body. |
 | require_sync_buffer | bool | Optional | false | When this value is true, it indicates that the kernel/function itself uses sync buffer in its body. |
+| require_programmatic_wait | bool | Optional | false | When this value is true, it indicates that the kernel/function contains the programmatic wait built-in: called by the user code, or inserted by the compiler at the start of every kernel when the compilation option `-ze-opt-insert-programmatic-wait` is used. Whether the kernel starts before the preceding kernel has completed is decided by a launch property (the L0 launch descriptor), not by this flag. A kernel that does not contain the wait must not be launched with that descriptor. When it is launched without the descriptor, the runtime passes a null counter address and the wait returns at once. |
 | has_indirect_calls | bool | Optional | false | When this value is true, it indicates that the kernel itself uses indirect calls in its body. |
 | require_disable_eufusion | bool | Optional | false | When this value is true, it indicates that program requires EU fusion disable |
 | indirect_stateless_count | int32 | Optional | 0 | |
@@ -247,6 +248,8 @@ Supported <argument_type> of payload_arguments or per_thread_payload_arguments.
 | printf_buffer | | The address of printf_buffer which holds the printf strings information. |
 | implicit_arg_buffer | int64 | The base address of implicit arg buffer |
 | sync_buffer | int64 | The base address of sync buffer that is the return value of OCL "__builtin_IB_get_sync_buffer" |
+| programmatic_counter_address | int64 | The address of the in order counter that the runtime advances when the preceding kernel completes (64 bit on Xe3p and later, 32 bit on Xe2/Xe3). Null when the kernel is not launched as a dependent launch. Return value of OCL "__builtin_IB_get_programmatic_counter_address" |
+| programmatic_counter_value | int64 | The value that the counter has to reach (counter >= value) before the programmatic wait built-in returns. Return value of OCL "__builtin_IB_get_programmatic_counter_value" |
 | rt_global_buffer | int64 | The base address of rt global buffer that is the return value of OCL "__builtin_IB_intel_get_implicit_dispatch_globals" |
 | assert_buffer | int64 | The base address of assert buffer that is the return value of OCL "__builtin_IB_get_assert_buffer" |
 | indirect_data_pointer | int64 | Pointer to indirect data |

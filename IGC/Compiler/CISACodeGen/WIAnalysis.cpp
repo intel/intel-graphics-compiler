@@ -1848,6 +1848,8 @@ WIAnalysis::WIDependancy WIAnalysisRunner::calculate_dep(const CallInst *inst) {
       GII_id == GenISAIntrinsic::GenISA_getScratchPtr || GII_id == GenISAIntrinsic::GenISA_getRegionGroupSize ||
       GII_id == GenISAIntrinsic::GenISA_getRegionGroupWGCount ||
       GII_id == GenISAIntrinsic::GenISA_getRegionGroupBarrierBufferPtr ||
+      GII_id == GenISAIntrinsic::GenISA_getProgrammaticCounterAddress ||
+      GII_id == GenISAIntrinsic::GenISA_getProgrammaticCounterValue ||
       GII_id == GenISAIntrinsic::GenISA_staticConstantPatchValue ||
       GII_id == GenISAIntrinsic::GenISA_bitcastfromstruct || GII_id == GenISAIntrinsic::GenISA_bitcasttostruct ||
       GII_id == GenISAIntrinsic::GenISA_LSC2DBlockCreateAddrPayload ||
@@ -1913,6 +1915,8 @@ WIAnalysis::WIDependancy WIAnalysisRunner::calculate_dep(const CallInst *inst) {
     case GenISAIntrinsic::GenISA_getRegionGroupSize:
     case GenISAIntrinsic::GenISA_getRegionGroupWGCount:
     case GenISAIntrinsic::GenISA_getRegionGroupBarrierBufferPtr:
+    case GenISAIntrinsic::GenISA_getProgrammaticCounterAddress:
+    case GenISAIntrinsic::GenISA_getProgrammaticCounterValue:
       return ImplicitArgs::getArgDep(GII_id);
     }
 

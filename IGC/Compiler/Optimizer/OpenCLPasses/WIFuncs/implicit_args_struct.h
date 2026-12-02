@@ -28,7 +28,9 @@ struct implicit_args {
   uint32_t enqueued_local_size_x;
   uint32_t enqueued_local_size_y;
   uint32_t enqueued_local_size_z;
-  uint32_t padding1; // Explicit tail padding to 8 bytes; remove if something is added after above member.
+  uint32_t padding1;                     // Explicit padding to 8 bytes before the 64 bit members below.
+  uint64_t programmatic_counter_address; // Null when the kernel is not a dependent launch.
+  uint64_t programmatic_counter_value;
 };
 
 #endif // IMPLICIT_ARGS_STRUCT_H_

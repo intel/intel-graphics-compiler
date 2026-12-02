@@ -619,6 +619,10 @@ bool EstimateFunctionSize::matchImplicitArg(CallInst &CI) {
     matched = true;
   } else if (funcName == GET_SYNC_BUFFER) {
     matched = true;
+  } else if (funcName == GET_PROGRAMMATIC_COUNTER_ADDRESS) {
+    matched = true;
+  } else if (funcName == GET_PROGRAMMATIC_COUNTER_VALUE) {
+    matched = true;
   } else if (funcName == GET_ASSERT_BUFFER) {
     matched = true;
   } else if (funcName == GET_REGION_GROUP_SIZE) {

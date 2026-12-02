@@ -122,19 +122,22 @@ struct ZEFuncAttribEntry {
   uint8_t f_requireAssertBuffer;
   uint8_t f_requireSyncBuffer;
   uint8_t f_hasIndirectCalls;
+  uint8_t f_requireProgrammaticWait;
 
   ZEFuncAttribEntry(uint8_t isKernel, uint8_t isExternal, uint32_t barrierCount,
                     uint32_t privateMemPerThread, uint32_t spillMemPerThread,
                     std::string funcName, uint8_t hasRTCalls,
                     uint8_t hasPrintfCalls, uint8_t requireAssertBuffer,
-                    uint8_t requireSyncBuffer, uint8_t hasIndirectCalls)
+                    uint8_t requireSyncBuffer, uint8_t hasIndirectCalls,
+                    uint8_t requireProgrammaticWait = 0)
       : f_isKernel(isKernel), f_isExternal(isExternal),
         f_BarrierCount(barrierCount),
         f_privateMemPerThread(privateMemPerThread),
         f_spillMemPerThread(spillMemPerThread), f_name(std::move(funcName)),
         f_hasRTCalls(hasRTCalls), f_hasPrintfCalls(hasPrintfCalls),
         f_requireAssertBuffer(requireAssertBuffer), f_requireSyncBuffer(requireSyncBuffer),
-        f_hasIndirectCalls(hasIndirectCalls) {}
+        f_hasIndirectCalls(hasIndirectCalls),
+        f_requireProgrammaticWait(requireProgrammaticWait) {}
 };
 
 /// ZEHostAccessEntry - A host access entry that will later be transformed to ZE

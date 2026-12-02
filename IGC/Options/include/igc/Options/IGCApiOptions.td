@@ -75,6 +75,10 @@ defm fp64_gen_conv_emu : CommonFlag<"fp64-gen-conv-emu">;
 defm static_profile_guided_trimming : CommonFlag<"static-profile-guided-trimming">,
   HelpText<"Enable static analysis in the kernel trimming.">;
 
+// -cl-intel-insert-programmatic-wait, -ze-opt-insert-programmatic-wait
+defm insert_programmatic_wait : CommonFlag<"insert-programmatic-wait">,
+  HelpText<"Insert the programmatic wait at the start of every kernel that does not call it, so that the kernel can be launched as a dependent launch without changes in its code. A kernel that is not launched as a dependent launch is not delayed.">;
+
 // }} Backend API options
 
 // API options from source translation {{

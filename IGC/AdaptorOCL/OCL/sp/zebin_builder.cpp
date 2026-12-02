@@ -436,6 +436,7 @@ void ZEBinaryBuilder::addKernelExecEnv(const SOpenCLKernelInfo &annotations, zeI
   env.has_printf_calls = annotations.m_executionEnvironment.HasPrintfCalls;
   env.require_assert_buffer = annotations.m_executionEnvironment.RequireAssertBuffer;
   env.require_sync_buffer = annotations.m_executionEnvironment.RequireSyncBuffer;
+  env.require_programmatic_wait = annotations.m_executionEnvironment.RequireProgrammaticWait;
   env.has_indirect_calls = annotations.m_executionEnvironment.HasIndirectCalls;
   env.require_disable_eufusion = annotations.m_executionEnvironment.RequireDisableEUFusion;
   env.indirect_stateless_count = annotations.m_executionEnvironment.IndirectStatelessCount;
@@ -485,6 +486,7 @@ void ZEBinaryBuilder::addFunctionExecEnv(const SOpenCLKernelInfo &annotations,
   env.has_printf_calls = zeFuncAttr.f_hasPrintfCalls;
   env.require_assert_buffer = zeFuncAttr.f_requireAssertBuffer;
   env.require_sync_buffer = zeFuncAttr.f_requireSyncBuffer;
+  env.require_programmatic_wait = zeFuncAttr.f_requireProgrammaticWait;
   env.has_indirect_calls = zeFuncAttr.f_hasIndirectCalls;
 }
 

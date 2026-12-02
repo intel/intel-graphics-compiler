@@ -10300,6 +10300,8 @@ void EmitPass::EmitGenIntrinsicMessage(llvm::GenIntrinsicInst *inst) {
   case GenISAIntrinsic::GenISA_getSyncBuffer:
   case GenISAIntrinsic::GenISA_getRtGlobalBufferPtr:
   case GenISAIntrinsic::GenISA_getAssertBufferPtr:
+  case GenISAIntrinsic::GenISA_getProgrammaticCounterAddress:
+  case GenISAIntrinsic::GenISA_getProgrammaticCounterValue:
   case GenISAIntrinsic::GenISA_getRegionGroupBarrierBufferPtr:
     emitImplicitArgIntrinsic(inst);
     break;

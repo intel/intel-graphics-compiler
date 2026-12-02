@@ -139,6 +139,8 @@ enum LSC_STCC {
 // Same message as __builtin_IB_lsc_load_global_uint, but modelled as having side effects, so
 // the load is never hoisted, CSEd or dropped. For polling loops that must re-issue it.
 uint __builtin_IB_lsc_load_se_global_uint(const __global uint *base, int immElemOff, enum LSC_LDCC cacheOpt); // D32V1
+ulong __builtin_IB_lsc_load_se_global_ulong(const __global ulong *base, int immElemOff,
+                                            enum LSC_LDCC cacheOpt); // D64V1
 
 #ifdef cl_intel_pvc_lsc_validation
 ///////////////////////////////////////////////////////////////////////

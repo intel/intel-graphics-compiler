@@ -933,6 +933,8 @@ static int BuildOptionsAreValid(const std::string &options, std::string &exceptS
                0) || // used to enable IEEE float exception trap
               (strcmp(pParam, "-cl-intel-disable-sendwarwa") == 0) ||
               (strcmp(pParam, "-ze-opt-disable-sendwarwa") == 0) ||
+              (strcmp(pParam, "-cl-intel-insert-programmatic-wait") == 0) ||
+              (strcmp(pParam, "-ze-opt-insert-programmatic-wait") == 0) ||
               (strcmp(pParam, "-cl-intel-static-profile-guided-trimming") ==
                0) || // used to enable profile-guided trimming
               (strcmp(pParam, "-ze-opt-static-profile-guided-trimming") ==

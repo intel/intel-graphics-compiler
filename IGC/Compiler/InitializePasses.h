@@ -147,6 +147,7 @@ void initializePrivateMemoryUsageAnalysisLPMPass(llvm::PassRegistry &);
 void initializeProcessFuncAttributesLPMPass(llvm::PassRegistry &);
 void initializeProcessBuiltinMetaDataLPMPass(llvm::PassRegistry &);
 void initializeInsertDummyKernelForSymbolTableLPMPass(llvm::PassRegistry &);
+void initializeInsertProgrammaticWaitLPMPass(llvm::PassRegistry &);
 void initializeCleanupIndirectlyReferencedFunctionsLPMPass(llvm::PassRegistry &);
 void initializeProgramScopeConstantAnalysisLPMPass(llvm::PassRegistry &);
 void initializeProgramScopeConstantResolutionLPMPass(llvm::PassRegistry &);

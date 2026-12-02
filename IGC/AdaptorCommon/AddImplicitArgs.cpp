@@ -655,6 +655,8 @@ void BuiltinCallGraphAnalysis::writeBackAllIntoMetaData(const ImplicitArgumentDe
     // also for stack calls, which read the pointers from the implicit arg buffer.
     if (argId == ImplicitArg::SYNC_BUFFER)
       pCtx->getModuleMetaData()->FuncMD[f].requireSyncBuffer = true;
+    if (argId == ImplicitArg::PROGRAMMATIC_COUNTER_ADDRESS)
+      pCtx->getModuleMetaData()->FuncMD[f].requireProgrammaticWait = true;
     if (argId == ImplicitArg::ASSERT_BUFFER_POINTER)
       pCtx->getModuleMetaData()->FuncMD[f].requireAssertBuffer = true;
     if (!isEntry && ImplicitArgs::hasIntrinsicSupport(argId) && !needImplicitArgs) {

@@ -407,6 +407,7 @@ enum class ShaderTypeMD
         bool hasDPAS = false;
         bool requireAssertBuffer = false;
         bool requireSyncBuffer = false;
+        bool requireProgrammaticWait = false;
         bool hasIndirectCalls = false;
 
         // Analysis result of if there are non-kernel-argument ld/st in the kernel

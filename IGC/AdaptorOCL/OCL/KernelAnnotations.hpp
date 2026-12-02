@@ -93,6 +93,7 @@ struct ExecutionEnvironment {
   bool HasPrintfCalls = false;
   bool RequireAssertBuffer = false;
   bool RequireSyncBuffer = false;
+  bool RequireProgrammaticWait = false;
   bool HasIndirectCalls = false;
   bool HasStackCalls = false;
   bool RequireDisableEUFusion = false;

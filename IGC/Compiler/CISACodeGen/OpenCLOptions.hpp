@@ -146,6 +146,8 @@ public:
   bool CorrectlyRoundedSqrt = false;
   bool NoSubgroupIFP = false;
   bool UniformWGS = false;
+  // Insert the programmatic wait at the start of every kernel that does not call it.
+  bool InsertProgrammaticWait = false;
   bool EnableTakeGlobalAddress = false;
   bool IsLibraryCompilation = false;
   uint32_t LibraryCompileSIMDSize = 0;

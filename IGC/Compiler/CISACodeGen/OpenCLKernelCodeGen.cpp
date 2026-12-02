@@ -734,6 +734,16 @@ bool COpenCLKernel::CreateZEPayloadArguments(IGC::KernelArg *kernelArg, uint pay
                                                      zebin::PreDefinedAttrGetter::ArgType::region_group_wg_count,
                                                      payloadPosition, kernelArg->getSize());
     break;
+  case KernelArg::ArgType::IMPLICIT_PROGRAMMATIC_COUNTER_ADDRESS:
+    zebin::ZEInfoBuilder::addPayloadArgumentImplicit(m_kernelInfo.m_zePayloadArgs,
+                                                     zebin::PreDefinedAttrGetter::ArgType::programmatic_counter_address,
+                                                     payloadPosition, kernelArg->getSize());
+    break;
+  case KernelArg::ArgType::IMPLICIT_PROGRAMMATIC_COUNTER_VALUE:
+    zebin::ZEInfoBuilder::addPayloadArgumentImplicit(m_kernelInfo.m_zePayloadArgs,
+                                                     zebin::PreDefinedAttrGetter::ArgType::programmatic_counter_value,
+                                                     payloadPosition, kernelArg->getSize());
+    break;
   case KernelArg::ArgType::IMPLICIT_REGION_GROUP_BARRIER_BUFFER:
     zebin::ZEInfoBuilder::addPayloadArgumentImplicit(m_kernelInfo.m_zePayloadArgs,
                                                      zebin::PreDefinedAttrGetter::ArgType::region_group_barrier_buffer,
@@ -2108,6 +2118,7 @@ void COpenCLKernel::FillKernel(SIMDMode simdMode) {
     m_kernelInfo.m_executionEnvironment.HasPrintfCalls = funcMD.hasPrintfCalls;
     m_kernelInfo.m_executionEnvironment.RequireAssertBuffer = funcMD.requireAssertBuffer;
     m_kernelInfo.m_executionEnvironment.RequireSyncBuffer = funcMD.requireSyncBuffer;
+    m_kernelInfo.m_executionEnvironment.RequireProgrammaticWait = funcMD.requireProgrammaticWait;
     m_kernelInfo.m_executionEnvironment.HasIndirectCalls = funcMD.hasIndirectCalls;
   }
   m_kernelInfo.m_executionEnvironment.HasBindlessImageRead = ModMD->HasBindlessImageRead;

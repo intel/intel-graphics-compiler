@@ -124,6 +124,7 @@ private:
   /// @param  CI The call instruction.
   /// @return A value representing the sync buffer
   llvm::Value *getSyncBufferPtr(llvm::CallInst &CI);
+  llvm::Value *getProgrammaticCounterArg(llvm::CallInst &CI, ImplicitArg::ArgType argType);
 
   /// @brief  Resolves get_assert_buffer().
   ///         Adds the appropriate sequence of code before the given call instruction
@@ -226,6 +227,8 @@ private:
   IGC::CodeGenContext *m_ctx = nullptr;
   std::map<llvm::GenISAIntrinsic::ID, llvm::Instruction *> usedIntrinsicsMap;
   llvm::Value *BuildLoadInst(llvm::CallInst &CI, unsigned int Offset, llvm::Type *DataType);
+  // i1: the implicit args buffer declares (struct_size) a size that covers the programmatic counter fields.
+  llvm::Value *hasProgrammaticCounterFields(llvm::CallInst &CI, llvm::IRBuilder<> &Builder);
   llvm::Value *getIntrinsicCall(llvm::Function *F, llvm::GenISAIntrinsic::ID IntrinsicID, llvm::Type *DataType);
 };
 } // namespace IGC

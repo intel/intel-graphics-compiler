@@ -305,6 +305,20 @@ inline bool isDebugOrPseudoInst(const llvm::Instruction &I) {
 #endif
 }
 
+// The first instruction of BB that is not a PHI, a debug instruction or (in the entry block) an alloca, nullptr if
+// there is none. BasicBlock::getFirstNonPHIOrDbgOrAlloca is not usable across versions: it returns an iterator in
+// LLVM 16 (as seen in the Linux build) and it does not exist in LLVM 24. So one implementation is used for every
+// version.
+inline llvm::Instruction *getFirstNonPHIOrDbgOrAlloca(llvm::BasicBlock *BB) {
+  const bool SkipAllocas = BB->isEntryBlock();
+  for (llvm::Instruction &I : *BB) {
+    if (llvm::isa<llvm::PHINode>(I) || isDebugOrPseudoInst(I) || (SkipAllocas && llvm::isa<llvm::AllocaInst>(I)))
+      continue;
+    return &I;
+  }
+  return nullptr;
+}
+
 inline bool comesBefore(llvm::Instruction *A, llvm::Instruction *B) { return A->comesBefore(B); }
 
 // On LLVM < 22, debug intrinsics  appear in the

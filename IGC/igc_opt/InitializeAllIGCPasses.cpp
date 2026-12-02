@@ -158,6 +158,7 @@ void initializeAllIGCPasses(llvm::PassRegistry &Registry) {
   initializeProcessBuiltinMetaDataLPMPass(Registry);
   initializePromoteConstantStructsPass(Registry);
   initializeInsertDummyKernelForSymbolTableLPMPass(Registry);
+  initializeInsertProgrammaticWaitLPMPass(Registry);
   initializeCleanupIndirectlyReferencedFunctionsLPMPass(Registry);
   initializeProgramScopeConstantAnalysisLPMPass(Registry);
   initializeProgramScopeConstantResolutionLPMPass(Registry);

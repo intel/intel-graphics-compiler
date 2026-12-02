@@ -104,6 +104,7 @@ SPDX-License-Identifier: MIT
 #include "Compiler/Optimizer/OpenCLPasses/DisableInlining/DisableInlining.h"
 #include "Compiler/Optimizer/OpenCLPasses/DropTargetFunctions/DropTargetFunctions.h"
 #include "Compiler/Optimizer/OpenCLPasses/KernelFunctionCloning/KernelFunctionCloning.h"
+#include "Compiler/Optimizer/OpenCLPasses/InsertProgrammaticWait/InsertProgrammaticWait.hpp"
 #include "Compiler/Optimizer/OpenCLPasses/NontemporalLoadsAndStoresInAssert/NontemporalLoadsAndStoresInAssert.hpp"
 #include "Compiler/Optimizer/OpenCLPasses/HandleDevicelibAssert/HandleDevicelibAssert.hpp"
 #include "Compiler/Optimizer/OpenCLPasses/StackOverflowDetection/StackOverflowDetection.hpp"
@@ -363,6 +364,14 @@ static void CommonOCLBasedPasses(OpenCLProgramContext *pContext) {
 
   // Clone kernel function being used as user function.
   IGC_ADD_PASS(npm, lpm, KernelFunctionCloningNPM(), createKernelFunctionCloningPass());
+
+  // Kernels become dependent launch ready without changes in their code. It has to run after the kernel cloning (only
+  // the kernels get the wait, not the kernel clones used as functions) and before the built-ins are imported (the call
+  // gets its definition from them), so that the implicit arguments of the counter are added as for a hand written
+  // wait.
+  if (pContext->m_Options.InsertProgrammaticWait) {
+    IGC_ADD_PASS_AUTO(npm, lpm, InsertProgrammaticWait);
+  }
 
   IGC_ADD_PASS(npm, lpm, CorrectlyRoundedDivSqrtNPM(shouldForceCR, false),
                new CorrectlyRoundedDivSqrtLPM(shouldForceCR, false));

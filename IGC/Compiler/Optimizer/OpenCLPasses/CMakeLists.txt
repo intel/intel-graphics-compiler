@@ -30,6 +30,7 @@ add_subdirectory(GenericAddressResolution)
 add_subdirectory(HandleDevicelibAssert)
 add_subdirectory(Image3dToImage2darray)
 add_subdirectory(ImageFuncs)
+add_subdirectory(InsertProgrammaticWait)
 add_subdirectory(JointMatrixFuncsResolutionPass)
 add_subdirectory(KernelArgs)
 add_subdirectory(KernelFunctionCloning)
@@ -108,6 +109,7 @@ set(IGC_BUILD__SRC__Optimizer_OpenCLPasses_All
     ${IGC_BUILD__SRC__OpenCLPasses_HandleDevicelibAssert}
     ${IGC_BUILD__SRC__OpenCLPasses_Image3dToImage2darray}
     ${IGC_BUILD__SRC__OpenCLPasses_ImageFuncs}
+    ${IGC_BUILD__SRC__OpenCLPasses_InsertProgrammaticWait}
     ${IGC_BUILD__SRC__OpenCLPasses_JointMatrixFuncsResolutionPass}
     ${IGC_BUILD__SRC__OpenCLPasses_KernelArgs}
     ${IGC_BUILD__SRC__OpenCLPasses_KernelFunctionCloning}
@@ -184,6 +186,7 @@ set(IGC_BUILD__HDR__Optimizer_OpenCLPasses_All
     ${IGC_BUILD__HDR__OpenCLPasses_HandleDevicelibAssert}
     ${IGC_BUILD__HDR__OpenCLPasses_Image3dToImage2darray}
     ${IGC_BUILD__HDR__OpenCLPasses_ImageFuncs}
+    ${IGC_BUILD__HDR__OpenCLPasses_InsertProgrammaticWait}
     ${IGC_BUILD__HDR__OpenCLPasses_JointMatrixFuncsResolutionPass}
     ${IGC_BUILD__HDR__OpenCLPasses_KernelArgs}
     ${IGC_BUILD__HDR__OpenCLPasses_KernelFunctionCloning}
@@ -261,6 +264,7 @@ set(IGC_BUILD_Compiler_OpenCLPasses_Groups
     Compiler__OpenCLPasses_HandleDevicelibAssert
     Compiler__OpenCLPasses_Image3dToImage2darray
     Compiler__OpenCLPasses_ImageFuncs
+    Compiler__OpenCLPasses_InsertProgrammaticWait
     Compiler__OpenCLPasses_KernelArgs
     Compiler__OpenCLPasses_KernelFunctionCloning
     Compiler__OpenCLPasses_BufferBoundsChecking

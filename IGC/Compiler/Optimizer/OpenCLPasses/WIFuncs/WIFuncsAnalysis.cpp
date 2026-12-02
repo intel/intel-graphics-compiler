@@ -47,6 +47,9 @@ const llvm::StringRef WIFuncsAnalysis::GET_ENQUEUED_LOCAL_SIZE = "__builtin_IB_g
 const llvm::StringRef WIFuncsAnalysis::GET_STAGE_IN_GRID_ORIGIN = "__builtin_IB_get_stage_in_grid_origin";
 const llvm::StringRef WIFuncsAnalysis::GET_STAGE_IN_GRID_SIZE = "__builtin_IB_get_stage_in_grid_size";
 const llvm::StringRef WIFuncsAnalysis::GET_SYNC_BUFFER = "__builtin_IB_get_sync_buffer";
+const llvm::StringRef WIFuncsAnalysis::GET_PROGRAMMATIC_COUNTER_ADDRESS =
+    "__builtin_IB_get_programmatic_counter_address";
+const llvm::StringRef WIFuncsAnalysis::GET_PROGRAMMATIC_COUNTER_VALUE = "__builtin_IB_get_programmatic_counter_value";
 const llvm::StringRef WIFuncsAnalysis::GET_ASSERT_BUFFER = "__builtin_IB_get_assert_buffer";
 const llvm::StringRef WIFuncsAnalysis::GET_REGION_GROUP_SIZE = "__builtin_IB_get_region_group_size";
 const llvm::StringRef WIFuncsAnalysis::GET_REGION_GROUP_WG_COUNT = "__builtin_IB_get_region_group_wg_count";
@@ -87,6 +90,7 @@ bool WIFuncsAnalysis::runOnFunction(Function &F) {
   m_hasStageInGridOrigin = false;
   m_hasStageInGridSize = false;
   m_hasSyncBuffer = false;
+  m_hasProgrammaticCounter = false;
   m_hasAssertBuffer = false;
   m_hasStackCalls = false;
   m_hasRegionGroupSize = false;
@@ -174,6 +178,10 @@ bool WIFuncsAnalysis::runOnFunction(Function &F) {
   if (m_hasSyncBuffer) {
     implicitArgs.push_back(ImplicitArg::SYNC_BUFFER);
   }
+  if (m_hasProgrammaticCounter) {
+    implicitArgs.push_back(ImplicitArg::PROGRAMMATIC_COUNTER_ADDRESS);
+    implicitArgs.push_back(ImplicitArg::PROGRAMMATIC_COUNTER_VALUE);
+  }
   if (m_hasAssertBuffer) {
     implicitArgs.push_back(ImplicitArg::ASSERT_BUFFER_POINTER);
   }
@@ -230,6 +238,8 @@ void WIFuncsAnalysis::visitCallInst(CallInst &CI) {
     m_hasStageInGridSize = true;
   } else if (funcName == GET_SYNC_BUFFER) {
     m_hasSyncBuffer = true;
+  } else if (funcName == GET_PROGRAMMATIC_COUNTER_ADDRESS || funcName == GET_PROGRAMMATIC_COUNTER_VALUE) {
+    m_hasProgrammaticCounter = true;
   } else if (funcName == GET_ASSERT_BUFFER) {
     m_hasAssertBuffer = true;
   } else if (funcName == GET_REGION_GROUP_SIZE) {

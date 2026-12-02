@@ -4852,6 +4852,11 @@ bool __attribute__((overloadable)) __attribute__((const)) __spirv_BuiltInDeviceB
 
 #endif // defined(cl_intel_concurrent_dispatch)
 
+// SPV_INTEL_programmatic_dependent_launch (POC)
+// Blocks until the preceding kernel has completed and its writes are visible. Returns at once when the kernel
+// is not launched as a dependent launch.
+void __attribute__((overloadable)) __spirv_ProgrammaticWaitINTEL();
+
 #ifndef NAMED_BARRIER_STRUCT_TYPE
 #define NAMED_BARRIER_STRUCT_TYPE
 typedef struct {

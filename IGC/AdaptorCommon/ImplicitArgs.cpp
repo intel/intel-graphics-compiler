@@ -156,6 +156,13 @@ static const std::vector<ImplicitArg> IMPLICIT_ARGS = {
                 WIAnalysis::UNIFORM_GLOBAL, 1, ImplicitArg::ALIGN_PTR, false,
                 GenISAIntrinsic::GenISA_getRegionGroupBarrierBufferPtr),
 
+    ImplicitArg(ImplicitArg::PROGRAMMATIC_COUNTER_ADDRESS, "programmaticCounterAddress", ImplicitArg::GLOBALPTR,
+                WIAnalysis::UNIFORM_GLOBAL, 1, ImplicitArg::ALIGN_PTR, false,
+                GenISAIntrinsic::GenISA_getProgrammaticCounterAddress),
+    ImplicitArg(ImplicitArg::PROGRAMMATIC_COUNTER_VALUE, "programmaticCounterValue", ImplicitArg::LONG,
+                WIAnalysis::UNIFORM_GLOBAL, 1, ImplicitArg::ALIGN_QWORD, false,
+                GenISAIntrinsic::GenISA_getProgrammaticCounterValue),
+
     // BufferBoundsChecking
     ImplicitArg(ImplicitArg::BUFFER_SIZE, "bufferSize", ImplicitArg::LONG, WIAnalysis::UNIFORM_GLOBAL, 1,
                 ImplicitArg::ALIGN_QWORD, true),

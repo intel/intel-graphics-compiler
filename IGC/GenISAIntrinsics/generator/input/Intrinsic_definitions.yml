@@ -12898,6 +12898,24 @@ intrinsics:
         attributes:
             - !AttributeID "NoUnwind"
     - !<IntrinsicDefinition>
+        name: "GenISA_getProgrammaticCounterAddress"
+        comment: "Get programmatic_counter_address implicit argument (null when not a dependent launch)"
+        return_definition: !<ReturnDefinition>
+            type_definition: *p_any_
+            comment: "result"
+        arguments: []
+        attributes:
+            - !AttributeID "NoUnwind"
+    - !<IntrinsicDefinition>
+        name: "GenISA_getProgrammaticCounterValue"
+        comment: "Get programmatic_counter_value implicit argument"
+        return_definition: !<ReturnDefinition>
+            type_definition: *i64
+            comment: "result"
+        arguments: []
+        attributes:
+            - !AttributeID "NoUnwind"
+    - !<IntrinsicDefinition>
         name: "GenISA_getRegionGroupSize"
         comment: "Get region_group_size implicit argument"
         return_definition: !<ReturnDefinition>

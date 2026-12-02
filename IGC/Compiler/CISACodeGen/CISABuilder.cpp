@@ -5751,10 +5751,11 @@ void CEncoder::CreateFuncAttributeTable(VISAKernel *pMainKernel, GenXFunctionGro
     uint8_t requireAssertBuffer = (uint8_t)modMD->FuncMD[F].requireAssertBuffer;
     uint8_t requireSyncBuffer = (uint8_t)modMD->FuncMD[F].requireSyncBuffer;
     uint8_t hasIndirectCalls = (uint8_t)modMD->FuncMD[F].hasIndirectCalls;
+    uint8_t requireProgrammaticWait = (uint8_t)modMD->FuncMD[F].requireProgrammaticWait;
 
     attrs.emplace_back((uint8_t)isKernel, isExternal, barrierCount, privateMemPerThread, spillMemPerThread,
                        F->getName().str(), hasRTCalls, hasPrintfCalls, requireAssertBuffer, requireSyncBuffer,
-                       hasIndirectCalls);
+                       hasIndirectCalls, requireProgrammaticWait);
   }
 }
 
