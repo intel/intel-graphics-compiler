@@ -13,6 +13,7 @@
 target datalayout = "e-p:64:64:64-i16:16:16-i32:32:32-n8:16:32"
 target triple = "spir64-unknown-unknown"
 
+; The offset is not a multiple of 4; block.
 ; CHECK-LABEL: define i16 @align2(
 ; DISABLED-NOT: call i16 @llvm.genx.GenISA.PredicatedLoad
 ; DISABLED: call <2 x i16> @llvm.genx.GenISA.PredicatedLoad.v2i16.p1.v2i16(ptr addrspace(1) {{.*}}, i64 2, i1 %pred, <2 x i16> zeroinitializer)
@@ -25,7 +26,7 @@ define i16 @align2(ptr addrspace(1) %base, i1 %pred) {
 entry:
   %lane = call i16 @llvm.genx.GenISA.simdLaneId()
   %index = zext i16 %lane to i64
-  %offset = shl i64 %index, 1
+  %offset = mul i64 %index, 3
   %src = getelementptr i16, ptr addrspace(1) %base, i64 %offset
   %next = getelementptr i16, ptr addrspace(1) %src, i64 1
   %a = call i16 @llvm.genx.GenISA.PredicatedLoad.i16.p1.i16(ptr addrspace(1) %src, i64 2, i1 %pred, i16 0)
@@ -133,7 +134,7 @@ entry:
   ret i16 %r
 }
 
-; 2x reduction in messages is not profitable, block.
+; 2x reduction in messages is not profitable + offset not a multiple of 4, block.
 ; CHECK-LABEL: define i16 @words4(
 ; DISABLED: load <4 x i16>, ptr addrspace(1) %src, align 2
 ; ENABLED-NOT: load <4 x i16>
@@ -142,7 +143,7 @@ define i16 @words4(ptr addrspace(1) %base) {
 entry:
   %lane = call i16 @llvm.genx.GenISA.simdLaneId()
   %index = zext i16 %lane to i64
-  %offset = shl i64 %index, 2
+  %offset = mul i64 %index, 3
   %src = getelementptr i16, ptr addrspace(1) %base, i64 %offset
   %p1 = getelementptr i16, ptr addrspace(1) %src, i64 1
   %p2 = getelementptr i16, ptr addrspace(1) %src, i64 2
