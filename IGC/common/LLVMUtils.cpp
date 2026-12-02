@@ -568,7 +568,8 @@ void displayAllPasses(const Pass *P) { displayAllPasses(P->getPassName().str());
 // Manager pipeline named `pmName`) should be skipped. Reuses the same machinery as
 // the legacy path (toggles, ShaderPassDisable, ShaderDisableOptPassesAfter,
 // ShaderDumpTranslationOnly, ShaderDisplayAllPassesNames) so the behavior matches.
-bool shouldSkipPassNewPM(CodeGenContext *ctx, llvm::StringRef passName, llvm::StringRef pmName) {
+bool shouldSkipPassNewPM(CodeGenContext *ctx, llvm::StringRef passName, llvm::StringRef displayName,
+                         llvm::StringRef pmName) {
   if (IGC_IS_FLAG_ENABLED(ShaderDumpTranslationOnly))
     return true;
 
@@ -596,15 +597,18 @@ bool shouldSkipPassNewPM(CodeGenContext *ctx, llvm::StringRef passName, llvm::St
     // Parse Flag Input once in PassDisableConfig constructor
     static PassDisableConfig pdc;
     const std::string currentPassName = passName.str();
-
-    auto result = pdc.passesOccuranceCount.try_emplace(currentPassName, 1);
-    if (!result.second) {
-      result.first->second += 1;
-    }
+    ++pdc.passesOccuranceCount[currentPassName];
 
     const SkipCommand *skippedByCommand = findApplicableSkipCommand(pdc, currentPassName);
+    if (!displayName.empty() && displayName != passName) {
+      const std::string alias = displayName.str();
+      ++pdc.passesOccuranceCount[alias];
+      if (!skippedByCommand)
+        skippedByCommand = findApplicableSkipCommand(pdc, alias);
+    }
     if (skippedByCommand) {
-      displaySkippedPass(pdc, currentPassName, skippedByCommand);
+      displaySkippedPass(pdc, skippedByCommand->name.empty() ? currentPassName : skippedByCommand->name,
+                         skippedByCommand);
       ctx->GetPassCounter()++;
       pdc.passCount++;
       return true;
