@@ -6,7 +6,8 @@
 ;
 ;============================ end_copyright_notice =============================
 ; REQUIRES: regkeys
-; RUN: igc_opt --regkey EnablePrivMemNewSOATranspose=0 --igc-private-mem-resolution -S < %s 2>&1 | FileCheck %s
+; OpenCL private memory uses the scratch surface (SOA layout) only on Xe-HPC and later.
+; RUN: igc_opt --platformbmg --regkey EnablePrivMemNewSOATranspose=0 --igc-private-mem-resolution -S < %s 2>&1 | FileCheck %s
 
 ; reduced from the following:
 ; int a[1000];

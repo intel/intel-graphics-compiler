@@ -6,17 +6,26 @@
 ;
 ;============================ end_copyright_notice =============================
 
-; RUN: igc_opt --opaque-pointers -igc-priv-mem-to-reg -S < %s 2>&1 | FileCheck %s
+; RUN: igc_opt --opaque-pointers -igc-priv-mem-to-reg -S < %s 2>&1 | FileCheck %s --check-prefixes=CHECK,FP64
+; RUN: igc_opt --opaque-pointers --platformdg2 -igc-priv-mem-to-reg -S < %s 2>&1 | FileCheck %s --check-prefixes=CHECK,NOFP64
 
-; This test verified that mismatch is detected and transpose is not applied.
+; The array is nested in a one-element struct. A <2 x i32> load at the byte
+; offset of element 16 covers that whole double lane, so it is not a mismatch:
+; the alloca is promoted and the load becomes a bitcast of the lane.
+; DG2 has no FP64, so double is not a native type and the alloca is not promoted.
 
 %g = type { [17 x double] }
 
 define void @test() {
 ; CHECK-LABEL: @test(
-; CHECK: alloca %g, align 8
-; CHECK: getelementptr i8, ptr %a, i32 128
-; CHECK: load <2 x i32>, ptr %b, align 8
+; FP64: [[A:%.*]] = alloca <17 x double>, align 256
+; FP64: [[V:%.*]] = load <17 x double>, ptr [[A]], align 256
+; FP64: [[E:%.*]] = extractelement <17 x double> [[V]], i32 16
+; FP64: bitcast double [[E]] to i64
+; FP64: bitcast i64 {{%.*}} to <2 x i32>
+; NOFP64: alloca %g, align 8
+; NOFP64: getelementptr i8, ptr %a, i32 128
+; NOFP64: load <2 x i32>, ptr %b, align 8
 ; CHECK: ret void
 
   %a = alloca %g, align 8, !uniform !4

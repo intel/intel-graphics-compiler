@@ -24,5 +24,5 @@ define i32 @foo() nounwind {
 
 ;CHECK: !{!"implicitArgInfoList"
 ;CHECK: !{!"argId", i32 0}
-;CHECK: !{!"argId", i32 1}
+;CHECK: !{!"argId", i32 2}
 ;CHECK: !{!"argId", i32 3}

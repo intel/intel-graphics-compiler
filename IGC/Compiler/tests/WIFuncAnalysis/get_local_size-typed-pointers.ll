@@ -23,6 +23,6 @@ define i32 @foo(i32 %dim) nounwind {
 
 ;CHECK: !{!"implicitArgInfoList"
 ;CHECK: !{!"argId", i32 0}
-;CHECK: !{!"argId", i32 1}
+;CHECK: !{!"argId", i32 2}
 ;CHECK: !{!"argId", i32 6}
 

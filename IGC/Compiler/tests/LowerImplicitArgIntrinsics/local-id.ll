@@ -18,7 +18,8 @@
 
 define spir_func void @test(i32 addrspace(1)* %dst, <8 x i32> %r0, <8 x i32> %payloadHeader, i16 %localIdX, i16 %localIdY, i16 %localIdZ, i8* %privateBase, i32 %bufferOffset) #0 {
 ; CHECK:  entry:
-; CHECK:    [[TMP0:%.*]] = call i16 @llvm.genx.GenISA.simdLaneId.i16()
+; CHECK:    [[SIMD:%.*]] = call i32 @llvm.genx.GenISA.simdSize.i32()
+; CHECK:    [[LANE:%.*]] = call i16 @llvm.genx.GenISA.simdLaneId.i16()
 ; CHECK-TYPED:    [[DST_ADDR:%.*]] = alloca i32 addrspace(1)*
 ; CHECK-OPAQUE:    [[DST_ADDR:%.*]] = alloca ptr addrspace(1)
 ; CHECK:    [[X:%.*]] = alloca i32
@@ -26,48 +27,83 @@ define spir_func void @test(i32 addrspace(1)* %dst, <8 x i32> %r0, <8 x i32> %pa
 ; CHECK:    [[Z:%.*]] = alloca i32
 ; CHECK-TYPED:    store i32 addrspace(1)* [[DST:%.*]], i32 addrspace(1)** [[DST_ADDR]]
 ; CHECK-OPAQUE:    store ptr addrspace(1) [[DST:%.*]], ptr [[DST_ADDR]]
-; CHECK-TYPED:    [[TMP1:%.*]] = call i32 addrspace(1)* @llvm.genx.GenISA.GetLocalIdBufferPtr.p1i32()
-; CHECK-OPAQUE:    [[TMP1:%.*]] = call ptr addrspace(1) @llvm.genx.GenISA.GetLocalIdBufferPtr.p1()
-; CHECK-TYPED:    [[TMP2:%.*]] = ptrtoint i32 addrspace(1)* [[TMP1]] to i64
-; CHECK-OPAQUE:    [[TMP2:%.*]] = ptrtoint ptr addrspace(1) [[TMP1]] to i64
-; CHECK:    [[TMP3:%.*]] = mul i16 [[TMP0]], 6
-; CHECK:    [[TMP4:%.*]] = zext i16 [[TMP3]] to i64
-; CHECK:    [[TMP5:%.*]] = add i64 [[TMP4]], [[TMP2]]
-; CHECK-TYPED:    [[TMP6:%.*]] = inttoptr i64 [[TMP5]] to i16 addrspace(1)*
-; CHECK-OPAQUE:    [[TMP6:%.*]] = inttoptr i64 [[TMP5]] to ptr addrspace(1)
-; CHECK-TYPED:    [[TMP7:%.*]] = load i16, i16 addrspace(1)* [[TMP6]]
-; CHECK-OPAQUE:    [[TMP7:%.*]] = load i16, ptr addrspace(1) [[TMP6]]
-; CHECK:    [[EXT1:%.*]] = zext i16 [[TMP7]] to i32
+;
+; Local ID X: table pointer from implicit args (offset 72), per-thread block of
+; max(simd, 16) * 6 bytes, X component at offset 0.
+; CHECK:    [[CMP_X:%.*]] = icmp sgt i32 [[SIMD]], 16
+; CHECK:    [[GRF_X:%.*]] = select i1 [[CMP_X]], i32 [[SIMD]], i32 16
+; CHECK-TYPED:    [[TBL_X:%.*]] = load <1 x i64>, <1 x i64> addrspace(5)* inttoptr (i64 72 to <1 x i64> addrspace(5)*), align 8
+; CHECK-OPAQUE:    [[TBL_X:%.*]] = load <1 x i64>, ptr addrspace(5) inttoptr (i64 72 to ptr addrspace(5)), align 8
+; CHECK:    [[BASE_X:%.*]] = bitcast <1 x i64> [[TBL_X]] to i64
+; CHECK:    [[R0_X:%.*]] = extractelement <8 x i32> %r0, i32 2
+; CHECK:    [[TID_X:%.*]] = and i32 [[R0_X]], 255
+; CHECK:    [[TSZ_X:%.*]] = mul i32 [[GRF_X]], 6
+; CHECK:    [[TOFF_X:%.*]] = mul i32 [[TSZ_X]], [[TID_X]]
+; CHECK:    [[TOFF64_X:%.*]] = zext i32 [[TOFF_X]] to i64
+; CHECK:    [[TBASE_X:%.*]] = add i64 [[TOFF64_X]], [[BASE_X]]
+; CHECK:    [[COFF_X:%.*]] = mul i32 [[GRF_X]], 0
+; CHECK:    [[LOFF_X:%.*]] = mul i16 [[LANE]], 2
+; CHECK:    [[LOFF64_X:%.*]] = zext i16 [[LOFF_X]] to i64
+; CHECK:    [[COFF64_X:%.*]] = zext i32 [[COFF_X]] to i64
+; CHECK:    [[OFF_X:%.*]] = add i64 [[COFF64_X]], [[LOFF64_X]]
+; CHECK:    [[ADDR_X:%.*]] = add i64 [[OFF_X]], [[TBASE_X]]
+; CHECK-TYPED:    [[PTR_X:%.*]] = inttoptr i64 [[ADDR_X]] to i16 addrspace(1)*
+; CHECK-OPAQUE:    [[PTR_X:%.*]] = inttoptr i64 [[ADDR_X]] to ptr addrspace(1)
+; CHECK-TYPED:    [[LID_X:%.*]] = load i16, i16 addrspace(1)* [[PTR_X]]
+; CHECK-OPAQUE:    [[LID_X:%.*]] = load i16, ptr addrspace(1) [[PTR_X]]
+; CHECK:    [[EXT1:%.*]] = zext i16 [[LID_X]] to i32
 ; CHECK-TYPED:    store i32 [[EXT1]], i32* [[X]]
 ; CHECK-OPAQUE:    store i32 [[EXT1]], ptr [[X]]
-; CHECK-TYPED:    [[TMP8:%.*]] = call i32 addrspace(1)* @llvm.genx.GenISA.GetLocalIdBufferPtr.p1i32()
-; CHECK-OPAQUE:    [[TMP8:%.*]] = call ptr addrspace(1) @llvm.genx.GenISA.GetLocalIdBufferPtr.p1()
-; CHECK-TYPED:    [[TMP9:%.*]] = ptrtoint i32 addrspace(1)* [[TMP8]] to i64
-; CHECK-OPAQUE:    [[TMP9:%.*]] = ptrtoint ptr addrspace(1) [[TMP8]] to i64
-; CHECK:    [[TMP10:%.*]] = mul i16 [[TMP0]], 6
-; CHECK:    [[TMP11:%.*]] = add i16 [[TMP10]], 2
-; CHECK:    [[TMP12:%.*]] = zext i16 [[TMP11]] to i64
-; CHECK:    [[TMP13:%.*]] = add i64 [[TMP12]], [[TMP9]]
-; CHECK-TYPED:    [[TMP14:%.*]] = inttoptr i64 [[TMP13]] to i16 addrspace(1)*
-; CHECK-OPAQUE:    [[TMP14:%.*]] = inttoptr i64 [[TMP13]] to ptr addrspace(1)
-; CHECK-TYPED:    [[TMP15:%.*]] = load i16, i16 addrspace(1)* [[TMP14]]
-; CHECK-OPAQUE:    [[TMP15:%.*]] = load i16, ptr addrspace(1) [[TMP14]]
-; CHECK:    [[EXT2:%.*]] = zext i16 [[TMP15]] to i32
+;
+; Local ID Y: same table, Y component at offset max(simd, 16) * 2.
+; CHECK:    [[CMP_Y:%.*]] = icmp sgt i32 [[SIMD]], 16
+; CHECK:    [[GRF_Y:%.*]] = select i1 [[CMP_Y]], i32 [[SIMD]], i32 16
+; CHECK-TYPED:    [[TBL_Y:%.*]] = load <1 x i64>, <1 x i64> addrspace(5)* inttoptr (i64 72 to <1 x i64> addrspace(5)*), align 8
+; CHECK-OPAQUE:    [[TBL_Y:%.*]] = load <1 x i64>, ptr addrspace(5) inttoptr (i64 72 to ptr addrspace(5)), align 8
+; CHECK:    [[BASE_Y:%.*]] = bitcast <1 x i64> [[TBL_Y]] to i64
+; CHECK:    [[R0_Y:%.*]] = extractelement <8 x i32> %r0, i32 2
+; CHECK:    [[TID_Y:%.*]] = and i32 [[R0_Y]], 255
+; CHECK:    [[TSZ_Y:%.*]] = mul i32 [[GRF_Y]], 6
+; CHECK:    [[TOFF_Y:%.*]] = mul i32 [[TSZ_Y]], [[TID_Y]]
+; CHECK:    [[TOFF64_Y:%.*]] = zext i32 [[TOFF_Y]] to i64
+; CHECK:    [[TBASE_Y:%.*]] = add i64 [[TOFF64_Y]], [[BASE_Y]]
+; CHECK:    [[COFF_Y:%.*]] = mul i32 [[GRF_Y]], 2
+; CHECK:    [[LOFF_Y:%.*]] = mul i16 [[LANE]], 2
+; CHECK:    [[LOFF64_Y:%.*]] = zext i16 [[LOFF_Y]] to i64
+; CHECK:    [[COFF64_Y:%.*]] = zext i32 [[COFF_Y]] to i64
+; CHECK:    [[OFF_Y:%.*]] = add i64 [[COFF64_Y]], [[LOFF64_Y]]
+; CHECK:    [[ADDR_Y:%.*]] = add i64 [[OFF_Y]], [[TBASE_Y]]
+; CHECK-TYPED:    [[PTR_Y:%.*]] = inttoptr i64 [[ADDR_Y]] to i16 addrspace(1)*
+; CHECK-OPAQUE:    [[PTR_Y:%.*]] = inttoptr i64 [[ADDR_Y]] to ptr addrspace(1)
+; CHECK-TYPED:    [[LID_Y:%.*]] = load i16, i16 addrspace(1)* [[PTR_Y]]
+; CHECK-OPAQUE:    [[LID_Y:%.*]] = load i16, ptr addrspace(1) [[PTR_Y]]
+; CHECK:    [[EXT2:%.*]] = zext i16 [[LID_Y]] to i32
 ; CHECK-TYPED:    store i32 [[EXT2]], i32* [[Y]]
 ; CHECK-OPAQUE:    store i32 [[EXT2]], ptr [[Y]]
-; CHECK-TYPED:    [[TMP16:%.*]] = call i32 addrspace(1)* @llvm.genx.GenISA.GetLocalIdBufferPtr.p1i32()
-; CHECK-OPAQUE:    [[TMP16:%.*]] = call ptr addrspace(1) @llvm.genx.GenISA.GetLocalIdBufferPtr.p1()
-; CHECK-TYPED:    [[TMP17:%.*]] = ptrtoint i32 addrspace(1)* [[TMP16]] to i64
-; CHECK-OPAQUE:    [[TMP17:%.*]] = ptrtoint ptr addrspace(1) [[TMP16]] to i64
-; CHECK:    [[TMP18:%.*]] = mul i16 [[TMP0]], 6
-; CHECK:    [[TMP19:%.*]] = add i16 [[TMP18]], 4
-; CHECK:    [[TMP20:%.*]] = zext i16 [[TMP19]] to i64
-; CHECK:    [[TMP21:%.*]] = add i64 [[TMP20]], [[TMP17]]
-; CHECK-TYPED:    [[TMP22:%.*]] = inttoptr i64 [[TMP21]] to i16 addrspace(1)*
-; CHECK-OPAQUE:    [[TMP22:%.*]] = inttoptr i64 [[TMP21]] to ptr addrspace(1)
-; CHECK-TYPED:    [[TMP23:%.*]] = load i16, i16 addrspace(1)* [[TMP22]]
-; CHECK-OPAQUE:    [[TMP23:%.*]] = load i16, ptr addrspace(1) [[TMP22]]
-; CHECK:    [[EXT3:%.*]] = zext i16 [[TMP23]] to i32
+;
+; Local ID Z: same table, Z component at offset max(simd, 16) * 4.
+; CHECK:    [[CMP_Z:%.*]] = icmp sgt i32 [[SIMD]], 16
+; CHECK:    [[GRF_Z:%.*]] = select i1 [[CMP_Z]], i32 [[SIMD]], i32 16
+; CHECK-TYPED:    [[TBL_Z:%.*]] = load <1 x i64>, <1 x i64> addrspace(5)* inttoptr (i64 72 to <1 x i64> addrspace(5)*), align 8
+; CHECK-OPAQUE:    [[TBL_Z:%.*]] = load <1 x i64>, ptr addrspace(5) inttoptr (i64 72 to ptr addrspace(5)), align 8
+; CHECK:    [[BASE_Z:%.*]] = bitcast <1 x i64> [[TBL_Z]] to i64
+; CHECK:    [[R0_Z:%.*]] = extractelement <8 x i32> %r0, i32 2
+; CHECK:    [[TID_Z:%.*]] = and i32 [[R0_Z]], 255
+; CHECK:    [[TSZ_Z:%.*]] = mul i32 [[GRF_Z]], 6
+; CHECK:    [[TOFF_Z:%.*]] = mul i32 [[TSZ_Z]], [[TID_Z]]
+; CHECK:    [[TOFF64_Z:%.*]] = zext i32 [[TOFF_Z]] to i64
+; CHECK:    [[TBASE_Z:%.*]] = add i64 [[TOFF64_Z]], [[BASE_Z]]
+; CHECK:    [[COFF_Z:%.*]] = mul i32 [[GRF_Z]], 4
+; CHECK:    [[LOFF_Z:%.*]] = mul i16 [[LANE]], 2
+; CHECK:    [[LOFF64_Z:%.*]] = zext i16 [[LOFF_Z]] to i64
+; CHECK:    [[COFF64_Z:%.*]] = zext i32 [[COFF_Z]] to i64
+; CHECK:    [[OFF_Z:%.*]] = add i64 [[COFF64_Z]], [[LOFF64_Z]]
+; CHECK:    [[ADDR_Z:%.*]] = add i64 [[OFF_Z]], [[TBASE_Z]]
+; CHECK-TYPED:    [[PTR_Z:%.*]] = inttoptr i64 [[ADDR_Z]] to i16 addrspace(1)*
+; CHECK-OPAQUE:    [[PTR_Z:%.*]] = inttoptr i64 [[ADDR_Z]] to ptr addrspace(1)
+; CHECK-TYPED:    [[LID_Z:%.*]] = load i16, i16 addrspace(1)* [[PTR_Z]]
+; CHECK-OPAQUE:    [[LID_Z:%.*]] = load i16, ptr addrspace(1) [[PTR_Z]]
+; CHECK:    [[EXT3:%.*]] = zext i16 [[LID_Z]] to i32
 ; CHECK-TYPED:    store i32 [[EXT3]], i32* [[Z]]
 ; CHECK-OPAQUE:    store i32 [[EXT3]], ptr [[Z]]
 ; CHECK-TYPED:    [[TMP24:%.*]] = load i32, i32* [[X]]

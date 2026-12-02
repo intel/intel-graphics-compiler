@@ -76,7 +76,7 @@ static cl::opt<PRODUCT_FAMILY>
                               clEnumValN(PRODUCT_FAMILY::IGFX_NVL, "platformNvl", "NVL"),
                               clEnumValN(PRODUCT_FAMILY::IGFX_CRI, "platformCri", "CRI")
                                   ),
-                   cl::init(PRODUCT_FAMILY::IGFX_TIGERLAKE_LP));
+                   cl::init(PRODUCT_FAMILY::IGFX_XE_HP_SDV));
 
 static cl::opt<ClientApi>
     ClientApiOption(cl::desc("Specify Client API: "),

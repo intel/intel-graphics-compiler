@@ -20,7 +20,7 @@
 
 define void @test_ldms_use(<4 x float> addrspace(2)* %src) {
 ; CHECK-LABEL: @test_ldms_use(
-; CHECK:    [[TMP1:%.*]] = call <4 x i16> @llvm.genx.GenISA.ldmcsptr.v4i16.i32.p2v4f32(i32 1, i32 2, i32 3, i32 4, <4 x float> addrspace(2)* [[SRC:%.*]], i32 0, i32 0, i32 0)
+; CHECK:    [[TMP1:%.*]] = call <4 x i16> @llvm.genx.GenISA.ldmcsptr.v4i16.i16.p2v4f32(i16 1, i16 2, i16 3, i16 4, <4 x float> addrspace(2)* [[SRC:%.*]], i32 0, i32 0, i32 0)
 ; CHECK:    [[TMP2:%.*]] = extractelement <4 x i16> [[TMP1]], i32 0
 ; CHECK:    [[TMP3:%.*]] = extractelement <4 x i16> [[TMP1]], i32 1
 ; CHECK:    [[TMP4:%.*]] = extractelement <4 x i16> [[TMP1]], i32 2
@@ -41,7 +41,7 @@ define void @test_ldms_use(<4 x float> addrspace(2)* %src) {
 
 define void @test_other_use(<4 x float> addrspace(2)* %src, <2 x i32>* %dst) {
 ; CHECK-LABEL: @test_other_use(
-; CHECK:    [[TMP1:%.*]] = call <4 x i16> @llvm.genx.GenISA.ldmcsptr.v4i16.i32.p2v4f32(i32 1, i32 2, i32 3, i32 4, <4 x float> addrspace(2)* [[SRC:%.*]], i32 0, i32 0, i32 0)
+; CHECK:    [[TMP1:%.*]] = call <4 x i16> @llvm.genx.GenISA.ldmcsptr.v4i16.i16.p2v4f32(i16 1, i16 2, i16 3, i16 4, <4 x float> addrspace(2)* [[SRC:%.*]], i32 0, i32 0, i32 0)
 ; CHECK:    [[TMP2:%.*]] = bitcast <4 x i16> [[TMP1]] to <2 x i32>
 ; CHECK:    store <2 x i32> [[TMP2]], <2 x i32>* [[DST:%.*]], align 8
 ; CHECK:    ret void

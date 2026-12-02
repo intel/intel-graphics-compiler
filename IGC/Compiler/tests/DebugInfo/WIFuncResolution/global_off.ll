@@ -39,7 +39,7 @@
 ; CHECK: [[X_V:%[A-z0-9.]*]] = {{.*}}, !dbg [[XC_LOC:![0-9]*]]
 ; CHECK: store i32 [[X_V]], i32* %x, align 4, !dbg [[X_LOC]]
 
-define spir_kernel void @test_wi(i32 addrspace(1)* %dst, <8 x i32> %r0, <8 x i32> %payloadHeader, i8* %privateBase, i32 %bufferOffset) #0 !dbg !15 {
+define spir_kernel void @test_wi(i32 addrspace(1)* %dst, <8 x i32> %r0, <3 x i32> %globalOffset, i8* %privateBase, i32 %bufferOffset) #0 !dbg !15 {
 entry:
   %dst.addr = alloca i32 addrspace(1)*, align 8
   %x = alloca i32, align 4
@@ -87,7 +87,7 @@ attributes #2 = { convergent nounwind readnone }
 !3 = !{i32 2, !"Dwarf Version", i32 4}
 !4 = !{i32 2, !"Debug Info Version", i32 3}
 !5 = !{i32 1, !"wchar_size", i32 4}
-!6 = !{void (i32 addrspace(1)*, <8 x i32>, <8 x i32>, i8*, i32)* @test_wi, !7}
+!6 = !{void (i32 addrspace(1)*, <8 x i32>, <3 x i32>, i8*, i32)* @test_wi, !7}
 !7 = !{!8}
 !8 = !{!"function_type", i32 0}
 !15 = distinct !DISubprogram(name: "test_wi", scope: null, file: !16, line: 1, type: !17, flags: DIFlagPrototyped, unit: !0, templateParams: !2, retainedNodes: !2)
@@ -96,7 +96,7 @@ attributes #2 = { convergent nounwind readnone }
 !18 = !{!19, !20}
 !34 = !{!"argId", i32 0}
 !35 = !{!"implicitArgInfoListVec[0]", !34}
-!36 = !{!"argId", i32 1}
+!36 = !{!"argId", i32 2}
 !37 = !{!"implicitArgInfoListVec[1]", !36}
 !38 = !{!"argId", i32 13}
 !39 = !{!"implicitArgInfoListVec[2]", !38}
@@ -104,7 +104,7 @@ attributes #2 = { convergent nounwind readnone }
 !41 = !{!"explicitArgNum", i32 0}
 !42 = !{!"implicitArgInfoListVec[3]", !40, !41}
 !43 = !{!"implicitArgInfoList", !35, !37, !39, !42}
-!44 = !{!"FuncMDMap[0]", void (i32 addrspace(1)*, <8 x i32>, <8 x i32>, i8*, i32)* @test_wi}
+!44 = !{!"FuncMDMap[0]", void (i32 addrspace(1)*, <8 x i32>, <3 x i32>, i8*, i32)* @test_wi}
 !45 = !{!"FuncMDValue[0]", !43}
 !46 = !{!"FuncMD", !44, !45}
 !47 = !{!"ModuleMD", !46}

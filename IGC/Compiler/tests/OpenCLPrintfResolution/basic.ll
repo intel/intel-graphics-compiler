@@ -7,8 +7,9 @@
 ;============================ end_copyright_notice =============================
 ; REQUIRES: regkeys
 ;
-; RUN: %if llvm-16-plus %{ igc_opt --opaque-pointers -igc-opencl-printf-resolution -S  < %s | FileCheck %s --check-prefixes=CHECK,CHECK-OPAQUE %}
-; RUN: %if !llvm-17-plus %{ igc_opt --typed-pointers -igc-opencl-printf-resolution -S  < %s | FileCheck %s --check-prefixes=CHECK,CHECK-TYPED %}
+; DG2 has no FP64, so double arguments are converted to float.
+; RUN: %if llvm-16-plus %{ igc_opt --platformdg2 --opaque-pointers -igc-opencl-printf-resolution -S  < %s | FileCheck %s --check-prefixes=CHECK,CHECK-OPAQUE %}
+; RUN: %if !llvm-17-plus %{ igc_opt --platformdg2 --typed-pointers -igc-opencl-printf-resolution -S  < %s | FileCheck %s --check-prefixes=CHECK,CHECK-TYPED %}
 ; ------------------------------------------------
 ; OpenCLPrintfResolution
 ; ------------------------------------------------
