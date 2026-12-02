@@ -18,6 +18,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/Pass.h>
 #include <llvm/Support/Debug.h>
 #include <llvm/Support/DebugCounter.h>
+#include <llvm/Support/KnownBits.h>
 #include <llvm/Support/raw_ostream.h>
 #include "llvm/Support/CommandLine.h"
 #include <llvm/Transforms/Utils/Local.h>
@@ -28,6 +29,7 @@ SPDX-License-Identifier: MIT
 #include <llvmWrapper/IR/IRBuilder.h>
 #include <llvmWrapper/Support/Alignment.h>
 #include <llvmWrapper/IR/DerivedTypes.h>
+#include <llvmWrapper/Support/MathExtras.h>
 #include <optional>
 #include "Compiler/CISACodeGen/ShaderCodeGen.hpp"
 #include "Compiler/CISACodeGen/OpenCLKernelCodeGen.hpp"
@@ -352,6 +354,71 @@ private:
     return NumAccesses > 2 * MergedNumMessages;
   }
 
+  /// Return true if Ptr is a uniform base plus an offset that is known to be
+  /// a multiple of DWORD.
+  ///
+  /// This is not a proof that Ptr is DWORD-aligned; the uniform base itself may
+  /// be misaligned. It only shows that all lanes are at DWORD offsets from the
+  /// same base, so they share the same alignment. This is used as a heuristic
+  /// to assume merging loads/stores is profitable (true for most real cases).
+  bool hasDWordOffset(const Value *Ptr) const {
+    // An offset is a multiple of DWORD (4 bytes) if its low 2 bits are zero.
+    static constexpr unsigned DWordOffsetTZ = 2;
+    // Known trailing zero bits of (Ptr - Base). Start with the max for a
+    // 64-bit offset; each GEP index can only lower it.
+    unsigned OffsetTZ = 64;
+    while (true) {
+      Ptr = Ptr->stripPointerCasts();
+      auto *GEP = dyn_cast<GEPOperator>(Ptr);
+      if (!GEP)
+        break;
+      for (gep_type_iterator GTI = gep_type_begin(GEP), GTE = gep_type_end(GEP); GTI != GTE; ++GTI) {
+        const Value *Idx = GTI.getOperand();
+        if (Idx->getType()->isVectorTy())
+          return false;
+        uint64_t Stride = 0;
+        if (StructType *STy = GTI.getStructTypeOrNull()) {
+          unsigned Field = unsigned(cast<ConstantInt>(Idx)->getZExtValue());
+          Stride = DL->getStructLayout(STy)->getElementOffset(Field);
+          if (Stride == 0)
+            continue;
+          OffsetTZ = std::min(OffsetTZ, IGCLLVM::countr_zero(Stride));
+          continue;
+        }
+        Stride = DL->getTypeAllocSize(GTI.getIndexedType()).getFixedValue();
+        if (Stride == 0)
+          continue;
+        KnownBits Known = computeKnownBits(Idx, *DL);
+        if (Known.isZero())
+          continue;
+        OffsetTZ = std::min(OffsetTZ, Known.countMinTrailingZeros() + IGCLLVM::countr_zero(Stride));
+      }
+      if (OffsetTZ < DWordOffsetTZ)
+        return false;
+      Ptr = GEP->getPointerOperand();
+    }
+    return WI->isUniform(Ptr);
+  }
+
+  /// Decide whether a merge of accesses that are all aligned below DWORD is
+  /// allowed by the sub-DWORD alignment check.
+  template <typename AccessInstruction>
+  bool checkSubDWAlignmentBeforeMerge(const AccessInstruction &Inst, size_t NumAccesses, int64_t MergedSize) const {
+    if (CGC->type != ShaderType::OPENCL_SHADER)
+      return true;
+
+    if (IGC_IS_FLAG_DISABLED(EnableSubDWordMergeAlignmentCheck))
+      return true;
+
+    if (isSubDWordMergeProfitable(Inst.getPointerAddressSpace(), NumAccesses, MergedSize))
+      return true;
+
+    // A uniform base plus a DWORD-multiple offset means all lanes have the
+    // same alignment. The base itself may still be misaligned, but assume
+    // merge will be profitable.
+    return hasDWordOffset(Inst.getPointerOperand());
+  }
+
   template <typename AccessInstruction>
   bool
   checkAlignmentBeforeMerge(const AccessInstruction &inst,
@@ -399,8 +466,7 @@ private:
           return false;
       }
 
-      if (CGC->type == ShaderType::OPENCL_SHADER && IGC_IS_FLAG_ENABLED(EnableSubDWordMergeAlignmentCheck) &&
-          !isSubDWordMergeProfitable(inst.getPointerAddressSpace(), AccessIntrs.size(), mergedSize))
+      if (!checkSubDWAlignmentBeforeMerge(inst, AccessIntrs.size(), mergedSize))
         return false;
 
       // Need to subtract the last offset by the first offset and add one to
