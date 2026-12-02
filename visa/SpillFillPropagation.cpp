@@ -953,10 +953,23 @@ void SpillFillPropagation::removeSpillWithoutFill() {
   }
 }
 
+// OWord spills and fills carry their offset in the message header, so their
+// intrinsics have no offset to track.
+static bool hasOWordSpillFill(G4_Kernel &kernel) {
+  for (G4_BB *bb : kernel.fg)
+    for (G4_INST *inst : *bb)
+      if ((inst->isSpillIntrinsic() &&
+           !inst->asSpillIntrinsic()->isOffsetValid()) ||
+          (inst->isFillIntrinsic() &&
+           !inst->asFillIntrinsic()->isOffsetValid()))
+        return true;
+  return false;
+}
+
 // Entry point. Run backward pass first to catch cases where the source GRFs
 // are clobbered before a later fill, then forward pass for remaining cases.
 void SpillFillPropagation::run() {
-  if (gra.useLscForScatterSpill)
+  if (gra.useLscForScatterSpill || hasOWordSpillFill(kernel))
     return;
 
   // Assign fresh lexical ids so the backward pass can order matched pending
@@ -978,7 +991,8 @@ void SpillFillPropagation::run() {
 }
 
 // Scan remaining spill/fill intrinsics and return max byte end offset
-// (offsetInBytes + numRows * grfSize). Returns 0 if none found.
+// (offsetInBytes + numRows * grfSize). Returns 0 if none found, and UINT_MAX
+// if an OWord spill/fill leaves the area unknown.
 unsigned SpillFillPropagation::getMaxSpillAreaOffset() {
   unsigned maxEnd = 0;
   for (G4_BB *bb : kernel.fg) {
@@ -986,13 +1000,13 @@ unsigned SpillFillPropagation::getMaxSpillAreaOffset() {
       if (inst->isSpillIntrinsic()) {
         auto *spill = inst->asSpillIntrinsic();
         if (!spill->isOffsetValid())
-          continue;
+          return UINT_MAX;
         maxEnd = std::max(maxEnd, spill->getOffsetInBytes() +
                                       spill->getNumRows() * grfSize);
       } else if (inst->isFillIntrinsic()) {
         auto *fill = inst->asFillIntrinsic();
         if (!fill->isOffsetValid())
-          continue;
+          return UINT_MAX;
         maxEnd = std::max(maxEnd, fill->getOffsetInBytes() +
                                       fill->getNumRows() * grfSize);
       }
