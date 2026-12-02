@@ -12,6 +12,7 @@ SPDX-License-Identifier: MIT
 
 #include "common/LLVMWarningsPush.hpp"
 #include "llvm/Analysis/PostDominators.h"
+#include "llvm/Analysis/LoopInfo.h"
 #include "llvm/ADT/BreadthFirstIterator.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
@@ -21,7 +22,10 @@ SPDX-License-Identifier: MIT
 #include "llvmWrapper/IR/Instructions.h"
 #include "Compiler/CISACodeGen/Platform.hpp"
 #include "Compiler/CISACodeGen/IGCLivenessAnalysis.h"
+#include "Compiler/CISACodeGen/PatternMatchPass.hpp"
+#include "GenISAIntrinsics/GenIntrinsicInst.h"
 #include <fstream>
+#include <functional>
 
 using namespace llvm;
 using namespace IGC;
@@ -68,6 +72,9 @@ public:
   // Registers an instruction inserted by the transaction. A rollback erases it.
   void created(Instruction *I) { Created.push_back(I); }
 
+  // Called for every instruction the transaction deletes, just before it is deleted.
+  std::function<void(Instruction *)> OnDelete;
+
   // Registers an instruction whose uses were all replaced. detachDead() removes it when it is really dead.
   void replaced(Instruction *I) { Replaced.push_back(I); }
 
@@ -99,24 +106,32 @@ public:
   }
 
   // Keeps the edit: the detached instructions are deleted.
+  // The detached instructions can use each other, so every reference is dropped before the first one is deleted.
   void commit() {
-    for (auto &D : Detached)
+    for (auto &D : Detached) {
+      if (OnDelete)
+        OnDelete(D.I);
       D.I->dropAllReferences();
+    }
     for (auto &D : Detached)
       D.I->deleteValue();
     clear();
   }
 
   // Restores the IR: uses point to their old values, detached instructions return to their place, and the inserted
-  // instructions are erased.
+  // instructions are erased. Clones in a chain use each other, so as in commit() every reference is dropped before
+  // the first one is erased.
   void rollback() {
     for (auto &[U, V] : llvm::reverse(RewrittenUses))
       U->set(V);
     // Reverse order of detaching, so the recorded successor is always in a block again.
     for (auto &D : llvm::reverse(Detached))
       IGCLLVM::insertBefore(D.I, D.Next);
-    for (Instruction *I : Created)
+    for (Instruction *I : Created) {
+      if (OnDelete)
+        OnDelete(I);
       I->dropAllReferences();
+    }
     for (Instruction *I : Created)
       I->eraseFromParent();
     clear();
@@ -170,21 +185,34 @@ public:
   WIAnalysis *WI = nullptr;
 
   ~CloneAddressArithmetic() { Uses.clear(); }
+  // REMAT_ARGS and REMAT_COMPARISONS each carry an extra gate, applied in the
+  // delegated-to constructor so every constructor and every route observes it.
+  static IGC::REMAT_OPTIONS applyCategoryGates(IGC::REMAT_OPTIONS options) {
+    if (IGC_IS_FLAG_DISABLED(RematDataAllowCMP))
+      options = static_cast<IGC::REMAT_OPTIONS>(options & ~REMAT_COMPARISONS);
+
+    if (IGC_IS_FLAG_DISABLED(RematCollectCallArgs))
+      options = static_cast<IGC::REMAT_OPTIONS>(options & ~REMAT_ARGS);
+
+    return options;
+  }
+
   CloneAddressArithmetic()
-      : CloneAddressArithmetic(rematFlagsFromRegKeys(), IGC_GET_FLAG_VALUE(RematChainLimit),
-                               IGC_GET_FLAG_VALUE(RematFlowThreshold), IGC_GET_FLAG_VALUE(RematRPELimit),
+      : CloneAddressArithmetic(REMAT_ALL, IGC_GET_FLAG_VALUE(RematChainLimit), IGC_GET_FLAG_VALUE(RematFlowThreshold),
+                               IGC_GET_FLAG_VALUE(RematRPELimit),
                                WidestSIMD ? widestAllowedSIMDSize : bestGuessSIMDSize, FirstCompileOpt) {}
 
   CloneAddressArithmetic(unsigned ChainLimit, unsigned FlowThresholdPercent, unsigned RPELimitPercent,
                          RematSIMDSizeFn GetSIMDSize = bestGuessSIMDSize, bool FirstCompile = false)
-      : CloneAddressArithmetic(rematFlagsFromRegKeys(), ChainLimit, FlowThresholdPercent, RPELimitPercent, GetSIMDSize,
+      : CloneAddressArithmetic(REMAT_ALL, ChainLimit, FlowThresholdPercent, RPELimitPercent, GetSIMDSize,
                                FirstCompile) {}
 
   CloneAddressArithmetic(IGC::REMAT_OPTIONS options, unsigned ChainLimit, unsigned FlowThresholdPercent,
                          unsigned RPELimitPercent, RematSIMDSizeFn GetSIMDSize = bestGuessSIMDSize,
                          bool FirstCompile = false)
-      : FunctionPass(ID), m_rematFlags(options), m_chainLimit(ChainLimit), m_flowThresholdPercent(FlowThresholdPercent),
-        m_rpeLimitPercent(RPELimitPercent), m_getSIMDSize(GetSIMDSize), m_firstCompile(FirstCompile) {
+      : FunctionPass(ID), m_rematFlags(applyCategoryGates(options)), m_chainLimit(ChainLimit),
+        m_flowThresholdPercent(FlowThresholdPercent), m_rpeLimitPercent(RPELimitPercent), m_getSIMDSize(GetSIMDSize),
+        m_firstCompile(FirstCompile) {
 
     initializeCloneAddressArithmeticPass(*PassRegistry::getPassRegistry());
   }
@@ -197,7 +225,23 @@ public:
     AU.addRequired<IGCLivenessAnalysis>();
     AU.addRequired<CodeGenContextWrapper>();
     AU.addRequired<WIAnalysis>();
+    // Used to weight pressure area by estimated execution frequency, so a
+    // cold-path improvement cannot hide a hot-loop penalty.
+    AU.addRequired<llvm::LoopInfoWrapperPass>();
   }
+
+  // The quantities a rewrite is judged on. Pressure is in registers.
+  struct PressureMetrics {
+    unsigned int Peak = 0;
+    // Pressure summed across instruction positions: distinguishes a brief
+    // spike from pressure sustained across a long region.
+    uint64_t Area = 0;
+    uint64_t WeightedArea = 0;
+    // Only the part of the pressure that exceeds the register budget, which is
+    // the only part that can actually produce spill.
+    uint64_t AboveBudget = 0;
+    uint64_t WeightedAboveBudget = 0;
+  };
 
   using RematChain = llvm::SmallVector<llvm::Instruction *, 16>;
   using RematSet = llvm::SmallSetVector<llvm::Instruction *, 16>;
@@ -222,20 +266,32 @@ public:
   unsigned int SIMD = 0;
   unsigned int MaxPressure = 0;
   llvm::Function *Func = nullptr;
+  llvm::LoopInfo *LI = nullptr;
+
+  // Register budget a rewrite is measured against, in registers.
+  unsigned int TrialBudget = 0;
+
+  // Set when RematRPELimit is 0: apply every legal rewrite without measuring.
+  // Used by the lit tests, which need the rewrites to be observable in small
+  // functions that are nowhere near the register budget.
+  bool ForceRemat = false;
+  // Clones created by the rewrite currently under trial, in creation order.
+  llvm::SmallVector<llvm::Instruction *, 32> RematClones;
+
+  // Drops V's WIAnalysis entry before V is deleted. This pass preserves the CFG and
+  // WIAnalysis is a CFG-only analysis, so the analysis outlives the pass, and its map is
+  // keyed by address: a deleted clone's entry would be reported for whatever value a
+  // later pass allocates in the same place.
+  void forgetUniformity(llvm::Value *V) {
+    if (WI)
+      WI->Runner.incRemoveDepend(V);
+  }
+  // Pressure of each block of the function as it currently stands, so that a
+  // trial re-measures only the blocks it changed. Empty until measureAllBlocks()
+  // fills it; cleared whenever liveness is recomputed from scratch.
+  llvm::DenseMap<llvm::BasicBlock *, PressureMetrics> BlockMetrics;
 
 private:
-  static IGC::REMAT_OPTIONS rematFlagsFromRegKeys() {
-    unsigned Flags = REMAT_ALL;
-
-    if (IGC_IS_FLAG_DISABLED(RematDataAllowCMP))
-      Flags &= ~REMAT_COMPARISONS;
-
-    if (IGC_IS_FLAG_DISABLED(RematCollectCallArgs))
-      Flags &= ~REMAT_ARGS;
-
-    return static_cast<IGC::REMAT_OPTIONS>(Flags);
-  }
-
   IGC::REMAT_OPTIONS m_rematFlags = REMAT_NONE;
   unsigned m_chainLimit = 0;
   unsigned m_flowThresholdPercent = 0;
@@ -259,7 +315,7 @@ private:
   void computeFlow(RematSet &ToProcess);
   void computeFlow(llvm::Instruction *I);
   llvm::Instruction *cloneWithDependency(llvm::Instruction *I);
-  void rematWholeChain(llvm::Instruction *I, RematChain &Chain, IRTransaction &Tx);
+  void rematWholeChain(llvm::Instruction *I, RematChain &Chain);
   unsigned int measurePressure(Function &F);
   unsigned int pressureBudget(Function &F);
   unsigned int simd16DropPressure(Function &F, unsigned int Budget);
@@ -271,6 +327,14 @@ private:
   void estimateProfit(RematSet &ToProcess);
   void initializeLogFile(Function &F);
   void writeLog();
+
+  PressureMetrics measureBlock(llvm::BasicBlock *BB);
+  PressureMetrics measureAllBlocks();
+  PressureMetrics sumBlockMetrics();
+  void updateLiveness(llvm::Value *V, IGC::BBSet &OutChanged);
+  void forgetLiveness(llvm::Value *V);
+  bool isImprovement(const PressureMetrics &Before, const PressureMetrics &After);
+  uint64_t blockWeight(llvm::BasicBlock *BB);
 };
 } // end namespace
 
@@ -297,6 +361,7 @@ IGC_INITIALIZE_PASS_BEGIN(CloneAddressArithmetic, PASS_FLAG_2, PASS_DESC_2, PASS
 IGC_INITIALIZE_PASS_DEPENDENCY(IGCLivenessAnalysis)
 IGC_INITIALIZE_PASS_DEPENDENCY(WIAnalysis)
 IGC_INITIALIZE_PASS_DEPENDENCY(CodeGenContextWrapper)
+IGC_INITIALIZE_PASS_DEPENDENCY(LoopInfoWrapperPass)
 IGC_INITIALIZE_PASS_END(CloneAddressArithmetic, PASS_FLAG_2, PASS_DESC_2, PASS_CFG_ONLY_2, PASS_ANALYSIS_2)
 } // namespace IGC
 
@@ -360,7 +425,41 @@ static bool isSafelyRematerializable(Use &Use) {
   return Result;
 }
 
+// A uniform buffer base feeding two or more raw reads, at any offsets, is not
+// cloned. ConstantCoalescing (which runs later) matches raw reads by the
+// identity of their resource operand, so a cloned base would stop those reads
+// being merged into one memory message.
+static bool feedsSharedResourceReads(Value *V, WIAnalysis *WI) {
+
+  if (!WI->isUniform(V))
+    return false;
+
+  unsigned Reads = 0;
+
+  for (auto *U : V->users()) {
+    auto *Read = llvm::dyn_cast<LdRawIntrinsic>(U);
+
+    // Only the resource operand matters. The same value appearing as the offset
+    // is an ordinary address computation and is free to be rebuilt.
+    if (!Read || Read->getResourceValue() != V)
+      continue;
+
+    if (++Reads > 1)
+      return true;
+  }
+
+  return false;
+}
+
 static bool isAddressArithmetic(Instruction *I) {
+  // Identity-bearing operations must never be duplicated. A second alloca is a
+  // second distinct allocation, and a second freeze may select a different
+  // value for the same poison input, so cloning either changes the meaning of
+  // the program. Both are UnaryInstructions and would otherwise be accepted by
+  // the UnaryInstruction case below.
+  if (isa<AllocaInst>(I) || isa<FreezeInst>(I))
+    return false;
+
   bool Result = isa<GetElementPtrInst, InsertElementInst, InsertValueInst, BinaryOperator, AddrSpaceCastInst,
                     SelectInst, CastInst>(I) ||
                 (isa<UnaryInstruction>(I) && !isa<LoadInst>(I)) ||
@@ -393,21 +492,96 @@ static bool isBinOpWithConstant(Instruction *I) {
   return BO && (isa<Constant>(BO->getOperand(0)) || isa<Constant>(BO->getOperand(1)));
 }
 
-void addToSetRemat(llvm::Instruction *Inst, CloneAddressArithmetic::RematSet &Set) {
+// Whether V is live at Site, given that the chain's own uses do not count.
+// Live-out of Site's block, or used again later in it by something outside
+// the chain. A PHI site is charged: its operand is read on the incoming edge,
+// which a same-block position does not describe.
+static bool isLiveAtRebuildSite(llvm::Value *V, llvm::Instruction *Site,
+                                const llvm::SmallPtrSetImpl<Instruction *> &ChainMembers, llvm::Instruction *Root,
+                                IGC::DFSet &Out) {
+  if (llvm::isa<llvm::PHINode>(Site))
+    return false;
+  llvm::BasicBlock *BB = Site->getParent();
+  auto It = Out.find(BB);
+  if (It != Out.end() && It->second.count(V))
+    return true;
+  for (auto *U : V->users()) {
+    auto *UI = llvm::dyn_cast<Instruction>(U);
+    if (!UI || UI == Root || ChainMembers.count(UI) || UI->getParent() != BB)
+      continue;
+    if (Site->comesBefore(UI))
+      return true;
+  }
+  return false;
+}
+
+// Collect the inputs that reconstruction would newly keep live. An operand is
+// not charged when another consumer keeps it live at every rebuild site (each
+// use of the chain's root); a consumer before a rebuild site does not, since
+// rebuilding there extends the operand's range. Values that hold no register
+// of their own are skipped: constants, SIMD-constant expressions, and storage
+// aliases (bitcast / addrspacecast), whose source is charged instead.
+static void addReconstructionInputs(llvm::Instruction *Inst, const llvm::SmallPtrSetImpl<Instruction *> &ChainMembers,
+                                    llvm::Instruction *Target, IGC::DFSet &Out, CloneAddressArithmetic::RematSet &Set) {
   for (auto &Op : Inst->operands()) {
     llvm::Value *V = Op.get();
-    // We are counting only instructions right now
-    // potetntially we should also count globals, but
-    // we defintely shouldn't count:
-    // br label %bb1 (basic block names)
-    // call %functionName (function names)
-    // add %a, 1 (constants)
+
+    // Constants, basic-block labels and callee names hold no register.
     if (!(llvm::isa<llvm::Instruction>(V) || llvm::isa<llvm::Argument>(V)))
       continue;
-    // fix it in sameSet processing
     if (llvm::isa<llvm::PHINode>(V))
       continue;
-    Set.insert(static_cast<llvm::Instruction *>(V));
+
+    // The backend folds these into SIMD constants, so they occupy no register
+    // and need no reconstruction instructions either.
+    if (IGC::isSIMDConstantExpression(V))
+      continue;
+
+    // Reconstructed by this chain, so not an input to it.
+    auto *OpI = llvm::dyn_cast<Instruction>(V);
+    if (OpI && ChainMembers.count(OpI))
+      continue;
+
+    // Is anyone outside the chain going to keep this live anyway?
+    bool LiveRegardless = false;
+    for (auto *U : V->users()) {
+      auto *UI = llvm::dyn_cast<Instruction>(U);
+      if (!UI) {
+        LiveRegardless = true;
+        break;
+      }
+      if (UI == Target || ChainMembers.count(UI))
+        continue;
+      LiveRegardless = true;
+      break;
+    }
+    // A consumer outside the chain exists; it only spares the charge if it
+    // keeps V live at every rebuild site.
+    if (LiveRegardless)
+      for (auto *Site : Target->users()) {
+        auto *SiteI = llvm::dyn_cast<Instruction>(Site);
+        if (!SiteI || !isLiveAtRebuildSite(V, SiteI, ChainMembers, Target, Out)) {
+          LiveRegardless = false;
+          break;
+        }
+      }
+    if (LiveRegardless)
+      continue;
+
+    // Peel storage aliases - these share the register of their source.
+    llvm::Value *Underlying = V;
+    while (llvm::isa<llvm::BitCastInst>(Underlying) || llvm::isa<llvm::AddrSpaceCastInst>(Underlying))
+      Underlying = llvm::cast<llvm::Instruction>(Underlying)->getOperand(0);
+
+    if (!(llvm::isa<llvm::Instruction>(Underlying) || llvm::isa<llvm::Argument>(Underlying)))
+      continue;
+
+    // An Argument has to be charged like any other input. Being defined at
+    // function entry does not make it live throughout - its range ends at its
+    // last use, and reconstruction at a later point extends it.
+    //
+    // RematSet is typed Instruction * but is only read back as Value *.
+    Set.insert(static_cast<llvm::Instruction *>(Underlying));
   }
 }
 
@@ -585,14 +759,63 @@ Instruction *CloneAddressArithmetic::cloneWithDependency(Instruction *I) {
   return Clone;
 }
 
-void CloneAddressArithmetic::rematWholeChain(llvm::Instruction *I, RematChain &Chain, IRTransaction &Tx) {
+// Order a collected chain so every instruction appears after all of the chain
+// members it depends on. Reversing the breadth-first collection is not enough
+// for a DAG: a clone could be created before the clone of its operand and end
+// up referring to the original computation.
+static CloneAddressArithmetic::RematChain orderChainByDependency(const CloneAddressArithmetic::RematChain &Chain) {
+
+  llvm::SmallPtrSet<Instruction *, 16> Members(Chain.begin(), Chain.end());
+  llvm::SmallPtrSet<Instruction *, 16> Placed;
+  CloneAddressArithmetic::RematChain Ordered;
+  Ordered.reserve(Chain.size());
+
+  // Iterative post-order DFS over operand edges restricted to chain members.
+  // PHIs are never collected into a chain, so this graph is acyclic.
+  for (Instruction *Root : Chain) {
+    if (Placed.count(Root))
+      continue;
+
+    llvm::SmallVector<std::pair<Instruction *, unsigned int>, 16> Stack;
+    Stack.push_back({Root, 0});
+
+    while (!Stack.empty()) {
+      Instruction *Curr = Stack.back().first;
+      unsigned int OpIdx = Stack.back().second;
+
+      if (Placed.count(Curr)) {
+        Stack.pop_back();
+        continue;
+      }
+
+      if (OpIdx < Curr->getNumOperands()) {
+        Stack.back().second = OpIdx + 1;
+        auto *Op = llvm::dyn_cast<Instruction>(Curr->getOperand(OpIdx));
+        if (Op && Members.count(Op) && !Placed.count(Op))
+          Stack.push_back({Op, 0});
+        continue;
+      }
+
+      Placed.insert(Curr);
+      Ordered.push_back(Curr);
+      Stack.pop_back();
+    }
+  }
+
+  return Ordered;
+}
+
+void CloneAddressArithmetic::rematWholeChain(llvm::Instruction *I, RematChain &Chain) {
 
   std::unordered_map<Instruction *, Instruction *> OldToNew;
 
-  for (auto el : Chain) {
+  // Dependencies before their users - see orderChainByDependency.
+  RematChain Ordered = orderChainByDependency(Chain);
 
-    auto Clone = cloneWithDependency(el);
-    OldToNew[el] = Clone;
+  for (auto El : Ordered) {
+
+    auto Clone = cloneWithDependency(El);
+    OldToNew[El] = Clone;
     for (unsigned int i = 0; i < Clone->getNumOperands(); ++i) {
 
       auto OldOp = llvm::dyn_cast<Instruction>(Clone->getOperand(i));
@@ -605,7 +828,11 @@ void CloneAddressArithmetic::rematWholeChain(llvm::Instruction *I, RematChain &C
     Clone->setMetadata("remat", Node);
     Clone->setName("remat");
     IGCLLVM::insertBefore(Clone, I);
-    Tx.created(Clone);
+
+    // Not registered with the transaction yet: a trial that is measured and
+    // rejected erases these clones itself, so only a kept trial's clones are
+    // handed to it (see keepTrial in rematerialize).
+    RematClones.push_back(Clone);
   }
 
   for (unsigned int i = 0; i < I->getNumOperands(); ++i) {
@@ -635,10 +862,219 @@ bool CloneAddressArithmetic::skipChain(RematChain &Chain, Instruction *Root) {
   return Result;
 }
 
+uint64_t CloneAddressArithmetic::blockWeight(llvm::BasicBlock *BB) {
+  // Loop depth is the proxy available here for execution frequency. Cap it so
+  // a deeply nested block cannot run away with the accumulators.
+  unsigned int Depth = LI ? LI->getLoopDepth(BB) : 0;
+  const unsigned int MaxWeightedDepth = 8;
+  return uint64_t(1) << std::min(Depth, MaxWeightedDepth);
+}
+
+CloneAddressArithmetic::PressureMetrics CloneAddressArithmetic::measureBlock(llvm::BasicBlock *BB) {
+
+  PressureMetrics M;
+
+  InsideBlockPressureMap PressureMap;
+  RPE->collectPressureForBB(*BB, PressureMap, SIMD, &WI->Runner);
+
+  const uint64_t Weight = blockWeight(BB);
+
+  for (const auto &Entry : PressureMap) {
+    // Skip the sample at an instruction the rewrite left dead; the DCE that
+    // follows this pass removes it. Its operands are still counted as live up
+    // to that point.
+    auto *I = llvm::dyn_cast<llvm::Instruction>(Entry.first);
+    if (I && llvm::isInstructionTriviallyDead(I, nullptr))
+      continue;
+
+    unsigned int Regs = RPE->bytesToRegisters(static_cast<unsigned int>(Entry.second));
+
+    M.Peak = std::max(M.Peak, Regs);
+    M.Area += Regs;
+    M.WeightedArea += uint64_t(Regs) * Weight;
+    if (Regs > TrialBudget) {
+      M.AboveBudget += uint64_t(Regs - TrialBudget);
+      M.WeightedAboveBudget += uint64_t(Regs - TrialBudget) * Weight;
+    }
+  }
+
+  return M;
+}
+
+CloneAddressArithmetic::PressureMetrics CloneAddressArithmetic::measureAllBlocks() {
+  BlockMetrics.clear();
+  for (auto &BB : *Func)
+    BlockMetrics[&BB] = measureBlock(&BB);
+  return sumBlockMetrics();
+}
+
+// Every quantity is a sum over instruction positions except the peak, which is
+// a maximum, so the function's figures are recombined from the per-block ones.
+CloneAddressArithmetic::PressureMetrics CloneAddressArithmetic::sumBlockMetrics() {
+  PressureMetrics M;
+  for (const auto &Entry : BlockMetrics) {
+    const PressureMetrics &B = Entry.second;
+    M.Peak = std::max(M.Peak, B.Peak);
+    M.Area += B.Area;
+    M.WeightedArea += B.WeightedArea;
+    M.AboveBudget += B.AboveBudget;
+    M.WeightedAboveBudget += B.WeightedAboveBudget;
+  }
+  return M;
+}
+
+// Removes V from every block's In and Out set.
+void CloneAddressArithmetic::forgetLiveness(llvm::Value *V) {
+  auto &In = RPE->getInSet();
+  auto &Out = RPE->getOutSet();
+  for (auto &BB : *Func) {
+    auto InIt = In.find(&BB);
+    if (InIt != In.end())
+      InIt->second.erase(V);
+    auto OutIt = Out.find(&BB);
+    if (OutIt != Out.end())
+      OutIt->second.erase(V);
+  }
+}
+
+// Recomputes the liveness of V alone and records the blocks whose Out set
+// gained or lost it. Liveness is a per-value bit-vector problem, so solving it
+// for V on its own reaches the same result a full rerun would for V and leaves
+// every other value unchanged. A trial touches only a few values, so this
+// avoids rerunning the analysis over the whole function per trial.
+void CloneAddressArithmetic::updateLiveness(llvm::Value *V, IGC::BBSet &OutChanged) {
+  auto &In = RPE->getInSet();
+  auto &Out = RPE->getOutSet();
+
+  IGC::BBSet WasLiveOut;
+  for (auto &BB : *Func)
+    if (Out[&BB].count(V))
+      WasLiveOut.insert(&BB);
+
+  forgetLiveness(V);
+
+  auto *DefInst = llvm::dyn_cast<llvm::Instruction>(V);
+  llvm::BasicBlock *DefBB = DefInst ? DefInst->getParent() : nullptr;
+
+  llvm::SmallVector<llvm::BasicBlock *, 16> Worklist;
+  auto markLiveIn = [&](llvm::BasicBlock *BB) {
+    if (In[BB].insert(V).second)
+      Worklist.push_back(BB);
+  };
+  auto markLiveOut = [&](llvm::BasicBlock *BB) {
+    Out[BB].insert(V);
+    if (BB != DefBB)
+      markLiveIn(BB);
+  };
+
+  for (auto *U : V->users()) {
+    auto *UserInst = llvm::dyn_cast<llvm::Instruction>(U);
+    // Detached by the transaction: dead, and outside every block.
+    if (!UserInst || !UserInst->getParent())
+      continue;
+    if (auto *Phi = llvm::dyn_cast<llvm::PHINode>(UserInst)) {
+      for (unsigned int i = 0; i < Phi->getNumIncomingValues(); ++i)
+        if (Phi->getIncomingValue(i) == V)
+          markLiveOut(Phi->getIncomingBlock(i));
+      continue;
+    }
+    // The analysis ignores these as users; see addNonLocalOperandsToSet.
+    if (IGCLLVM::isDebugOrPseudoInst(*UserInst) || UserInst->isLifetimeStartOrEnd())
+      continue;
+    // An argument has no defining block, so every use of it is non-local.
+    if (UserInst->getParent() != DefBB)
+      markLiveIn(UserInst->getParent());
+  }
+
+  while (!Worklist.empty()) {
+    llvm::BasicBlock *BB = Worklist.pop_back_val();
+    for (auto *Pred : llvm::predecessors(BB))
+      markLiveOut(Pred);
+  }
+
+  for (auto &BB : *Func)
+    if (Out[&BB].count(V) != WasLiveOut.count(&BB))
+      OutChanged.insert(&BB);
+}
+
+bool CloneAddressArithmetic::isImprovement(const PressureMetrics &Before, const PressureMetrics &After) {
+
+  // Profitability measurement disabled - see ForceRemat.
+  if (ForceRemat)
+    return true;
+
+  // Peak pressure must not rise.
+  if (After.Peak > Before.Peak)
+    return false;
+
+  // Pressure above the budget must not rise anywhere. Only the unweighted form
+  // is checked here: the objective below already requires the weighted form to
+  // fall, but a rewrite can help a hot block while hurting a cold one.
+  if (After.AboveBudget > Before.AboveBudget)
+    return false;
+
+  // Weighted pressure above the budget must fall. When it is exactly flat,
+  // which is common since it sits in a few positions, keep the rewrite only if
+  // it strictly reduces total area without raising weighted area: the clone
+  // has paid for itself, and nothing above the budget got worse.
+  if (After.WeightedAboveBudget == Before.WeightedAboveBudget)
+    return After.Area < Before.Area && After.WeightedArea <= Before.WeightedArea;
+
+  return After.WeightedAboveBudget < Before.WeightedAboveBudget;
+}
+
+// Orders uses last-first in layout order. The original stays live until its
+// last remaining use, so only a suffix of the uses can shorten its range.
+// Blocks are ordered by BlockOrder and instructions within a block by
+// comesBefore; users that are not instructions sort last.
+static void sortUsesLastFirst(const llvm::DenseMap<const llvm::BasicBlock *, unsigned> &BlockOrder,
+                              llvm::SmallVectorImpl<llvm::Use *> &Uses) {
+
+  auto BlockIndex = [&BlockOrder](const llvm::BasicBlock *BB) -> unsigned {
+    auto It = BlockOrder.find(BB);
+    IGC_ASSERT_MESSAGE(It != BlockOrder.end(), "use in a block not present when rematerialize started");
+    return It == BlockOrder.end() ? 0 : It->second;
+  };
+
+  // True when A's user comes later in layout order than B's.
+  auto Later = [&BlockIndex](llvm::Use *A, llvm::Use *B) {
+    auto *IA = llvm::dyn_cast<llvm::Instruction>(A->getUser());
+    auto *IB = llvm::dyn_cast<llvm::Instruction>(B->getUser());
+    if (!IA || !IB)
+      return IA && !IB;
+    if (IA == IB)
+      return false;
+    if (IA->getParent() != IB->getParent())
+      return BlockIndex(IA->getParent()) > BlockIndex(IB->getParent());
+    return IB->comesBefore(IA);
+  };
+
+  std::stable_sort(Uses.begin(), Uses.end(), Later);
+}
+
 bool CloneAddressArithmetic::rematerialize(RematSet &ToProcess, unsigned int FlowThreshold, IRTransaction &Tx,
                                            bool OwnedChainsOnly) {
 
-  for (auto El : ToProcess) {
+  bool Changed = false;
+
+  // Work from a snapshot. Accepting a rewrite can detach the original and
+  // anything that became transitively dead with it, and those can be other
+  // entries that are still queued here; they are skipped below.
+  llvm::SmallVector<Instruction *, 32> WorkList(ToProcess.begin(), ToProcess.end());
+  BlockMetrics.clear();
+
+  // Layout order of the blocks, for sortUsesLastFirst. Rewrites only insert and
+  // erase instructions, so it stays valid for the whole call.
+  llvm::DenseMap<const llvm::BasicBlock *, unsigned> BlockOrder;
+  unsigned NextBlock = 0;
+  for (auto &BB : *Func)
+    BlockOrder[&BB] = NextBlock++;
+
+  for (auto El : WorkList) {
+
+    // Detached by the transaction as dead after an earlier root (see below).
+    if (!El->getParent())
+      continue;
 
     PRINT_LOG("rematerialize: ");
     PRINT_INST_NL(El);
@@ -648,6 +1084,10 @@ bool CloneAddressArithmetic::rematerialize(RematSet &ToProcess, unsigned int Flo
     // collect all uses of particular addrArith inst
     bool ShouldBeRemated = true;
     for (auto &U : V->uses()) {
+      // A use in an instruction the transaction detached as dead is gone.
+      auto *UserInst = llvm::dyn_cast<Instruction>(U.getUser());
+      if (UserInst && !UserInst->getParent())
+        continue;
       ShouldBeRemated &= isSafelyRematerializable(U);
       VectorOfUses.push_back(&U);
     }
@@ -659,7 +1099,20 @@ bool CloneAddressArithmetic::rematerialize(RematSet &ToProcess, unsigned int Flo
     RematChain Chain = collectRematChain(El, FlowThreshold, OwnedChainsOnly ? &ToProcess : nullptr);
     if (skipChain(Chain, El))
       continue;
-    std::reverse(Chain.begin(), Chain.end());
+
+    // Each use site is rewritten and judged on its own, last use first, so a
+    // use next to the definition cannot cancel the saving of a distant one.
+    sortUsesLastFirst(BlockOrder, VectorOfUses);
+
+    // Baseline for the next trial: a kept trial becomes it, a rejected one
+    // restores the IR, so each use site is measured once. The first compile
+    // measures the stage as a whole instead, in commitIfBudgetReached.
+    const bool MeasureEachTrial = !ForceRemat && !m_firstCompile;
+    PressureMetrics Current;
+    if (MeasureEachTrial)
+      Current = BlockMetrics.empty() ? measureAllBlocks() : sumBlockMetrics();
+
+    bool KeptAny = false;
 
     for (auto Use : VectorOfUses) {
 
@@ -668,30 +1121,141 @@ bool CloneAddressArithmetic::rematerialize(RematSet &ToProcess, unsigned int Flo
       auto User = Use->getUser();
       auto UserInst = llvm::dyn_cast<Instruction>(User);
 
-      if (!UserInst)
+      // Under a transaction a replaced original stays in place, dead, until the
+      // commit, and still uses its operands. Rewriting a use inside dead code
+      // shortens nothing.
+      if (!UserInst || llvm::isInstructionTriviallyDead(UserInst))
         continue;
 
       PRINT_LOG("remat: ");
       PRINT_INST(User);
       PRINT_LOG(" --> ");
 
+      // ---- apply speculatively; keep enough state to undo it exactly ----
+      RematClones.clear();
+      llvm::Value *Original = Use->get();
+
       auto Clone = cloneWithDependency(El);
       MDNode *Node = MDNode::get(El->getContext(), MDString::get(El->getContext(), "remat"));
       Clone->setMetadata("remat", Node);
       Clone->setName("cloned_" + El->getName());
       IGCLLVM::insertBefore(Clone, UserInst);
-      Tx.created(Clone);
-      Tx.replaceUse(*Use, Clone);
+      RematClones.push_back(Clone);
+      *Use = Clone;
 
       PRINT_INST_NL(Clone);
-      rematWholeChain(Clone, Chain, Tx);
+      rematWholeChain(Clone, Chain);
+
+      // A kept trial is registered with the caller's transaction, so a stage
+      // rollback can undo it. Rejected trials erase their own clones below and
+      // never reach the transaction.
+      auto keepTrial = [&]() {
+        for (auto *C : RematClones)
+          Tx.created(C);
+        *Use = Original;
+        Tx.replaceUse(*Use, Clone);
+        RematClones.clear();
+        KeptAny = true;
+      };
+
+      if (!MeasureEachTrial) {
+        keepTrial();
+        continue;
+      }
+
+      // Update liveness only for the values whose uses changed (the original, the
+      // clones' operands, the clones), over their whole live ranges, then
+      // re-measure every block whose Out set changed plus the edited blocks.
+      llvm::SmallVector<llvm::Value *, 16> Touched;
+      llvm::SmallPtrSet<llvm::Value *, 16> Clones(RematClones.begin(), RematClones.end());
+      Touched.push_back(El);
+      for (auto *C : RematClones)
+        for (auto &Op : C->operands())
+          if ((llvm::isa<llvm::Instruction>(Op) || llvm::isa<llvm::Argument>(Op)) && !Clones.count(Op) &&
+              !llvm::is_contained(Touched, Op.get()))
+            Touched.push_back(Op);
+
+      IGC::BBSet ChangedBlocks;
+      for (auto *V : Touched)
+        updateLiveness(V, ChangedBlocks);
+      for (auto *C : RematClones)
+        updateLiveness(C, ChangedBlocks);
+      ChangedBlocks.insert(UserInst->getParent());
+      ChangedBlocks.insert(El->getParent());
+
+      llvm::SmallVector<std::pair<llvm::BasicBlock *, PressureMetrics>, 8> Saved;
+      for (auto *BB : ChangedBlocks) {
+        Saved.push_back({BB, BlockMetrics[BB]});
+        BlockMetrics[BB] = measureBlock(BB);
+      }
+      PressureMetrics Trial = sumBlockMetrics();
+
+      if (!isImprovement(Current, Trial)) {
+        PRINT_LOG_NL("rejected: peak " << Current.Peak << "->" << Trial.Peak << " area " << Current.Area << "->"
+                                       << Trial.Area << " wArea " << Current.WeightedArea << "->" << Trial.WeightedArea
+                                       << " aboveBudget " << Current.AboveBudget << "->" << Trial.AboveBudget
+                                       << " wAboveBudget " << Current.WeightedAboveBudget << "->"
+                                       << Trial.WeightedAboveBudget);
+
+        // Restore the use first, so no clone is referenced any more, then drop
+        // the clones' own operands before erasing - the chain clones reference
+        // each other, so nothing may be erased while still in use.
+        *Use = Original;
+
+        // The liveness sets must not keep a pointer to an erased clone, or a
+        // later allocation at the same address would inherit its membership.
+        for (auto *C : RematClones) {
+          forgetLiveness(C);
+          forgetUniformity(C);
+          C->dropAllReferences();
+        }
+        for (auto It = RematClones.rbegin(); It != RematClones.rend(); ++It)
+          (*It)->eraseFromParent();
+        RematClones.clear();
+
+        // The IR is back to what it was, so recomputing the same values restores
+        // their liveness exactly, and the saved block figures are valid again.
+        IGC::BBSet Restored;
+        for (auto *V : Touched)
+          updateLiveness(V, Restored);
+        for (auto &Entry : Saved)
+          BlockMetrics[Entry.first] = Entry.second;
+        continue;
+      }
+
+      PRINT_LOG_NL("kept: area " << Current.Area << "->" << Trial.Area << " aboveBudget " << Current.AboveBudget << "->"
+                                 << Trial.AboveBudget << " wAboveBudget " << Current.WeightedAboveBudget << "->"
+                                 << Trial.WeightedAboveBudget);
+
+      Current = Trial;
+      keepTrial();
     }
 
+    if (!KeptAny)
+      continue;
+
+    Changed = true;
+
+    // Nothing is deleted before the commit, so a stage rollback can restore it;
+    // the dead original is handed to the transaction instead.
     Tx.replaced(El);
+    if (!MeasureEachTrial)
+      continue;
+
+    // The next root is measured against the IR without the dead original and
+    // the operands only it kept alive, as if they were deleted. Detaching keeps
+    // them restorable; detached roots still queued are skipped above.
+    Tx.detachDead();
+
+    // Whole function: detaching can remove instructions from any block, and no
+    // liveness set may keep pointing at one. The block figures are rebuilt when
+    // the next root is measured.
+    RPE->rerunLivenessAnalysis(*Func);
+    BlockMetrics.clear();
 
     PRINT_LOG_NL("");
   }
-  return true;
+  return Changed;
 }
 
 void CloneAddressArithmetic::estimateProfit(RematSet &ToProcess) {
@@ -701,8 +1265,8 @@ void CloneAddressArithmetic::estimateProfit(RematSet &ToProcess) {
   PRINT_LOG_NL("FINAL: ");
   PRINT_LOG_NL("SIZE: " << Vector.size());
 
-  auto Comp = [](RematPair &A, RematPair &B) { return A.second.size() > B.second.size(); };
-  std::sort(Vector.begin(), Vector.end(), Comp);
+  auto Comp = [](const RematPair &A, const RematPair &B) { return A.second.size() > B.second.size(); };
+  std::stable_sort(Vector.begin(), Vector.end(), Comp);
 
   for (const auto &el : Vector) {
 
@@ -846,6 +1410,7 @@ void CloneAddressArithmetic::rematerializeWithinBudget(Function &F, RematSet &To
   const unsigned int Budget = pressureBudget(F);
   const unsigned int SIMD16Pressure = simd16DropPressure(F, Budget);
   IRTransaction Remat;
+  Remat.OnDelete = [this](Instruction *I) { forgetUniformity(I); };
   rematerialize(ToProcess, FlowThreshold, Remat, OwnedChainsOnly);
   Remat.detachDead();
   commitIfBudgetReached(F, Remat, Budget, SIMD16Pressure);
@@ -859,12 +1424,17 @@ void CloneAddressArithmetic::speculateWholeChain(RematSet &ToProcess, unsigned i
     RematChain Chain = collectRematChain(I, UsesLimit, OwnedChainsOnly ? &ToProcess : nullptr);
     RematSet Set;
 
-    addToSetRemat(I, Set);
+    // Charge only what reconstruction would newly keep live, stopping at values
+    // another consumer holds live anyway - see addReconstructionInputs.
+    llvm::SmallPtrSet<Instruction *, 16> ChainMembers(Chain.begin(), Chain.end());
+    auto &Out = RPE->getOutSet();
+
+    addReconstructionInputs(I, ChainMembers, I, Out, Set);
     for (auto &el : Chain) {
       Set.remove(el);
       PRINT_LOG("[" << FlowMap[el] << "] ");
       PRINT_INST_NL(el);
-      addToSetRemat(el, Set);
+      addReconstructionInputs(el, ChainMembers, I, Out, Set);
     }
 
     for (auto *el : Set) {
@@ -881,12 +1451,20 @@ void CloneAddressArithmetic::speculateWholeChain(RematSet &ToProcess, unsigned i
   return;
 }
 
-static bool shouldRematForVRT(llvm::ArrayRef<VRT::ModeEntry> Table, uint32_t MaxPressure, uint32_t ProximityPercent) {
+// TargetBudget reports the register count the kernel would have to reach for the
+// decision to pay off, so that individual rewrites can be measured against the
+// same target the decision was made on.
+static bool shouldRematForVRT(llvm::ArrayRef<VRT::ModeEntry> Table, uint32_t MaxPressure, uint32_t ProximityPercent,
+                              unsigned int &TargetBudget) {
   if (Table.empty())
     return false;
 
-  if ((int)MaxPressure > Table.back().first)
+  if ((int)MaxPressure > Table.back().first) {
+    // Over even the most generous allocation, so it spills whatever happens.
+    // Getting back inside that allocation is the target.
+    TargetBudget = (unsigned int)Table.back().first;
     return true;
+  }
 
   auto Cur = findVRTBand(Table, MaxPressure);
 
@@ -896,12 +1474,20 @@ static bool shouldRematForVRT(llvm::ArrayRef<VRT::ModeEntry> Table, uint32_t Max
     --It;
     if (It->second == Cur->second)
       continue;
-    int TargetBudget = It->first;
-    uint32_t Threshold = TargetBudget + (uint32_t)TargetBudget * ProximityPercent / 100;
+    int Target = It->first;
+    uint32_t Threshold = Target + (uint32_t)Target * ProximityPercent / 100;
+    TargetBudget = (unsigned int)Target;
     return MaxPressure <= Threshold;
   }
 
   return false;
+}
+
+
+SIMDMode IGC::widestComputeSIMDSize(const CodeGenContext *CGCtx, const Function *F, GenXFunctionGroupAnalysis *FGA) {
+  SIMDMode Guess = IGC::bestGuessSIMDSize(CGCtx, F, FGA);
+
+  return Guess;
 }
 
 bool CloneAddressArithmetic::isRegPressureLow(Function &F) {
@@ -915,12 +1501,33 @@ bool CloneAddressArithmetic::isRegPressureLow(Function &F) {
   unsigned int PressureLimit = 0.01f * (float)m_rpeLimitPercent * (float)GRFSize;
   MaxPressure = RPE->getMaxRegCountForFunction(F, SIMD, &WI->Runner);
 
+  // A rewrite is measured against the target the gate admitted the function
+  // on. Off the VRT path that is one register below the gate's limit (the
+  // gate admits at MaxPressure >= PressureLimit, and measureBlock charges only
+  // pressure above the budget), less RematRPMargin because the IR-level
+  // estimate under-counts what the allocator demands. On VRT it is the band's
+  // register count, set below, with no margin.
+  unsigned int Margin = IGC_GET_FLAG_VALUE(RematRPMargin);
+  TrialBudget = PressureLimit > Margin + 1 ? PressureLimit - 1 - Margin : 0;
+
+  // RematRPELimit=0 means run regardless of pressure: skip the per-rewrite
+  // measurement. The VRT band gate below still applies.
+  ForceRemat = (PressureLimit == 0);
+
   auto VRTTable = CGCtx->platform.getVRTTable(/*SelectableOnly=*/true);
   if (!VRTTable.empty()) {
     unsigned int Proximity = IGC_GET_FLAG_VALUE(RematVRTProximityPercent);
-    bool ShouldRemat = shouldRematForVRT(VRTTable, MaxPressure, Proximity);
+    unsigned int TargetBudget = GRFSize;
+    bool ShouldRemat = shouldRematForVRT(VRTTable, MaxPressure, Proximity, TargetBudget);
+
+    // On VRT the rewrite is trying to drop the kernel into a band that grants
+    // more threads, so the band's register count is what it has to get under -
+    // not capacity, which is a whole band or more away.
+    TrialBudget = TargetBudget;
+
     PRINT_LOG_NL("VRT remat decision: SIMD: " << SIMD << " MaxPressure: " << MaxPressure
-                                              << " ProximityPercent: " << Proximity << " ShouldRemat: " << ShouldRemat);
+                                              << " ProximityPercent: " << Proximity << " TargetBudget: " << TargetBudget
+                                              << " ShouldRemat: " << ShouldRemat);
     writeLog();
     return !ShouldRemat;
   }
@@ -976,9 +1583,18 @@ void CloneAddressArithmetic::collectInstToProcess(RematSet &ToProcess, Function 
 
       if (IsCall) {
         for (auto &Arg : cast<CallInst>(I).args()) {
-          if (isRematInstruction(Arg)) {
-            ToProcess.insert(cast<Instruction>(&Arg));
+          if (!isRematInstruction(Arg))
+            continue;
+
+          Instruction *ArgInst = cast<Instruction>(&Arg);
+
+          if (feedsSharedResourceReads(ArgInst, WI)) {
+            PRINT_LOG("skipped: shared by repeated uniform raw reads: ");
+            PRINT_INST_NL(ArgInst);
+            continue;
           }
+
+          ToProcess.insert(ArgInst);
         }
 
         continue;
@@ -987,7 +1603,7 @@ void CloneAddressArithmetic::collectInstToProcess(RematSet &ToProcess, Function 
       llvm::Value *V =
           IsLoad ? static_cast<LoadInst *>(&I)->getPointerOperand() : static_cast<StoreInst *>(&I)->getPointerOperand();
 
-      if (isRematInstruction(V))
+      if (isRematInstruction(V) && !feedsSharedResourceReads(V, WI))
         ToProcess.insert(static_cast<Instruction *>(V));
 
       if (AllowDataFlowRematerialization && IsStore) {
@@ -1145,10 +1761,18 @@ bool CloneAddressArithmetic::runOnFunction(Function &F) {
   CGCtx = getAnalysis<CodeGenContextWrapper>().getCodeGenContext();
   WI = &getAnalysis<WIAnalysis>();
   FGA = getAnalysisIfAvailable<GenXFunctionGroupAnalysis>();
+  LI = &getAnalysis<llvm::LoopInfoWrapperPass>().getLoopInfo();
+
+  // All of this is per-function scratch state that lives on the pass object, so
+  // anything left behind leaks one function's decisions into the next.
+  Uses.clear();
+  FlowMap.clear();
+  Vector.clear();
+  RematClones.clear();
 
   initializeLogFile(F);
 
-  auto OriginalRematFlags = m_rematFlags;
+  const auto OriginalRematFlags = m_rematFlags;
   bool Modified = false;
 
   // The single flow stage only runs on retry.
@@ -1160,6 +1784,11 @@ bool CloneAddressArithmetic::runOnFunction(Function &F) {
   m_rematFlags = static_cast<IGC::REMAT_OPTIONS>(m_rematFlags & ~REMAT_DATAFLOW);
 
   Modified |= greedyRemat(F);
+
+  // The staged masking above is scratch for this function only. Without this
+  // the next function would start its first stage with REMAT_DATAFLOW already
+  // stripped.
+  m_rematFlags = OriginalRematFlags;
   return Modified;
 }
 

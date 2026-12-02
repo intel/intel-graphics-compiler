@@ -99,7 +99,38 @@ RematChainSet getRematChain(Value *V, Instruction *User) {
   return Chain;
 }
 
+// A chain is only allowed to claim instructions that exist for ITS target.
+// An instruction that another consumer still needs has to stay live no matter
+// what this chain does, so it is not reconstructible on the chain's behalf:
+// drop it, and propagate the drop to dependencies that were only reachable
+// through it (their sole user just left the chain).
+static void pruneOutsideConsumers(RematChainSet &Chain, llvm::Instruction *Target) {
+  bool Changed = true;
+  while (Changed) {
+    Changed = false;
+
+    llvm::SmallVector<Instruction *, 16> Members(Chain.begin(), Chain.end());
+    for (Instruction *I : Members) {
+      if (!Chain.count(I))
+        continue;
+
+      // No unique undroppable user means more than one real consumer.
+      auto *Sole = dyn_cast_or_null<Instruction>(IGCLLVM::getUniqueUndroppableUser(I));
+      if (Sole && (Sole == Target || Chain.count(Sole)))
+        continue;
+
+      Chain.erase(I);
+      Changed = true;
+    }
+  }
+}
+
 bool RematChainsAnalysis::runOnFunction(llvm::Function &F) {
+  // Analysis state is per-function. Left over entries alias instructions from
+  // the previously analysed function, so both containers must be reset here.
+  ValueToRematChainMap.clear();
+  RematChainPatterns.clear();
+
   for (auto &BB : F) {
     for (auto IIt = BB.rbegin(), IE = BB.rend(); IIt != IE; ++IIt) {
       Instruction &I = *IIt;
@@ -119,6 +150,7 @@ bool RematChainsAnalysis::runOnFunction(llvm::Function &F) {
         continue;
 
       RematChainSet Chain = getRematChain(Operand, &I);
+      pruneOutsideConsumers(Chain, &I);
 
       if (!Chain.empty()) {
         RematChainPatterns.push_back(std::make_unique<RematChainPattern>(Chain, AI, &I));
@@ -144,5 +176,6 @@ bool RematChainsAnalysis::runOnFunction(llvm::Function &F) {
   }
 #endif
 
-  return true;
+  // This is an analysis - it records chain patterns and never edits the IR.
+  return false;
 }

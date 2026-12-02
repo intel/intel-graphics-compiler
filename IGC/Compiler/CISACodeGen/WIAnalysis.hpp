@@ -92,6 +92,10 @@ public:
   /// @brief return true if there is calculated dependency type for requested value
   /// @param val llvm::Value to examine
   /// @return true if value has dependency type, false otherwise.
+  ///
+  /// Safe to call at any time, unlike whichDepend, which asserts on runner
+  /// state that only exists once the analysis has run for the function. Use
+  /// this to guard a whichDepend query for a value that may not be recorded.
   bool hasDependency(const llvm::Value *val) const;
 
   /// @brief Returns True if 'val' is uniform
@@ -103,6 +107,11 @@ public:
   /// incremental update of the dep-map on individual value
   /// without propagation. Exposed for later pass.
   void incUpdateDepend(const llvm::Value *val, WIBaseClass::WIDependancy dep) { m_depMap.SetAttribute(val, dep); }
+
+  /// drop the dep-map entry of a value that is about to be deleted. A pass that preserves this
+  /// analysis and deletes instructions must call it, or a value later allocated at the same
+  /// address inherits the deleted value's dependency.
+  void incRemoveDepend(const llvm::Value *val) { m_depMap.RemoveAttribute(val); }
 
   /// check if a value is defined inside divergent control-flow
   bool insideDivergentCF(const llvm::Value *val) const {

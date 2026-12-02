@@ -10,15 +10,18 @@
 ; REQUIRES: regkeys
 
 ; RUN: split-file %s %t
-; RUN: igc_opt --opaque-pointers %t/band.ll -S -o - -igc-clone-address-arithmetic --platformPtl --regkey=RematRPELimit=5 \
+; RUN: igc_opt --opaque-pointers %t/band.ll -S -o - -igc-clone-address-arithmetic --platformPtl --regkey=RematRPELimit=0 \
 ; RUN:   | FileCheck %s --check-prefix=BAND
-; RUN: igc_opt --opaque-pointers %t/band.ll -S -o - -igc-clone-address-arithmetic --platformPtl --regkey=RematRPELimit=5 \
+; RUN: igc_opt --opaque-pointers %t/band.ll -S -o - -igc-clone-address-arithmetic --platformPtl --regkey=RematRPELimit=0 \
 ; RUN:   --regkey=RematRetryRollback=0 | FileCheck %s --check-prefix=BAND-KEEP
-; RUN: igc_opt --opaque-pointers %t/ceiling.ll -S -o - -igc-clone-address-arithmetic --platformPtl --regkey=RematRPELimit=5 \
+; RUN: igc_opt --opaque-pointers %t/ceiling.ll -S -o - -igc-clone-address-arithmetic --platformPtl --regkey=RematRPELimit=0 \
 ; RUN:   | FileCheck %s --check-prefix=CEILING-KEEP
-; RUN: igc_opt --opaque-pointers %t/ceiling.ll -S -o - -igc-clone-address-arithmetic --platformPtl --regkey=RematRPELimit=5 \
+; RUN: igc_opt --opaque-pointers %t/ceiling.ll -S -o - -igc-clone-address-arithmetic --platformPtl --regkey=RematRPELimit=0 \
 ; RUN:   --regkey=ForceVRTGRFCeiling=96 | FileCheck %s --check-prefix=CEILING
 
+; RematRPELimit=0 skips the per-rewrite measurement, which rejects any rewrite that raises the peak, so these
+; runs exercise the stage budget alone.
+;
 ; Xe3 merged VRT table: {96,10} {128,8} {160,6} {192,5} {256,4}. Cloning the chains keeps both PHIs of each chain live
 ; up to its store. @band goes from 99 to 130 GRF, out of the 128 band into fewer threads, and is rolled back.
 ; BAND-NOT: add i64 %l0, %m0, !remat

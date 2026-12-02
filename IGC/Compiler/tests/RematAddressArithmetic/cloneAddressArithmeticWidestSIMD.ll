@@ -11,24 +11,31 @@
 ; Test register pressure estimation at the widest allowed SIMD on LNL, where abort on spill
 ; makes bestGuessSIMDSize() pick SIMD16. Estimated pressure is 8 GRFs at SIMD16 and 16 GRFs
 ; at SIMD32, against a limit of 12 GRFs (10% of 128).
-; At the best-guess SIMD all kernels are estimated at SIMD16 and not rematerialized.
-; At the widest SIMD @main is estimated at SIMD32 and rematerialized, while @reqd_sg16 stays at
-; its required sub-group size of 16 and @ray_query at the SIMD16 ray query width, so neither is
-; rematerialized.
+; At the best-guess SIMD all kernels are estimated at SIMD16.
+; At the widest SIMD @main is estimated at SIMD32, while @reqd_sg16 stays at its required
+; sub-group size of 16 and @ray_query at the SIMD16 ray query width.
 
-; RUN: igc_opt -platformlnl --opaque-pointers %s -S -o - -igc-clone-address-arithmetic --regkey=RematChainLimit=10 --regkey=RematFlowThreshold=100 --regkey=RematRPELimit=10 --dce | FileCheck %s --check-prefix=GUESS
-; RUN: igc_opt -platformlnl --opaque-pointers %s -S -o - -igc-clone-address-arithmetic --regkey=RematChainLimit=10 --regkey=RematFlowThreshold=100 --regkey=RematRPELimit=10 -remat-widest-simd --dce | FileCheck %s --check-prefix=WIDEST
+; RUN: igc_opt -platformlnl --opaque-pointers %s -S -o %t.guess.ll -igc-clone-address-arithmetic --regkey=RematChainLimit=10 --regkey=RematFlowThreshold=100 --regkey=RematRPELimit=10 --regkey=RematLog=1 --regkey=RematLogToErr=1 --dce 2>&1 | FileCheck %s --check-prefix=GUESS
+; RUN: igc_opt -platformlnl --opaque-pointers %s -S -o %t.widest.ll -igc-clone-address-arithmetic --regkey=RematChainLimit=10 --regkey=RematFlowThreshold=100 --regkey=RematRPELimit=10 -remat-widest-simd --regkey=RematLog=1 --regkey=RematLogToErr=1 --dce 2>&1 | FileCheck %s --check-prefix=WIDEST
 
-; GUESS-NOT: remat
+; Asserted on the SIMD width in the remat log: no rewrite here is profitable, so
+; !remat in the IR would not distinguish the kernels.
 
-; WIDEST-LABEL: define spir_kernel void @main(
-; WIDEST: [[CLONED:%.*]] = inttoptr i64 %{{.*}} to ptr addrspace(1), !remat
-; WIDEST-NEXT: load double, ptr addrspace(1) [[CLONED]]
-; WIDEST-LABEL: define spir_kernel void @reqd_sg16(
-; WIDEST-NOT: remat
-; WIDEST-LABEL: define spir_kernel void @ray_query(
-; WIDEST-NOT: remat
-; WIDEST: ret void
+; Each kernel logs its width once per remat stage, in module order. Bracketing
+; each positive match with the other width's -NOT pins the whole sequence, so
+; the widths are attributed to kernels rather than merely counted.
+
+; At the best-guess width every kernel is estimated at SIMD16.
+; GUESS-NOT: SIMD: 32 MaxPressure:
+; GUESS: SIMD: 16 MaxPressure:
+; GUESS-NOT: SIMD: 32 MaxPressure:
+
+; At the widest width @main widens to SIMD32, while @reqd_sg16 stays at its
+; required sub-group size and @ray_query at the ray query width.
+; WIDEST-NOT: SIMD: 16 MaxPressure:
+; WIDEST: SIMD: 32 MaxPressure:
+; WIDEST: SIMD: 16 MaxPressure:
+; WIDEST-NOT: SIMD: 32 MaxPressure:
 define spir_kernel void @main(ptr addrspace(1) %base, i64 %offset, i64 %I, i64 %J) {
   %baseArith = ptrtoint ptr addrspace(1) %base to i64
   %basePtr = mul nuw nsw i64 %offset, 207368

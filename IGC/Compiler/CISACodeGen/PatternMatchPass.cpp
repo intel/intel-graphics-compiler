@@ -301,7 +301,59 @@ bool CodeGenPatternMatch::ContractionAllowed(llvm::Instruction &I) const {
   return false;
 }
 
-// this function need to be in sync with CShader::EvaluateSIMDConstExpr on what can be supported
+// The SIMD-constant classifier as a free function, for passes outside pattern
+// matching; rematerialization uses it so it does not charge for expressions
+// the backend folds into a SIMD constant. Must stay in sync with
+// CShader::EvaluateSIMDConstExpr and CodeGenPatternMatch::SIMDConstExpr.
+//
+// Memoized per call: a binary operator recurses into both operands, so an
+// expression DAG with sharing would otherwise cost exponential time.
+static bool isSIMDConstantExpressionImpl(llvm::Value *V, llvm::DenseMap<const llvm::Value *, bool> &Memo) {
+  if (isa<ConstantInt>(V))
+    return true;
+
+  auto *C = dyn_cast<Instruction>(V);
+  if (!C)
+    return false;
+
+  auto It = Memo.find(V);
+  if (It != Memo.end())
+    return It->second;
+
+  // Guard against revisiting while this node is still being resolved.
+  Memo[V] = false;
+
+  bool IsConstExpr = false;
+  if (BinaryOperator *BinOp = dyn_cast<BinaryOperator>(C)) {
+    switch (BinOp->getOpcode()) {
+    case Instruction::Add:
+    case Instruction::Sub:
+    case Instruction::Mul:
+    case Instruction::Shl:
+    case Instruction::Or:
+    case Instruction::And:
+      IsConstExpr = isSIMDConstantExpressionImpl(BinOp->getOperand(0), Memo) &&
+                    isSIMDConstantExpressionImpl(BinOp->getOperand(1), Memo);
+      break;
+    default:
+      break;
+    }
+  } else if (llvm::GenIntrinsicInst *GenInst = dyn_cast<GenIntrinsicInst>(C)) {
+    IsConstExpr = GenInst->getIntrinsicID() == GenISAIntrinsic::GenISA_simdSize;
+  }
+
+  Memo[V] = IsConstExpr;
+  return IsConstExpr;
+}
+
+bool isSIMDConstantExpression(llvm::Value *V) {
+  llvm::DenseMap<const llvm::Value *, bool> Memo;
+  return isSIMDConstantExpressionImpl(V, Memo);
+}
+
+// Must stay in sync with CShader::EvaluateSIMDConstExpr and with
+// isSIMDConstantExpression above. Recurses through IsConstOrSimdConstExpr so
+// every intermediate node is cached in m_IsSIMDConstExpr.
 bool CodeGenPatternMatch::SIMDConstExpr(Instruction *C) {
   auto it = m_IsSIMDConstExpr.find(C);
   if (it != m_IsSIMDConstExpr.end()) {

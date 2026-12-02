@@ -1087,15 +1087,43 @@ void AddLegalizationPasses(CodeGenContext &ctx, IGCPassManager &mpm, PSSignature
     mpm.add(new IGCRegisterPressurePrinter("before_remat"));
   // Run address remat after GVN as it may hoist address calculations and
   // create PHI nodes with addresses.
+  //
+  // Option selection, highest precedence first:
+  //   explicit RematEnable                 -> all options
+  //   OpenCL first compile                 -> all options
+  //   retry permits remat and mask nonzero -> retry options
+  //   platform supports VRT                -> VRT options
+  //   otherwise                            -> do not schedule the pass
+  //
+  // A zero retry mask therefore falls back to the VRT mask; both masks zero
+  // disables this invocation unless RematEnable or the first-compile route
+  // forces it. OpenCL otherwise follows the same rules. The per-category gates
+  // (RematDataAllowCMP, RematCollectCallArgs) are applied by the pass itself,
+  // so every route observes them.
+  //
   // On the first compile attempt no SIMD width has been ruled out yet, so register pressure is
-  // estimated at the widest width the kernel may still be compiled for. Retry keeps bestGuessSIMDSize().
+  // estimated at the widest width the kernel may still be compiled for. The other routes use
+  // bestGuessSIMDSize(), widened for compute shaders by widestComputeSIMDSize().
   // Only where the SIMD16 drop can fire: elsewhere the first compile has no SIMD width to win.
   const bool simd16DropPossible =
       IGC_IS_FLAG_ENABLED(AllowSIMD16DropForXE2Plus) && (ctx.platform.isCoreXE2() || ctx.platform.isCoreXE3());
   const bool rematFirstCompile = IGC_IS_FLAG_ENABLED(RematFirstCompile) && ctx.type == ShaderType::OPENCL_SHADER &&
                                  simd16DropPossible && ctx.m_retryManager->IsFirstTry();
-  if (IGC_IS_FLAG_ENABLED(RematEnable) || rematFirstCompile ||
-      (ctx.m_retryManager->AllowCloneAddressArithmetic() && ctx.type == ShaderType::OPENCL_SHADER)) {
+  const bool rematForced = IGC_IS_FLAG_ENABLED(RematEnable);
+  const bool rematOpenCLRetry =
+      ctx.m_retryManager->AllowCloneAddressArithmetic() && ctx.type == ShaderType::OPENCL_SHADER;
+  const bool rematOnRetry =
+      ctx.m_retryManager->AllowCloneAddressArithmetic() && IGC_GET_FLAG_VALUE(RematOptionsForRetry) != 0;
+  const bool rematOnVRT = ctx.platform.supportsVRT() && IGC_GET_FLAG_VALUE(RematOptionsForVRT) != 0;
+
+  if (rematForced || rematFirstCompile || rematOpenCLRetry || rematOnRetry || rematOnVRT) {
+    // The OpenCL first-compile and retry routes predate the option masks and have
+    // always run every category, so they keep doing that rather than inheriting a
+    // mask that may be zero.
+    IGC::REMAT_OPTIONS rematOptions = IGC::REMAT_OPTIONS_ALL;
+    if (!rematForced && !rematFirstCompile && !rematOpenCLRetry)
+      rematOptions = static_cast<IGC::REMAT_OPTIONS>(rematOnRetry ? IGC_GET_FLAG_VALUE(RematOptionsForRetry)
+                                                                  : IGC_GET_FLAG_VALUE(RematOptionsForVRT));
 
     if (IGC_GET_FLAG_VALUE(RematInstCombineBefore))
       mpm.add(createIGCInstructionCombiningPass());
@@ -1130,43 +1158,13 @@ void AddLegalizationPasses(CodeGenContext &ctx, IGCPassManager &mpm, PSSignature
       // Shorter chains than on retry keep the instruction cost of the first compile low.
       constexpr unsigned FirstCompileChainLimit = 3;
       constexpr unsigned FirstCompileFlowThreshold = 1;
-      mpm.add(createCloneAddressArithmeticPass(FirstCompileChainLimit, FirstCompileFlowThreshold,
-                                               IGC_GET_FLAG_VALUE(RematRPELimit), IGC::widestAllowedSIMDSize,
-                                               /*FirstCompile=*/true));
+      mpm.add(createCloneAddressArithmeticPassWithFlags(rematOptions, FirstCompileChainLimit, FirstCompileFlowThreshold,
+                                                        IGC_GET_FLAG_VALUE(RematRPELimit), IGC::widestAllowedSIMDSize,
+                                                        /*FirstCompile=*/true));
     } else
-      mpm.add(createCloneAddressArithmeticPass(IGC_GET_FLAG_VALUE(RematChainLimit),
-                                               IGC_GET_FLAG_VALUE(RematFlowThreshold),
-                                               IGC_GET_FLAG_VALUE(RematRPELimit)));
-    // cloneAddressArithmetic leaves old instructions unnecessary
-    // dce pass helps to clean that up
-    mpm.add(createDeadCodeEliminationPass());
-    if (IGC_IS_FLAG_SET(DumpRegPressureEstimate))
-      mpm.add(new IGCRegisterPressurePrinter("after_remat"));
-  } else if (ctx.m_retryManager->AllowCloneAddressArithmetic() && IGC_GET_FLAG_VALUE(RematOptionsForRetry) ||
-             ctx.platform.supportsVRT() && IGC_GET_FLAG_VALUE(RematOptionsForVRT)) {
-
-    if (IGC_GET_FLAG_VALUE(RematInstCombineBefore))
-      mpm.add(createIGCInstructionCombiningPass());
-
-    // see comment above
-    if (IGC_GET_FLAG_VALUE(RematReassocBefore)) {
-      mpm.add(llvm::createReassociatePass());
-      mpm.add(llvm::createEarlyCSEPass());
-      mpm.add(llvm::createReassociatePass());
-      mpm.add(llvm::createEarlyCSEPass());
-      mpm.add(llvm::createReassociatePass());
-      mpm.add(llvm::createEarlyCSEPass());
-    }
-
-    // if both retry and VRT checks go through, retry is more important
-    auto rematOptions = ctx.m_retryManager->AllowCloneAddressArithmetic() && IGC_GET_FLAG_VALUE(RematOptionsForRetry)
-                            ? static_cast<IGC::REMAT_OPTIONS>(IGC_GET_FLAG_VALUE(RematOptionsForRetry))
-                            : static_cast<IGC::REMAT_OPTIONS>(IGC_GET_FLAG_VALUE(RematOptionsForVRT));
-
-    mpm.add(createCloneAddressArithmeticPassWithFlags(rematOptions, IGC_GET_FLAG_VALUE(RematChainLimit),
-                                                      IGC_GET_FLAG_VALUE(RematFlowThreshold),
-                                                      IGC_GET_FLAG_VALUE(RematRPELimit)));
-
+      mpm.add(createCloneAddressArithmeticPassWithFlags(rematOptions, IGC_GET_FLAG_VALUE(RematChainLimit),
+                                                        IGC_GET_FLAG_VALUE(RematFlowThreshold),
+                                                        IGC_GET_FLAG_VALUE(RematRPELimit), IGC::widestComputeSIMDSize));
     // cloneAddressArithmetic leaves old instructions unnecessary
     // dce pass helps to clean that up
     mpm.add(createDeadCodeEliminationPass());
