@@ -3441,11 +3441,7 @@ bool EmitsCrossThreadOffsetReloc(const CodeGenContext *ctx) {
 }
 
 bool AllowPullingKernelArguments(const CodeGenContext *ctx) {
-  if (IGC_IS_FLAG_DISABLED(PullKernelArgs) || ctx->type != ShaderType::OPENCL_SHADER) {
-    return false;
-  }
-
-  return ctx->platform.supportsPullingKernelArguments();
+  return ctx->type == ShaderType::OPENCL_SHADER && SupportsPullingKernelArguments(ctx->platform.getPlatformInfo());
 }
 
 // Returns the in-memory size of a kernel argument

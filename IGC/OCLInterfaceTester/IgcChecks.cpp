@@ -374,3 +374,36 @@ IGC_CHECK(regkey, "Interface v6: test that regkey token is returned correctly") 
   std::cout << readBuf(buf.get()) << "\n";
   return ExitCode::Success;
 }
+
+// Interface No. 6 - IgcFeaturesAndWorkarounds v2 field, depends on the platform and regkeys
+IGC_CHECK(max_param_size, "Interface v6: test that the reported max kernel arguments size depends on the platform") {
+  auto deviceCtx = cif->CreateInterface<IGC::IgcOclDeviceCtx<6>>();
+  if (!deviceCtx) {
+    std::cerr << "error: failed to create IGC::IgcOclDeviceCtx<6> interface\n";
+    return ExitCode::UnsupportedInterface;
+  }
+
+  auto buf = CIF::Builtins::CreateConstBuffer<CIF::Builtins::BufferSimple>(cif, nullptr, 0);
+  if (!buf) {
+    std::cerr << "error: failed to create output buffer\n";
+    return ExitCode::FailedToGetInterface;
+  }
+  deviceCtx->GetIGCRegKeys(buf.get());
+
+  // The reported size depends on the platform of the device ctx (pulling of kernel arguments)
+  auto platform = deviceCtx->GetPlatformHandle();
+  if (!applyPlatform(platform.get())) {
+    std::cerr << "error: check 'max_param_size' requires --platform <name>\n";
+    return ExitCode::MissingPlatform;
+  }
+
+  using H = IGC::IgcFeaturesAndWorkaroundsLatest;
+  auto h = deviceCtx->GetIgcFeaturesAndWorkaroundsHandle<H>();
+  if (!h) {
+    std::cerr << "error: failed to get IgcFeaturesAndWorkarounds handle\n";
+    return ExitCode::FailedToGetInterface;
+  }
+
+  std::cout << "MaxOCLParamSize=" << h->GetMaxOCLParamSize() << "\n";
+  return ExitCode::Success;
+}

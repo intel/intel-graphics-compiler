@@ -40,6 +40,7 @@ CIF_DECLARE_INTERFACE_PIMPL(IgcOclDeviceCtx) : CIF::PimplBase {
     platform.CreateImpl();
     gtSystemInfo.CreateImpl();
     igcFeaturesAndWorkarounds.CreateImpl();
+    igcFeaturesAndWorkarounds->SetPlatform(&platform);
     igcBuiltins.CreateImpl();
     igcOptionsAndCapabilities.CreateImpl();
   }

@@ -111,7 +111,7 @@ bool PullKernelArguments::run(Module &M, IGCMD::MetaDataUtils *pMdUtils, CodeGen
 
   const DataLayout &DL = M.getDataLayout();
   ModuleMetaData *ModMD = pCtx->getModuleMetaData();
-  const uint64_t MaxParamSize = pCtx->platform.getMaxOCLParameteSize();
+  const uint64_t MaxParamSize = pCtx->platform.getMaxOCLPushedParameterSize();
   bool Changed = false;
 
   for (Function &F : M) {

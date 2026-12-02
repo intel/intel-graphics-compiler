@@ -164,4 +164,12 @@ void SetCompilerCaps(const SUscSkuFeatureTable *pSkuFeatureTable, CPlatform *pla
   SetCompilerCaps(&SkuFeatureTable, platform);
 }
 
+bool SupportsPullingKernelArguments(const PLATFORM &platform) {
+  return CPlatform(platform).isCoreChildOf(IGFX_XE2_HPG_CORE) && IGC_IS_FLAG_ENABLED(PullKernelArgs);
+}
+
+uint32_t GetReportedMaxOCLParamSize(const PLATFORM &platform, const OCLCaps &caps) {
+  return SupportsPullingKernelArguments(platform) ? OCLCaps::MAX_PULLED_PARAMETER_SIZE : caps.MaxPushedParameterSize;
+}
+
 } // namespace IGC

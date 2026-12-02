@@ -21,9 +21,6 @@ SPDX-License-Identifier: MIT
 using namespace llvm;
 using namespace IGC;
 
-// Maximum total size of explicit kernel arguments when pulling is enabled
-static constexpr uint64_t MaxPulledKernelArgsSize = 32 * 1024;
-
 char ErrorCheckLPM::ID = 0;
 
 // Register pass to igc-opt
@@ -76,11 +73,11 @@ void ErrorCheck::checkArgsSize(Function &F) {
 
   auto DL = F.getParent()->getDataLayout();
   KernelArgs KernelArgs(F, &DL, MdUtils, ModMD, Ctx->platform.getGRFSize());
-  uint64_t MaxParamSize = Ctx->platform.getMaxOCLParameteSize();
-  // Arguments over the platform parameter size are pulled from cross-thread memory,
+  uint64_t MaxParamSize = Ctx->platform.getMaxOCLPushedParameterSize();
+  // Arguments over the push budget are pulled from cross-thread memory,
   // so only the hard cap on explicit arguments applies.
   if (AllowPullingKernelArguments(Ctx)) {
-    MaxParamSize = MaxPulledKernelArgsSize;
+    MaxParamSize = OCLCaps::MAX_PULLED_PARAMETER_SIZE;
   }
   uint64_t TotalSize = 0;
 

@@ -9,6 +9,8 @@ SPDX-License-Identifier: MIT
 #pragma once
 
 #include "ocl_igc_interface/igc_features_and_workarounds.h"
+#include "ocl_igc_interface/impl/platform_impl.h"
+#include "cif/export/muiltiversion.h"
 
 #include "cif/export/pimpl_base.h"
 #include "cif/helpers/memory.h"
@@ -29,6 +31,12 @@ CIF_DECLARE_INTERFACE_PIMPL(IgcFeaturesAndWorkarounds) : CIF::PimplBase {
   OCLCaps OCLCaps;
 
   // VISA-WA - OPEN : Maybe IGC would prefer to get WA table instead of generating one on its own?
+
+  void SetPlatform(CIF::Multiversion<Platform> * platformPtr) { this->platformPtr = platformPtr; }
+  CIF::Multiversion<Platform> *GetPlatform() const { return this->platformPtr; }
+
+protected:
+  CIF::Multiversion<Platform> *platformPtr = nullptr;
 };
 
 CIF_DEFINE_INTERFACE_TO_PIMPL_FORWARDING_CTOR_DTOR(IgcFeaturesAndWorkarounds);

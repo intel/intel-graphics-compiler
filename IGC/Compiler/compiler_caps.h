@@ -64,16 +64,26 @@ struct SCompilerHwCaps {
 };
 
 struct OCLCaps {
-  // minimal value for MaxParameterSize specified by OpenCL spec
+  // minimal value for CL_DEVICE_MAX_PARAMETER_SIZE specified by OpenCL spec
   static const unsigned MINIMAL_MAX_PARAMETER_SIZE = 1024;
 
-  // maximum size (in bytes) of the arguments that can be passed to OCL kernel
-  uint32_t MaxParameterSize = 2048;
+  // maximum total size (in bytes) of explicit kernel arguments when those over
+  // MaxPushedParameterSize are pulled from memory
+  static const unsigned MAX_PULLED_PARAMETER_SIZE = 32 * 1024;
+
+  // Push budget: maximum size (in bytes) of explicit kernel arguments loaded to GRFs by the payload
+  // prologue; without pulling it is also the maximum total size of explicit kernel arguments.
+  uint32_t MaxPushedParameterSize = 2048;
 };
 
 class CPlatform;
 
 void SetCompilerCaps(const SUscSkuFeatureTable *pSkuFeatureTable, CPlatform *platform);
 void SetCompilerCaps(SKU_FEATURE_TABLE *pSkuFeatureTable, CPlatform *platform);
+
+// Explicit kernel arguments over the push budget can be pulled from memory
+bool SupportsPullingKernelArguments(const PLATFORM &platform);
+// Max total size of explicit kernel arguments reported to the runtime
+uint32_t GetReportedMaxOCLParamSize(const PLATFORM &platform, const OCLCaps &caps);
 
 } // namespace IGC

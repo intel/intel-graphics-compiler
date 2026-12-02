@@ -64,9 +64,10 @@ private:
 
 public:
   void setOclCaps(OCLCaps &caps) { m_OCLCaps = caps; }
-  uint32_t getMaxOCLParameteSize() const {
+  // Push budget for explicit kernel arguments (see OCLCaps::MaxPushedParameterSize)
+  uint32_t getMaxOCLPushedParameterSize() const {
     uint32_t limitFromFlag = IGC_GET_FLAG_VALUE(OverrideOCLMaxParamSize);
-    return limitFromFlag ? limitFromFlag : m_OCLCaps.MaxParameterSize;
+    return limitFromFlag ? limitFromFlag : m_OCLCaps.MaxPushedParameterSize;
   }
   void OverrideRevId(unsigned short newRevId) { m_platformInfo.usRevId = newRevId; }
 
@@ -1483,8 +1484,6 @@ public:
     // Maps to vISA's "supportPureBF"
     return isCoreChildOf(IGFX_XE3P_CORE);
   }
-
-  bool supportsPullingKernelArguments() const { return isCoreChildOf(IGFX_XE2_HPG_CORE); }
 
   bool EnableCSWalkerPass() const { return isCoreChildOf(IGFX_XE2_HPG_CORE); }
 

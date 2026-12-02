@@ -11,6 +11,7 @@ SPDX-License-Identifier: MIT
 
 #include "cif/macros/enable.h"
 #include "Probe/Assertion.h"
+#include "Compiler/compiler_caps.h"
 
 namespace IGC {
 
@@ -47,11 +48,13 @@ DEFINE_GET_SET(IgcFeaturesAndWorkarounds, 1, FtrPooledEuEnabled, bool);
 DEFINE_GET_SET(IgcFeaturesAndWorkarounds, 1, FtrResourceStreamer, bool);
 
 uint32_t CIF_GET_INTERFACE_CLASS(IgcFeaturesAndWorkarounds, 2)::GetMaxOCLParamSize() const {
-  return CIF_GET_PIMPL()->OCLCaps.MaxParameterSize;
+  const auto *impl = CIF_GET_PIMPL();
+  IGC_ASSERT(impl->GetPlatform());
+  return GetReportedMaxOCLParamSize(impl->GetPlatform()->GetImpl()->p, impl->OCLCaps);
 }
 void CIF_GET_INTERFACE_CLASS(IgcFeaturesAndWorkarounds, 2)::SetMaxOCLParamSize(uint32_t s) {
   IGC_ASSERT(s >= OCLCaps::MINIMAL_MAX_PARAMETER_SIZE);
-  CIF_GET_PIMPL()->OCLCaps.MaxParameterSize = s;
+  CIF_GET_PIMPL()->OCLCaps.MaxPushedParameterSize = s;
 }
 
 bool CIF_GET_INTERFACE_CLASS(IgcFeaturesAndWorkarounds, 4)::GetFtrEfficient64BitAddressing() const {
