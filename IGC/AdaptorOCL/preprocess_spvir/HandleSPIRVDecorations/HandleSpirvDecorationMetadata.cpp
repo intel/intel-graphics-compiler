@@ -25,6 +25,7 @@ SPDX-License-Identifier: MIT
 
 #include "spirv/unified1/spirv.hpp"
 
+#include <optional>
 #include <regex>
 
 using namespace llvm;
@@ -339,6 +340,9 @@ void HandleSpirvDecorationMetadata::visitCallInst(CallInst &I) {
   static const Regex patternPredicatedReadSPV("_Z[0-9]+__spirv_PredicatedLoadINTEL.+");
   static const Regex patternPredicatedWriteSPV("_Z[0-9]+__spirv_PredicatedStoreINTEL.+");
   static const Regex patternSpirvSqrt("_Z[0-9]+__spirv_ocl_sqrt(Dv[0-9]+_)?(f|d|Dh)");
+  static const Regex patternMiniFloatConvert(
+      "_Z[0-9]+__builtin_spirv_Convert(FP16|BF16)To(E4M3|E5M2|E2M1|Int4)(EXT|INTEL)");
+  static const Regex patternClampFP8Convert("_Z[0-9]+__builtin_spirv_ClampConvert(FP16|BF16)To(E4M3|E5M2)INTEL");
 
   SmallVector<StringRef, 4> Matches;
   StringRef FuncName = F->getName();
@@ -363,6 +367,10 @@ void HandleSpirvDecorationMetadata::visitCallInst(CallInst &I) {
     visitPredicatedStoreInst(I);
   } else if (patternSpirvSqrt.match(FuncName)) {
     visitSpirvSqrtCallInst(I);
+  } else if (patternMiniFloatConvert.match(FuncName, &Matches)) {
+    visitMiniFloatConvertCallInst(I, Matches[2]);
+  } else if (patternClampFP8Convert.match(FuncName, &Matches)) {
+    visitMiniFloatConvertCallInst(I, Matches[2]);
   }
 }
 
@@ -663,7 +671,7 @@ void HandleSpirvDecorationMetadata::visitSpirvSqrtCallInst(CallInst &I) {
   }
 }
 
-void HandleSpirvDecorationMetadata::handleFPRoundingMode(Instruction &I, SmallPtrSetImpl<MDNode *> &MDNodes) {
+static uint64_t getFPRoundingMode(SmallPtrSetImpl<MDNode *> &MDNodes) {
   IGC_ASSERT_MESSAGE(MDNodes.size() == 1, "Only one FPRoundingMode decoration can be applied to a single instruction!");
 
   MDNode *Node = *MDNodes.begin();
@@ -675,7 +683,11 @@ void HandleSpirvDecorationMetadata::handleFPRoundingMode(Instruction &I, SmallPt
   auto *RoundingModeCI = dyn_cast<ConstantInt>(RoundingModeMD->getValue());
   IGC_ASSERT(RoundingModeCI);
 
-  uint64_t RoundingMode = RoundingModeCI->getZExtValue();
+  return RoundingModeCI->getZExtValue();
+}
+
+void HandleSpirvDecorationMetadata::handleFPRoundingMode(Instruction &I, SmallPtrSetImpl<MDNode *> &MDNodes) {
+  uint64_t RoundingMode = getFPRoundingMode(MDNodes);
 
   // SPIR-V FPRoundingMode values:
   // 0 = RTE (Round to Nearest Even)
@@ -760,4 +772,54 @@ void HandleSpirvDecorationMetadata::handleFPRoundingMode(Instruction &I, SmallPt
 
   if (OrigFunc && OrigFunc->getNumUses() == 0)
     m_BuiltinsToRemove.insert(OrigFunc);
+}
+
+static std::optional<uint64_t> findFPRoundingMode(Value *V) {
+  auto SpirvDecorations = parseSPIRVDecorationsFromMD(V);
+  auto RoundingModeIt = SpirvDecorations.find(spv::DecorationFPRoundingMode);
+  if (RoundingModeIt == SpirvDecorations.end())
+    return std::nullopt;
+  return getFPRoundingMode(RoundingModeIt->second);
+}
+
+static StringRef formatSpirvDstType(StringRef Token) {
+  if (Token == "E4M3")
+    return "Float8E4M3EXT";
+  if (Token == "E5M2")
+    return "Float8E5M2EXT";
+  if (Token == "E2M1")
+    return "Float4E2M1EXT";
+  if (Token == "Int4")
+    return "a 4-bit integer";
+  return Token;
+}
+
+// SPV_INTEL_fp_conversions, Client API Environment: RTE is the only supported rounding mode for conversions to
+// FP8, FP4 and 4-bit integers. For FP8 and FP4, RTE is also the default; for OpConvertFToS to 4-bit integers,
+// the default is omitted (general float-to-int default is RTZ), so a missing mode gets a warning.
+void HandleSpirvDecorationMetadata::checkRTEOnlyConversion(Instruction &I, std::optional<uint64_t> RoundingMode,
+                                                           StringRef DstType) {
+  if (!RoundingMode) {
+    if (DstType == "Int4") {
+      m_pCtx->EmitWarning("Conversion to a 4-bit integer has no FPRoundingMode decoration; using RTE (round to nearest "
+                          "even). The default may change on future platforms; decorate the conversion with "
+                          "FPRoundingMode RTE to keep this behavior.",
+                          &I);
+    }
+    return;
+  }
+  if (*RoundingMode == spv::FPRoundingModeRTE)
+    return;
+
+  constexpr const char *RoundingModeNames[] = {"RTE", "RTZ", "RTP", "RTN"};
+  std::string Message = "FPRoundingMode ";
+  Message += *RoundingMode < std::size(RoundingModeNames) ? RoundingModeNames[*RoundingMode] : "unknown";
+  Message += " is not supported for conversions to ";
+  Message += formatSpirvDstType(DstType);
+  Message += " on this platform; only RTE is supported.";
+  m_pCtx->EmitError(Message.c_str(), &I);
+}
+
+void HandleSpirvDecorationMetadata::visitMiniFloatConvertCallInst(CallInst &I, StringRef DstType) {
+  checkRTEOnlyConversion(I, findFPRoundingMode(&I), DstType);
 }

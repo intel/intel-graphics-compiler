@@ -19,6 +19,7 @@ SPDX-License-Identifier: MIT
 #include "Compiler/MetaDataUtilsWrapper.h"
 #include "Compiler/CodeGenPublic.h"
 
+#include <optional>
 #include <string>
 
 namespace IGC {
@@ -48,6 +49,7 @@ public:
   void visitPredicatedLoadInst(llvm::CallInst &I);
   void visitPredicatedStoreInst(llvm::CallInst &I);
   void visitSpirvSqrtCallInst(llvm::CallInst &I);
+  void visitMiniFloatConvertCallInst(llvm::CallInst &I, llvm::StringRef DstType);
 
 private:
   llvm::Module *m_Module = nullptr;
@@ -71,6 +73,7 @@ private:
   void handleCacheControlINTELForOCL1DBlockPrefetch(llvm::CallInst &I, llvm::SmallPtrSetImpl<llvm::MDNode *> &MDNodes,
                                                     llvm::SmallVectorImpl<llvm::StringRef> &Matches);
   void handleFPRoundingMode(llvm::Instruction &I, llvm::SmallPtrSetImpl<llvm::MDNode *> &MDNodes);
+  void checkRTEOnlyConversion(llvm::Instruction &I, std::optional<uint64_t> RoundingMode, llvm::StringRef DstType);
 
   llvm::Type *getArgumentType(const std::string &demangledName, size_t argNo, llvm::LLVMContext &ctx);
 };

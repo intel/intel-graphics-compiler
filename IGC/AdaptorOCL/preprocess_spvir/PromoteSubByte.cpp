@@ -929,6 +929,7 @@ CallInst *PromoteSubByte::promoteCall(CallInst *call) {
   newCall->setCallingConv(call->getCallingConv());
   setPromotedAttributes(newCall, call->getAttributes());
   newCall->setDebugLoc(call->getDebugLoc());
+  newCall->setMetadata("spirv.Decorations", call->getMetadata("spirv.Decorations"));
   return newCall;
 }
 
