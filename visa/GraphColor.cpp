@@ -981,12 +981,21 @@ void BankConflictPass::setupBundleConflictsforTwoSrcsInst(G4_INST *inst) {
   return;
 }
 
+// The Xe2 changes to the bank setup of mad operands in this pass were
+// measured for floating-point mad only.
+bool BankConflictPass::steersAroundPreAssignedBanks(const G4_INST *inst) const {
+  return gra.kernel.fg.builder->doPreAssignedBankBCR() &&
+         inst->opcode() == G4_mad && IS_TYPE_FLOAT_ALL(inst->getExecType());
+}
+
 void BankConflictPass::setupBankConflictsforMad(G4_INST *inst) {
   BankConflict srcBC[3];
   unsigned offset[3];
   G4_Declare *dcls[3];
   G4_Declare *opndDcls[3];
   BankConflict assignedBank = BANK_CONFLICT_NONE; // Flip for next
+
+  const bool usePreAssignedBanks = steersAroundPreAssignedBanks(inst);
 
   for (int i = 0; i < 3; i += 1) {
     dcls[i] = nullptr;
@@ -1000,7 +1009,11 @@ void BankConflictPass::setupBankConflictsforMad(G4_INST *inst) {
 
     dcls[i] = GetTopDclFromRegRegion(src);
     opndDcls[i] = src->getBase()->asRegVar()->getDeclare();
-    offset[i] = (opndDcls[i]->getOffsetFromBase() + src->getLeftBound()) /
+    // The left bound is already relative to the top declare, alias offsets
+    // included, so do not add them a second time.
+    const unsigned aliasOffset =
+        usePreAssignedBanks ? 0 : opndDcls[i]->getOffsetFromBase();
+    offset[i] = (aliasOffset + src->getLeftBound()) /
                 gra.kernel.numEltPerGRF<Type_UB>();
     srcBC[i] = gra.getBankConflict(dcls[i]);
 

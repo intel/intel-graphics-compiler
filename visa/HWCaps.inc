@@ -414,6 +414,15 @@ bool doBundleCR() const { return getBundleCRMode() != 0; }
 
 bool doBundleCRForNonDpas() const { return (getBundleCRMode() & 2) != 0; }
 
+// Bank and bundle changes for floating-point mad operands in RA. They extend
+// non-dpas bundle conflict reduction. Measured on BMG with 128 GRFs only, so
+// they are off in other GRF modes, and IGC turns them off for other Xe2
+// products.
+bool doPreAssignedBankBCR() const {
+  return getPlatform() == Xe2 && kernel.getNumRegTotal() == 128 &&
+         getOption(vISA_PreAssignedBankBCR) && doBundleCRForNonDpas();
+}
+
 bool hasMadm() const {
   return (getPlatform() != GENX_ICLLP && !isXeLP() && getPlatform() != Xe_DG2 &&
           getPlatform() != Xe_MTL && getPlatform() != Xe_ARL);

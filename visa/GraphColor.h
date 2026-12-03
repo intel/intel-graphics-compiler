@@ -75,6 +75,7 @@ private:
 
   void setupBankConflictsforTwoGRFs(G4_INST *inst);
   void setupBankConflictsforMad(G4_INST *inst);
+  bool steersAroundPreAssignedBanks(const G4_INST *inst) const;
   void setupBundleConflictsforTwoSrcsInst(G4_INST *inst);
   void setupBankConflictsForBB(G4_BB *bb, unsigned &threeSourceInstNum,
                                unsigned &sendInstNum, unsigned numRegLRA,
