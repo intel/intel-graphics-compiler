@@ -86,7 +86,8 @@ private:
   bool validateElementType(const ElType ElemTy, llvm::StringRef ParamName, llvm::StringRef BuiltinName,
                            const llvm::CallInst &CI);
   bool validateDpasElemCounts(int M, int AElemCount, int BElemCount, uint32_t Operands, llvm::CallInst &CI);
-  bool validateBdpasElemCounts(int M, int AElemCount, int BElemCount, const llvm::CallInst &CI);
+  bool validateBdpasElemCounts(int ResultElemCount, int AElemCount, int BElemCount, bool IsDoubleSubgroup,
+                               const llvm::CallInst &CI);
   bool validateScaleType(const llvm::Value *Scale, llvm::StringRef ParamName, int K, const llvm::CallInst &CI);
 
   void diagnoseUnsupportedCombination(const SupportedTableKey &Key, const SupportedTable &Table,

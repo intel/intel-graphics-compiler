@@ -7189,14 +7189,15 @@ void CEncoder::bdpas(CVariable *Dst, CVariable *Acc, CVariable *B, PrecisionType
   // to provide double the amount of scaling parameters.
   // New part of scaling parameters needs to be separated
   // by a stride of 32 elements.
-  auto insertStrideIntoScaling = [this](CVariable *Src, CVariable *&Dst, uint16_t OriginalStride, uint16_t DataSize) {
+  auto insertStrideIntoScaling = [this](CVariable *Src, CVariable *&Dst, uint16_t OriginalStride, uint16_t DataSize,
+                                        e_alignment Align) {
     IGC_ASSERT(DataSize <= OriginalStride);
     IGC_ASSERT(OriginalStride * 2 <= Src->GetNumberElement());
     VISA_Exec_Size moveExecSize = visaExecSize(lanesToSIMDMode((DataSize)));
     const VISA_EMask_Ctrl moveEMask = ConvertMaskToVisaType(m_encoderState.m_mask, true /*noMask*/);
 
     const uint16_t stride = 32;
-    Dst = this->m_program->GetNewVariable(DataSize + stride, Src->GetType(), Src->GetAlign(), Src->IsUniform(),
+    Dst = this->m_program->GetNewVariable(DataSize + stride, Src->GetType(), Align, Src->IsUniform(),
                                           CName(Src->getName(), "StridedScale"));
 
     VISA_GenVar *srcVisa = GetVISAVariable(Src);
@@ -7220,106 +7221,41 @@ void CEncoder::bdpas(CVariable *Dst, CVariable *Acc, CVariable *B, PrecisionType
   };
 
   if (aluExecSize == EXEC_SIZE_32) {
-    constexpr unsigned numParts = 2;
-    VISA_Exec_Size fromExecSize = aluExecSize;
-    VISA_Exec_Size toExecSize = SplitExecSize(fromExecSize, numParts);
-
-    auto splitIntoParts = [this, toExecSize, fromExecSize](unsigned Count, CVariable *Src,
-                                                           CVariable *(&SrcParts)[numParts], bool isDst) {
-      uint16_t newNumElems = (uint16_t)(visaNumLanes(toExecSize) * Count);
-      IGC_ASSERT(newNumElems <= Src->GetNumberElement());
-      SrcParts[0] =
-          this->m_program->GetNewVariable(newNumElems, Src->GetType(), Src->GetAlign(), Src->IsUniform(), CName::NONE);
-      SrcParts[1] =
-          this->m_program->GetNewVariable(newNumElems, Src->GetType(), Src->GetAlign(), Src->IsUniform(), CName::NONE);
-      if (!isDst) {
-        // Starting offset is calculated from AliasOffset only (subVar not
-        // used).
-        uint32_t srcOfstBytesSrc = Src->GetAliasOffset();
-        SplitPayloadToLowerSIMD(Src, srcOfstBytesSrc, Count, SrcParts[0], SrcParts[1], visaNumLanes(fromExecSize));
-      }
-    };
-
-    auto splitInHalf = [this, toExecSize, fromExecSize, splitIntoParts](CVariable *Src,
-                                                                        CVariable *(&SrcParts)[numParts], bool isDst) {
-      splitIntoParts(Src->GetNumberElement() / visaNumLanes(toExecSize) / 2, Src, SrcParts, isDst);
-    };
-
-    CVariable *partsAcc[numParts] = {};
-    if (Acc) {
-      splitIntoParts(repeatCount, Acc, partsAcc, false);
-    }
-
-    CVariable *partsDst[numParts] = {partsAcc[0], partsAcc[1]};
-    if (Dst != Acc) {
-      splitIntoParts(repeatCount, Dst, partsDst, true);
-    }
-
-    CVariable *partsB[numParts] = {};
-    splitInHalf(B, partsB, false);
-
-    CVariable *scalingUnstridedPartsB[numParts] = {};
-    splitInHalf(BScaling, scalingUnstridedPartsB, false);
-
-    CVariable *scalingUnstridedPartsA[numParts] = {};
-    splitInHalf(AScaling, scalingUnstridedPartsA, false);
-
-    CVariable *scalingPartsB[numParts] = {};
-    CVariable *scalingPartsA[numParts] = {};
-
-    for (unsigned i = 0; i < numParts; i++) {
-      if (scaleNeedsStriding) {
-        insertStrideIntoScaling(scalingUnstridedPartsB[i], scalingPartsB[i], 16, 16);
-        insertStrideIntoScaling(scalingUnstridedPartsA[i], scalingPartsA[i], 16, 8);
-      } else {
-        scalingPartsB[i] = scalingUnstridedPartsB[i];
-        scalingPartsA[i] = scalingUnstridedPartsA[i];
-      }
-    }
-
-    IGC_ASSERT(A->GetSize() == 256);
-    IGC_ASSERT(partsB[0]->GetSize() == 512);
-    IGC_ASSERT(partsB[1]->GetSize() == 512);
-
-    for (unsigned partIndex = 0; partIndex < numParts; ++partIndex) {
-      VISA_EMask_Ctrl splitExecMask = SplitEMask(fromExecSize, toExecSize, partIndex, execMask);
-      VISA_RawOpnd *dstOpnd = GetRawDestination(partsDst[partIndex]);
-      VISA_RawOpnd *srcOpnd0 = GetRawSource(partsAcc[partIndex]);
-      VISA_RawOpnd *srcOpnd1 = GetRawSource(partsB[partIndex]);
-      VISA_RawOpnd *srcOpnd2 = GetRawSource(A);
-      VISA_VectorOpnd *srcOpnd3 = GetSourceOperand(scalingPartsB[partIndex], noMod);
-      VISA_VectorOpnd *srcOpnd4 = GetSourceOperand(scalingPartsA[partIndex], noMod);
-
-      V(vKernel->AppendVISABdpasInst(ISA_BDPAS, nullptr, splitExecMask, toExecSize, dstOpnd, srcOpnd0, srcOpnd1,
-                                     srcOpnd2, srcOpnd3, srcOpnd4, src2Precision, src1Precision, systolicDepth,
-                                     repeatCount));
-    }
-    uint32_t dstOfstBytes = m_encoderState.m_dstOperand.subVar * getGRFSize() + Dst->GetAliasOffset();
-    MergePayloadToHigherSIMD(partsDst[0], partsDst[1], repeatCount, Dst, dstOfstBytes, visaNumLanes(fromExecSize));
-  } else if (aluExecSize == EXEC_SIZE_16) {
+    // Sub-group size 32, N = 16: lanes 0-15 hold the even rows, 16-31 the odd
+    // rows. SIMD32 <n x T> has the same raw layout as SIMD16 <2n x T>, so one
+    // SIMD16 bdpas is emitted (as for dpas in SIMD32 kernels).
     if (scaleNeedsStriding) {
-      CVariable *scalingStridedB = nullptr;
-      CVariable *scalingStridedA = nullptr;
-      insertStrideIntoScaling(BScaling, scalingStridedB, 16, 16);
-      insertStrideIntoScaling(AScaling, scalingStridedA, 16, 8);
-      BScaling = scalingStridedB;
-      AScaling = scalingStridedA;
+      // K == 64: the second scale block is already at +32 bytes, only copy
+      // into a GRF-aligned variable (src3/src4 sub-register rules).
+      CVariable *scalingAlignedB = nullptr;
+      CVariable *scalingAlignedA = nullptr;
+      insertStrideIntoScaling(BScaling, scalingAlignedB, 32, 32, EALIGN_GRF);
+      insertStrideIntoScaling(AScaling, scalingAlignedA, 32, 32, EALIGN_GRF);
+      BScaling = scalingAlignedB;
+      AScaling = scalingAlignedA;
     }
-
-    IGC_ASSERT(A->GetSize() == 256);
-    IGC_ASSERT(B->GetSize() == 512);
-
-    VISA_Exec_Size execSize = EXEC_SIZE_16;
-    VISA_RawOpnd *dstOpnd = GetRawDestination(Dst);
-    VISA_RawOpnd *srcOpnd0 = GetRawSource(Acc);
-    VISA_RawOpnd *srcOpnd1 = GetRawSource(B);
-    VISA_RawOpnd *srcOpnd2 = GetRawSource(A);
-    VISA_VectorOpnd *srcOpnd3 = GetSourceOperand(BScaling, noMod);
-    VISA_VectorOpnd *srcOpnd4 = GetSourceOperand(AScaling, noMod);
-
-    V(vKernel->AppendVISABdpasInst(ISA_BDPAS, nullptr, execMask, execSize, dstOpnd, srcOpnd0, srcOpnd1, srcOpnd2,
-                                   srcOpnd3, srcOpnd4, src2Precision, src1Precision, systolicDepth, repeatCount));
+  } else if (scaleNeedsStriding) {
+    CVariable *scalingStridedB = nullptr;
+    CVariable *scalingStridedA = nullptr;
+    insertStrideIntoScaling(BScaling, scalingStridedB, 16, 16, BScaling->GetAlign());
+    insertStrideIntoScaling(AScaling, scalingStridedA, 16, 8, AScaling->GetAlign());
+    BScaling = scalingStridedB;
+    AScaling = scalingStridedA;
   }
+
+  IGC_ASSERT_EXIT_MESSAGE(A->GetSize() == 256, "bdpas A must be 8 rows x 32 bytes");
+  IGC_ASSERT_EXIT_MESSAGE(B->GetSize() == 512, "bdpas B must be 8 rows x 16 dwords");
+
+  VISA_Exec_Size execSize = EXEC_SIZE_16;
+  VISA_RawOpnd *dstOpnd = GetRawDestination(Dst);
+  VISA_RawOpnd *srcOpnd0 = GetRawSource(Acc);
+  VISA_RawOpnd *srcOpnd1 = GetRawSource(B);
+  VISA_RawOpnd *srcOpnd2 = GetRawSource(A);
+  VISA_VectorOpnd *srcOpnd3 = GetSourceOperand(BScaling, noMod);
+  VISA_VectorOpnd *srcOpnd4 = GetSourceOperand(AScaling, noMod);
+
+  V(vKernel->AppendVISABdpasInst(ISA_BDPAS, nullptr, execMask, execSize, dstOpnd, srcOpnd0, srcOpnd1, srcOpnd2,
+                                 srcOpnd3, srcOpnd4, src2Precision, src1Precision, systolicDepth, repeatCount));
 }
 
 void CEncoder::dpas(CVariable *dst, CVariable *input, CVariable *weight, PrecisionType weight_precision,

@@ -109,6 +109,7 @@ private:
   static const StringRef SG_PREFIX_BFDPAS;
   static const StringRef SG_PREFIX_SDPAS16;
   static const StringRef SG_PREFIX_BDPAS16;
+  static const StringRef SG_PREFIX_BDPAS32N16;
 
   /// The bf conversion builtin function's name has the format as
   ///    __builtin_IB_<srcType>to<dstType>[_<rm>]_<1|2|3|4|8|16>
@@ -150,6 +151,9 @@ private:
   bool processSdpas(CallInst &CI);
   ///  Naming convetion of Bdpas
   ///  __builtin_IB_sub_group16_bdpas_<retty>_<accty>_<aty>_<bty>_<depth>_<rcount>
+  ///  __builtin_IB_sub_group32n16_bdpas_<retty>_<accty>_<aty>_<bty>_<depth>_<rcount>
+  ///     32n16: sub-group size 32 with N = 16; each work-item holds half of the
+  ///            rows, so dst/acc/A/B have half of the elements.
   ///     retty/accty :  f|hf|bf
   ///     aty/bty     :  bf|hf|e2m1
   ///     depth       :  8
@@ -220,6 +224,7 @@ const StringRef DpasFuncsResolution::SG_PREFIX_HFDPAS = "__builtin_IB_sub_group_
 const StringRef DpasFuncsResolution::SG_PREFIX_BFDPAS = "__builtin_IB_sub_group_bfdpas";
 const StringRef DpasFuncsResolution::SG_PREFIX_SDPAS16 = "__builtin_IB_sub_group16_sdpas";
 const StringRef DpasFuncsResolution::SG_PREFIX_BDPAS16 = "__builtin_IB_sub_group16_bdpas";
+const StringRef DpasFuncsResolution::SG_PREFIX_BDPAS32N16 = "__builtin_IB_sub_group32n16_bdpas";
 
 // Register pass to igc-opt
 #define PASS_FLAG                                                                                                      \
@@ -940,12 +945,23 @@ bool DpasFuncsResolution::processBdpas(CallInst &CI) {
   Type *IntTy = Type::getInt32Ty(Ctx);
 
   int DstTy, AccTy, PA, PB, SD, RC;
-  if (!m_pCtx->platform.hasExecSize16DPAS() ||
-      !IGCLLVM::starts_with(FuncName, DpasFuncsResolution::SG_PREFIX_BDPAS16)) {
+  if (!m_pCtx->platform.hasExecSize16DPAS())
+    return false;
+
+  // Sub-group size 32 with N = 16: same shape as SIMD16, half of the data per
+  // work-item. See the comment on IsDoubleSubgroup in processDpas.
+  [[maybe_unused]] bool IsDoubleSubgroup = false;
+  StringRef SGPrefix;
+  if (IGCLLVM::starts_with(FuncName, DpasFuncsResolution::SG_PREFIX_BDPAS16)) {
+    SGPrefix = DpasFuncsResolution::SG_PREFIX_BDPAS16;
+  } else if (IGCLLVM::starts_with(FuncName, DpasFuncsResolution::SG_PREFIX_BDPAS32N16)) {
+    SGPrefix = DpasFuncsResolution::SG_PREFIX_BDPAS32N16;
+    IsDoubleSubgroup = true;
+  } else {
     return false;
   }
 
-  const int SG_PREFIX_LEN = DpasFuncsResolution::SG_PREFIX_BDPAS16.size();
+  const int SG_PREFIX_LEN = SGPrefix.size();
   if (!demangleSuffix(FuncName, SG_PREFIX_LEN, true, false /*don't care */, DstTy, AccTy, PA, PB, SD, RC, nullptr)) {
     return false;
   }
@@ -972,6 +988,13 @@ bool DpasFuncsResolution::processBdpas(CallInst &CI) {
   Type *Acc_BaseTy = ACCTy->getScalarType();
   Type *A_BaseTy = ATy->getScalarType();
   Type *B_BaseTy = BTy->getScalarType();
+
+  if (IsDoubleSubgroup) {
+    D_nelts *= 2;
+    ACC_nelts *= 2;
+    A_nelts *= 2;
+    B_nelts *= 2;
+  }
 
   IGC_ASSERT_MESSAGE(RC == 8, "ICE: bdpas repeat count must be 8!");
   IGC_ASSERT_MESSAGE(SD == 8, "ICE: bdpas systolic depth must be 8!");

@@ -448,23 +448,32 @@ bool SpvSubgroupMMAResolution::validateDpasElemCounts(int M, int AElemCount, int
   return true;
 }
 
-bool SpvSubgroupMMAResolution::validateBdpasElemCounts(int M, int AElemCount, int BElemCount, const CallInst &CI) {
-  // bdpas spec fixes M = 8
-  if (M != 8) {
-    emitError(Twine(BdpasOpName) + ": M dimension must be 8 for targeted HW. Actual: " + std::to_string(M), CI);
-    return false;
-  }
+bool SpvSubgroupMMAResolution::validateBdpasElemCounts(int ResultElemCount, int AElemCount, int BElemCount,
+                                                       bool IsDoubleSubgroup, const CallInst &CI) {
+  // bdpas spec fixes M = 8. At sub-group size 32 each work-item holds half of the
+  // rows (lanes 0-15 the even rows, lanes 16-31 the odd rows), so every matrix
+  // operand has half the number of components compared to sub-group size 16.
+  const int ExpectedElemCount = IsDoubleSubgroup ? 4 : 8;
+  const int M = IsDoubleSubgroup ? 2 * ResultElemCount : ResultElemCount;
+  const StringRef SGSuffix = IsDoubleSubgroup ? " at sub-group size 32" : "";
 
-  if (AElemCount != 8) {
-    emitError(Twine(BdpasOpName) +
-                  ": Matrix A argument must have 8 components for targeted HW. Actual: " + std::to_string(AElemCount),
+  if (M != 8) {
+    emitError(Twine(BdpasOpName) + ": M dimension must be 8 for targeted HW" + SGSuffix +
+                  ". Actual: " + std::to_string(M),
               CI);
     return false;
   }
 
-  if (BElemCount != 8) {
-    emitError(Twine(BdpasOpName) +
-                  ": Matrix B argument must have 8 components for targeted HW. Actual: " + std::to_string(BElemCount),
+  if (AElemCount != ExpectedElemCount) {
+    emitError(Twine(BdpasOpName) + ": Matrix A argument must have " + std::to_string(ExpectedElemCount) +
+                  " components for targeted HW" + SGSuffix + ". Actual: " + std::to_string(AElemCount),
+              CI);
+    return false;
+  }
+
+  if (BElemCount != ExpectedElemCount) {
+    emitError(Twine(BdpasOpName) + ": Matrix B argument must have " + std::to_string(ExpectedElemCount) +
+                  " components for targeted HW" + SGSuffix + ". Actual: " + std::to_string(BElemCount),
               CI);
     return false;
   }
@@ -695,11 +704,7 @@ void SpvSubgroupMMAResolution::lowerToBdpasBuiltin(CallInst &CI, Function *F) {
     return;
   }
 
-  // Sub-group size 32 is spec-defined, but not yet implemented in IGC
-  if (isDoubleSubgroup(CI)) {
-    emitError(Twine(BdpasOpName) + ": sub-group size 32 is not supported yet.", CI);
-    return;
-  }
+  const bool IsDoubleSubgroup = isDoubleSubgroup(CI);
 
   // Get arguments
   Type *ResultTy = CI.getType();
@@ -734,10 +739,10 @@ void SpvSubgroupMMAResolution::lowerToBdpasBuiltin(CallInst &CI, Function *F) {
   if (!validateElementType(BElemTy, "Matrix B", BdpasOpName, CI))
     return;
 
-  int M = getElemCount(ResultTy);
+  int ResultElemCount = getElemCount(ResultTy);
   int AElemCount = getElemCount(a->getType());
   int BElemCount = getElemCount(b->getType());
-  if (!validateBdpasElemCounts(M, AElemCount, BElemCount, CI))
+  if (!validateBdpasElemCounts(ResultElemCount, AElemCount, BElemCount, IsDoubleSubgroup, CI))
     return;
 
   if (!validateI32Constant(kDim, "K Dim", BdpasOpName, CI))
@@ -762,9 +767,11 @@ void SpvSubgroupMMAResolution::lowerToBdpasBuiltin(CallInst &CI, Function *F) {
   SmallVector<Type *, 5> argTypes({c->getType(), a->getType(), b->getType(), scaleA->getType(), scaleB->getType()});
   FunctionType *FT = FunctionType::get(CI.getType(), argTypes, false);
 
-  // Per spec, SD=8 and RC=8 are hardcoded
+  // Per spec, SD=8 and RC=8 are hardcoded. Sub-group size 32 uses the same
+  // M x N x K = 8 x 16 x K shape with half of the rows per work-item ("32n16").
   std::stringstream newFuncName;
-  newFuncName << "__builtin_IB_sub_group16_bdpas_" << SupportedIt->second.str() << "8_8";
+  newFuncName << "__builtin_IB_sub_group" << (IsDoubleSubgroup ? "32n16" : "16") << "_bdpas_"
+              << SupportedIt->second.str() << "8_8";
 
   auto newFunc = m_Module->getOrInsertFunction(newFuncName.str(), FT);
   auto newCall = CallInst::Create(newFunc, args, "", IGCLLVM::insertPosition(&CI));
