@@ -1354,6 +1354,17 @@ SBFootprint *G4_BB_SB::getFootprintForGRF(G4_Operand *opnd,
       uint32_t bytes = builder.numEltPerGRF<Type_UB>() * 8;
       RB = LB + bytes - 1;
     }
+
+    // The bdpas scale operands (src3/src4) occupy only part of a GRF, but HW
+    // reads them as whole GRFs: a write to other bytes of the same GRF that is
+    // still in flight when the bdpas reads its scales corrupts them, e.g.
+    //   mov (16|M0) r4.48<1>:b r6.3<4;1,0>:b
+    //   bdpas.8x8 (16|M0) r26:f r18:f r246:hf8 r48.0:hf8 r4.0:ub r15.0:ub
+    // Track dependences on them at GRF granularity.
+    if (inst->opcode() == G4_bdpas &&
+        (opnd_num == Opnd_src3 || opnd_num == Opnd_src4)) {
+      mustBeWholeGRF = true;
+    }
     break;
   default:
     vISA_ASSERT_UNREACHABLE("Bad opnd");
