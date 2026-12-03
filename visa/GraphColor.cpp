@@ -1079,15 +1079,22 @@ void BankConflictPass::setupBankConflictsforMad(G4_INST *inst) {
     }
   }
   // Add potential bundle conflicts, so that RA can handle it when bundle
-  // conflict reduction covers non-dpas instructions.
+  // conflict reduction covers non-dpas instructions. Local RA also checks the
+  // pairs of a mad that reads a pre-assigned GRF for declares smaller than a
+  // GRF (BundleConflict::preAssignedMad).
+  const bool preAssignedMad = usePreAssignedBanks && hasFixedBank;
   if (gra.kernel.fg.builder->doBundleCRForNonDpas()) {
     if (dcls[0] && dcls[1] && (dcls[0] != dcls[1])) {
-      gra.addBundleConflictDcl(dcls[0], dcls[1], offset[0] - offset[1]);
-      gra.addBundleConflictDcl(dcls[1], dcls[0], offset[1] - offset[0]);
+      gra.addBundleConflictDcl(dcls[0], dcls[1], offset[0] - offset[1],
+                               preAssignedMad);
+      gra.addBundleConflictDcl(dcls[1], dcls[0], offset[1] - offset[0],
+                               preAssignedMad);
     }
     if (dcls[1] && dcls[2] && (dcls[1] != dcls[2])) {
-      gra.addBundleConflictDcl(dcls[2], dcls[1], offset[2] - offset[1]);
-      gra.addBundleConflictDcl(dcls[1], dcls[2], offset[1] - offset[2]);
+      gra.addBundleConflictDcl(dcls[2], dcls[1], offset[2] - offset[1],
+                               preAssignedMad);
+      gra.addBundleConflictDcl(dcls[1], dcls[2], offset[1] - offset[2],
+                               preAssignedMad);
     }
     // On Xe2 src0 and src2 conflict as well. Add that pair when one of them
     // is bound to a GRF already (e.g. a scalar kernel argument), so that RA
@@ -1100,7 +1107,8 @@ void BankConflictPass::setupBankConflictsforMad(G4_INST *inst) {
         const int fixedRow =
             fixedGRF[i] -
             (int)dcls[i]->getRegVar()->getPhyReg()->asGreg()->getRegNum();
-        gra.addBundleConflictDcl(dcls[j], dcls[i], fixedRow - (int)offset[j]);
+        gra.addBundleConflictDcl(dcls[j], dcls[i], fixedRow - (int)offset[j],
+                                 /*preAssignedMad*/ true);
       }
     }
   }

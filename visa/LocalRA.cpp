@@ -632,6 +632,14 @@ inline static unsigned short getOccupiedBundle(IR_Builder &builder,
       !builder.getOption(vISA_EnableDPASBundleConflictReduction)) {
     return 0;
   }
+  // With doPreAssignedBankBCR(), a declare of at least half a GRF but smaller
+  // than a GRF is also placed outside the occupied bundles when possible (see
+  // PhyRegsManager::findFreeRegs). Only the pairs of floating-point mads that
+  // read a pre-assigned GRF count for it, and as it covers a single GRF, a
+  // one-GRF partner only rules out its own bundle.
+  const bool subGRFMadBundles =
+      builder.doPreAssignedBankBCR() &&
+      dcl->getByteSize() < builder.numEltPerGRF<Type_UB>();
 
   for (const BundleConflict &conflict : gra.getBundleConflicts(dcl)) {
     LocalLiveRange *lr = gra.getLocalLR(conflict.dcl);
@@ -652,13 +660,16 @@ inline static unsigned short getOccupiedBundle(IR_Builder &builder,
       } else {
         evenBankNum++;
       }
+      if (subGRFMadBundles && !conflict.preAssignedMad)
+        continue;
       unsigned int bundle = gra.get_bundle(reg, offset);
       unsigned int bundle1 = gra.get_bundle(reg, offset + 1);
       if (!(occupiedBundles & ((unsigned short)1 << bundle))) {
         bundleNum++;
       }
       occupiedBundles |= (unsigned short)1 << bundle;
-      occupiedBundles |= (unsigned short)1 << bundle1;
+      if (!(subGRFMadBundles && conflict.dcl->getNumRows() <= 1))
+        occupiedBundles |= (unsigned short)1 << bundle1;
     }
   }
   if (bundleNum > 12) {
@@ -2123,7 +2134,8 @@ bool PhyRegsLocalRA::findFreeMultipleRegsBackward(
 bool PhyRegsLocalRA::findFreeSingleReg(
     int regIdx, int size, BankAlign align, G4_SubReg_Align subalign,
     int &regnum, int &subregnum, int endReg, int instID, bool isHybridAlloc,
-    bool forward, std::unordered_set<unsigned int> &forbidden) {
+    bool forward, std::unordered_set<unsigned int> &forbidden,
+    unsigned short occupiedBundles) {
   int i = regIdx;
   bool found = false;
 
@@ -2134,6 +2146,12 @@ bool PhyRegsLocalRA::findFreeSingleReg(
     } else {
       if (i < endReg) //>= works
         break;
+    }
+
+    // Skip GRFs in a bundle read by a conflicting operand
+    if (occupiedBundles & (1 << get_bundle(i, 0))) {
+      i += forward ? 1 : -1;
+      continue;
     }
 
     // Align GRF
@@ -2321,9 +2339,19 @@ int PhyRegsManager::findFreeRegs(int size, BankAlign align,
       }
     }
   } else {
-    found = availableRegs.findFreeSingleReg(startReg, size, align, subalign,
-                                            regnum, subregnum, endReg, instID,
-                                            isHybridAlloc, forward, forbidden);
+    // On Xe2 (measured on BMG) a vector of half a GRF, e.g. SIMD16 half, also
+    // pays a read conflict next to another source of a three-source
+    // instruction in the same bank and bundle, so try the GRFs outside the
+    // bundles of the already allocated conflicting operands first.
+    if (occupiedBundles && builder.doPreAssignedBankBCR() &&
+        size >= (int)builder.numEltPerGRF<Type_UW>() / 2)
+      found = availableRegs.findFreeSingleReg(
+          startReg, size, align, subalign, regnum, subregnum, endReg, instID,
+          isHybridAlloc, forward, forbidden, occupiedBundles);
+    if (!found)
+      found = availableRegs.findFreeSingleReg(
+          startReg, size, align, subalign, regnum, subregnum, endReg, instID,
+          isHybridAlloc, forward, forbidden);
     if (found) {
       availableRegs.setWordBusy(regnum, subregnum, size);
     }

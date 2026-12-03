@@ -1306,8 +1306,11 @@ public:
 struct BundleConflict {
   const G4_Declare *const dcl;
   const int offset;
-  BundleConflict(const G4_Declare *dcl, int offset)
-      : dcl(dcl), offset(offset) {}
+  // The pair comes from a floating-point mad steered by
+  // IR_Builder::doPreAssignedBankBCR() that reads a pre-assigned GRF.
+  const bool preAssignedMad;
+  BundleConflict(const G4_Declare *dcl, int offset, bool preAssignedMad = false)
+      : dcl(dcl), offset(offset), preAssignedMad(preAssignedMad) {}
 };
 
 struct RAVarInfo {
@@ -1973,8 +1976,8 @@ public:
   }
 
   void addBundleConflictDcl(const G4_Declare *dcl, const G4_Declare *subDcl,
-                            int offset) {
-    allocVar(dcl).bundleConflicts.emplace_back(subDcl, offset);
+                            int offset, bool preAssignedMad = false) {
+    allocVar(dcl).bundleConflicts.emplace_back(subDcl, offset, preAssignedMad);
   }
 
   void clearBundleConflictDcl(const G4_Declare *dcl) {

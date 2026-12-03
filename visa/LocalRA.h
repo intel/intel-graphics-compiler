@@ -435,7 +435,8 @@ public:
                          G4_SubReg_Align subalign, int &regnum, int &subregnum,
                          int endReg, int instID, bool isHybridAlloc,
                          bool forward,
-                         std::unordered_set<unsigned int> &forbidden);
+                         std::unordered_set<unsigned int> &forbidden,
+                         unsigned short occupiedBundles = 0);
 
   bool findFreeMultipleRegsForward(int regIdx, BankAlign align, int &regnum,
                                    int nrows, int lastRowSize, int endReg,
