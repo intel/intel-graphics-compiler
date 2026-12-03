@@ -12,6 +12,7 @@ SPDX-License-Identifier: MIT
 #include <igc_regkeys.hpp>
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/ADT/DenseMap.h>
+#include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/IR/Dominators.h>
 #include <llvm/IR/ValueHandle.h>
@@ -434,22 +435,20 @@ bool WaveShuffleIndexSinkingImpl::moveToCommonDominator() {
       if (V)
         Insts.push_back(cast<Instruction>(V));
 
-    auto instrInsertPtr = (&*bb.first->getFirstInsertionPt());
-    // If shuffle's source (shuffled value) is not of the hoisted instruction,
-    // and is defined in target basic block, then hoist after source.
-    // If source is a PHI node, then hoist after all PHI nodes.
-    for (auto &inst : Insts) {
-      if (auto *waveShuffleInst = dyn_cast<WaveShuffleIndexIntrinsic>(inst)) {
-        if (auto *srcInst = dyn_cast<Instruction>(waveShuffleInst->getSrc())) {
-          if (srcInst->getParent() == bb.first && !isa<PHINode>(srcInst) &&
-              std::find(Insts.begin(), Insts.end(), srcInst) == Insts.end()) {
-            instrInsertPtr = srcInst->getNextNode();
-          }
-        }
+    SmallPtrSet<Instruction *, 8> MovedInsts;
+    for (auto *inst : Insts) {
+      // Place the instruction right below its latest operand defined in the target block (PHI nodes
+      // precede the first insertion point), after the instructions already moved there.
+      Instruction *instrInsertPtr = &*bb.first->getFirstInsertionPt();
+      for (Value *Op : inst->operands()) {
+        auto *OpInst = dyn_cast<Instruction>(Op);
+        if (OpInst && OpInst->getParent() == bb.first && !OpInst->comesBefore(instrInsertPtr))
+          instrInsertPtr = OpInst->getNextNode();
       }
-    }
-    for (auto &inst : Insts) {
+      while (MovedInsts.contains(instrInsertPtr))
+        instrInsertPtr = instrInsertPtr->getNextNode();
       IGCLLVM::moveBefore(inst, instrInsertPtr);
+      MovedInsts.insert(inst);
       Changed = true;
     }
   }
