@@ -226,6 +226,9 @@ private:
   // Helper map that tracks already processed or created base offsets.
   // The map holds `add` instructions with their arguments as the key.
   llvm::MapVector<std::pair<llvm::Value *, llvm::Value *>, llvm::Instruction *> m_BaseOffsets;
+  // Helper map that tracks already processed or created scaled base offsets.
+  // The map holds `shl` instructions with their index base, shift amount and type as the key.
+  llvm::MapVector<std::tuple<llvm::Value *, uint64_t, llvm::Type *>, llvm::Instruction *> m_ScaledBaseOffsets;
   // Snapshot of live bytes, plus exit storage recorded for uniform chunks carried out of loops.
   llvm::DenseMap<llvm::BasicBlock *, unsigned> m_uniformExitPressure;
   // Dispatch width the snapshot and the recorded exit storage are measured at.

@@ -224,6 +224,7 @@ void ConstantCoalescing::ProcessFunction(Function *function) {
   dataLayout = &function->getParent()->getDataLayout();
   wiAns = &getAnalysis<WIAnalysis>();
   m_BaseOffsets.clear();
+  m_ScaledBaseOffsets.clear();
   m_uniformExitPressure.clear();
 
   // clean up unnecessary lcssa-phi
@@ -285,7 +286,9 @@ void ConstantCoalescing::ProcessFunction(Function *function) {
     // the depth-first search backtracked. Check every entry, not just the ones after the
     // last dominating entry, because stopping there can keep entries cached by a previously
     // visited side branch that do not dominate the current block.
-    m_BaseOffsets.remove_if([&](const auto &Entry) { return !dom_tree.dominates(Entry.second->getParent(), cur_blk); });
+    auto NotDominating = [&](const auto &Entry) { return !dom_tree.dominates(Entry.second->getParent(), cur_blk); };
+    m_BaseOffsets.remove_if(NotDominating);
+    m_ScaledBaseOffsets.remove_if(NotDominating);
 
     // scan and rewrite cb-load in this block
     ProcessBlock(cur_blk, dircb_owloads, indcb_owloads, indcb_gathers);
@@ -1852,6 +1855,39 @@ Value *ConstantCoalescing::SimpleBaseOffset(Value *elt_idxv, uint64_t &offset, E
       if (or_csrc1->getValue().isSubsetOf(computeKnownBits(expr->getOperand(0), *dataLayout).Zero)) {
         return src0;
       }
+    }
+  } else if (expr->getOpcode() == Instruction::Shl && isa<ConstantInt>(expr->getOperand(1))) {
+    // A lowered GEP scales its index, e.g. for an array of vec4:
+    //   %i0 = add i32 %b, 23
+    //   %s0 = sext i32 %i0 to i64
+    //   %o0 = shl i64 %s0, 4
+    // Split it into `shl (sext %b), 4` plus 23 << 4, so that loads of nearby elements share a base and can be
+    // coalesced. This assumes that the index does not overflow, as the sext case above does.
+    const uint64_t Shift = cast<ConstantInt>(expr->getOperand(1))->getZExtValue();
+    uint64_t IndexOffset = 0;
+    ExtensionKind IndexExtension = EK_NotExtended;
+    Value *IndexBase = SimpleBaseOffset(expr->getOperand(0), IndexOffset, IndexExtension);
+    // IndexOffset is only valid in the type of IndexBase, e.g. 0xFFFFFFFF for an i32 -1. Sign-extend it, as the
+    // sext between them does, before scaling it in the type of the shl.
+    const int64_t SignedIndexOffset = SignExtend64(IndexOffset, IndexBase->getType()->getScalarSizeInBits());
+    // The callers drop a load with a negative offset, so such a load keeps the shl as its own base.
+    if (IndexExtension != EK_ZeroExt && Shift < expr->getType()->getScalarSizeInBits() && SignedIndexOffset >= 0) {
+      // Without an offset, the expression itself is the shared base.
+      auto [It, Inserted] = m_ScaledBaseOffsets.insert({{IndexBase, Shift, expr->getType()}, expr});
+      if (Inserted && SignedIndexOffset != 0) {
+        Value *Ext = IndexBase;
+        // Restore the sext that was stripped from the index.
+        if (IndexExtension == EK_SignExt) {
+          IGC_ASSERT(IndexBase->getType() != expr->getType());
+          Ext = CastInst::Create(Instruction::SExt, IndexBase, expr->getType(), "", IGCLLVM::insertPosition(expr));
+          wiAns->incUpdateDepend(cast<Instruction>(Ext), wiAns->whichDepend(IndexBase));
+        }
+        It->second =
+            BinaryOperator::Create(Instruction::Shl, Ext, expr->getOperand(1), "", IGCLLVM::insertPosition(expr));
+        wiAns->incUpdateDepend(It->second, wiAns->whichDepend(IndexBase));
+      }
+      offset = static_cast<uint64_t>(SignedIndexOffset) << Shift;
+      return It->second;
     }
   }
   offset = 0;
