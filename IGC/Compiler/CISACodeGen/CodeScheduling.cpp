@@ -30,6 +30,7 @@ SPDX-License-Identifier: MIT
 #include "Compiler/IGCPassSupport.h"
 #include "Probe/Assertion.h"
 
+#include "llvmWrapper/IR/BasicBlock.h"
 #include "llvmWrapper/IR/DerivedTypes.h"
 #include "llvmWrapper/ADT/ScopeExit.h"
 #include "llvmWrapper/IR/Value.h"
@@ -365,6 +366,7 @@ public:
     LiveInCasts = RPT.LiveInCasts;
     BBOut = RPT.BBOut;
     LiveOutSources = RPT.LiveOutSources;
+    CopyPropagatedVectors = RPT.CopyPropagatedVectors;
     BBCurrent = RPT.BBCurrent;
     CurrentPressure = RPT.CurrentPressure;
     EstimationCache = RPT.EstimationCache;
@@ -414,6 +416,8 @@ public:
   int32_t getInitialPressureInRegisters() const { return InitialPressureInRegisters; }
 
   unsigned int computeSizeInBytes(Value *V, unsigned int SIMD, WIAnalysisRunner *WI, const DataLayout &DL) {
+    if (CopyPropagatedVectors.contains(V))
+      return 0;
     auto It = ValueSizeCache.find({V, SIMD});
     if (It != ValueSizeCache.end()) {
       return It->second;
@@ -476,6 +480,11 @@ public:
     for (auto *V : BBOut)
       for (Value *X = getNoOpSource(V); X; X = getNoOpSource(X))
         LiveOutSources.insert(X);
+
+    // Before the first getRealUses, which looks through these values.
+    CopyPropagatedVectors.clear();
+    if (C->get(SchedulingConfig::Option::EstimateCopyPropagatedVectors))
+      findCopyPropagatedVectors();
 
     BBCurrent.clear();
     HangingLiveVars.clear();
@@ -840,7 +849,8 @@ public:
           if (isDbgIntrinsic(UI))
             continue;
 
-          if (isNoOpForPressure(UI)) {
+          // The users of a no-op value or a copy-propagated vector read its operands.
+          if (isNoOpForPressure(UI) || CopyPropagatedVectors.contains(UI)) {
             collectRealUses(UI);
           } else {
             Uses.insert(UI);
@@ -858,14 +868,26 @@ public:
 
   // An instruction whose result uses the registers of its operand 0: it adds no
   // pressure, never enters BBCurrent, and its uses are uses of the operand.
-  // Codegen reads the halves of ptr.to.pair from the pointer. An addrspacecast
-  // is not one, because it moves the pointer to new registers, and neither is a
-  // ptr.to.pair of a constant, which has no registers (as in isNoOpInst).
+  // Codegen reads the halves of ptr.to.pair from the pointer, and DeSSA places a
+  // SubgroupBitcastShuffle in the registers of an operand of the same dependency
+  // (NoopAliasMap). An addrspacecast is not one, because it moves the pointer to
+  // new registers, and neither is a ptr.to.pair of a constant, which has no
+  // registers (as in isNoOpInst), nor another shuffle, which EmitVISA copies.
   bool isNoOpForPressure(Instruction *I) {
     if (isNoOpInst(I, CTX))
       return true;
     auto *Intr = dyn_cast<GenIntrinsicInst>(I);
-    return Intr && Intr->getIntrinsicID() == GenISAIntrinsic::GenISA_ptr_to_pair && !isa<Constant>(Intr->getOperand(0));
+    if (!Intr)
+      return false;
+    Value *Op = Intr->getOperand(0);
+    switch (Intr->getIntrinsicID()) {
+    case GenISAIntrinsic::GenISA_ptr_to_pair:
+      return !isa<Constant>(Op);
+    case GenISAIntrinsic::GenISA_SubgroupBitcastShuffle:
+      return WI && WI->hasDependency(Intr) && WI->hasDependency(Op) && WI->whichDepend(Intr) == WI->whichDepend(Op);
+    default:
+      return false;
+    }
   }
 
   Value *getNoOpSource(Value *V) {
@@ -888,7 +910,7 @@ public:
   // True if I is the last use of a value of an HLV. The HLV is freed only when
   // its last value dies, so until then estimate(I) counts no release.
   bool releasesHangingValue(Instruction *I) {
-    for (Value *V : I->operands()) {
+    for (Value *V : getReadValues(I)) {
       if (!isa<Instruction>(V) && !isa<Argument>(V))
         continue;
       Value *RealOp = getRealOp(V);
@@ -940,6 +962,173 @@ public:
   int32_t bytesToRegisters(int32_t Bytes) const { return static_cast<int32_t>(RPE->bytesToRegisters(Bytes)); }
 
 private:
+  // Collects the insertelements of the vectors whose copies vISA copy propagation
+  // removes: they count 0 bytes, and their users read the scalars instead
+  // (getRealUses, getReadValues).
+  void findCopyPropagatedVectors() {
+    // CodeScheduling may place an instruction that stops the propagation between
+    // the copies and the readers.
+    if (llvm::any_of(*BB, [&](Instruction &I) { return stopsCopyPropagation(&I); }))
+      return;
+    bool ScalarsMayAlias = IGCLLVM::sizeWithoutDebug(BB) <= IGC_GET_FLAG_VALUE(ScalarAliasBBSizeThreshold);
+    for (auto &I : *BB) {
+      auto *DV = VSA->getDestVector(&I);
+      if (DV && !DV->isVectorShuffle() && DV->getFirstIE() == &I && canPropagateAllCopies(DV) &&
+          !(ScalarsMayAlias && mayAliasScalarsToVector(DV))) {
+        for (auto *IE : DV->getIEs())
+          CopyPropagatedVectors.insert(IE);
+      }
+    }
+    PrintDumpLevel(VerbosityLevel::Medium, "Copy-propagated insertelements: " << CopyPropagatedVectors.size() << "\n");
+  }
+
+  // True if vISA copy propagation cannot cross I. A call ends the vISA basic
+  // block; a rounding mode change (cr0), an IEEE divide or square root (madm
+  // macros) and a sub-group barrier (fence_sw) are vISA optimization barriers.
+  // Rarer barriers, such as sr0 and tm0 reads, are not modeled.
+  bool stopsCopyPropagation(Instruction *I) {
+    if (auto *GII = dyn_cast<GenIntrinsicInst>(I)) {
+      auto ID = GII->getIntrinsicID();
+      if (ID == GenISAIntrinsic::GenISA_IEEE_Divide || ID == GenISAIntrinsic::GenISA_IEEE_Sqrt ||
+          ID == GenISAIntrinsic::GenISA_wavebarrier)
+        return true;
+    } else if (isa<CallInst>(I) && !isa<IntrinsicInst>(I)) {
+      return true;
+    }
+    // Both getters return the default or ROUND_TO_ANY for an instruction without its own rounding mode.
+    auto *MMD = CTX->getModuleMetaData();
+    auto ChangesRM = [](ERoundingMode RM, unsigned Default) {
+      return RM != ERoundingMode::ROUND_TO_ANY && RM != static_cast<ERoundingMode>(Default);
+    };
+    return ChangesRM(GetRoundingMode_FP(MMD, I), MMD->compOpt.FloatRoundingMode) ||
+           ChangesRM(GetRoundingMode_FPCvtInt(MMD, I), MMD->compOpt.FloatCvtIntRoundingMode);
+  }
+
+  // S, then the source of each no-op value down to the first value that is not
+  // one: the values that share the registers of S.
+  SmallVector<Value *, 4> getNoOpChain(Value *S) {
+    SmallVector<Value *, 4> Chain{S};
+    while (Value *Source = getNoOpSource(Chain.back()))
+      Chain.push_back(Source);
+    return Chain;
+  }
+
+  // True if vISA copy propagation, not def hoisting, takes the copy of scalar S:
+  // def hoisting runs first and takes a copy that is the only reader of S. A
+  // binary operator, select or no-op reader may reuse the register of S
+  // (CShader::GetSymbolFromSource) and change S before the vector is read.
+  //
+  //   (a) copy_propagated: true                 (b) single_reader: false
+  //   %c0 = fadd %x0, 1                         %c0 = fadd %x0, 1
+  //    |--> %max01 = maxnum %c0, %c1  reader     `--> %v0 = insertelement %c0  copy
+  //    `--> %v0 = insertelement %c0   copy      NumReaders = 1: def hoisting writes
+  //   NumReaders = 2                            the fadd into v0 directly
+  //
+  //   (c) binary_reader, select_reader: false   (d) reader_through_cast: true
+  //   %c0 --> maxnum, %v0, fadd %c0, ...        %i0 = fptosi %x0              <- Chain.back()
+  //   EmitVISA may compute the fadd into         |--> %c0 = bitcast %i0       Link, not a reader
+  //   the register of %c0                        |     `--> %v0 = insertelement %c0  copy
+  //                                              `--> %j01 = smax %i0, %i1    reader
+  //                                             NumReaders = 2
+  bool canPropagateCopy(Value *S) {
+    unsigned NumReaders = 0;
+    Value *Link = nullptr;
+    for (Value *V : getNoOpChain(S)) {
+      // users() lists a user once per use, as vISA counts reads.
+      for (User *U : V->users()) {
+        if (U == Link)
+          continue;
+        if (isa<BinaryOperator>(U) || isa<SelectInst>(U) || isNoOpForPressure(cast<Instruction>(U)))
+          return false;
+        ++NumReaders;
+      }
+      Link = V;
+    }
+    // One of the readers is the copy.
+    return NumReaders > 1;
+  }
+
+  // True if vISA copy propagation removes every copy into DV: only element-wise
+  // instructions of BB read DV, and canPropagateCopy accepts each scalar. The
+  // caller rejects a block where an instruction stops the propagation.
+  bool canPropagateAllCopies(DestVector *DV) {
+    // A non-uniform 32-bit element fills whole GRFs; narrower ones share GRFs.
+    constexpr unsigned WholeGRFElementBits = 32;
+    auto *Last = DV->getLastIE();
+    auto *VecTy = cast<IGCLLVM::FixedVectorType>(Last->getType());
+    if (VecTy->getScalarSizeInBits() != WholeGRFElementBits)
+      return false;
+    // EmitVISA copies a constant base into the vector, and those copies remain.
+    if (!isa<UndefValue>(DV->getFirstIE()->getOperand(0)))
+      return false;
+    for (Value *S : DV->getSourceScalars()) {
+      auto *SI = dyn_cast<Instruction>(S);
+      if (!SI || SI->getParent() != BB || (WI && WI->isUniform(SI)))
+        return false;
+      // A PHI or an extract may share a GRF (DeSSA, VariableReuseAnalysis), keeping its copy.
+      Value *Root = getNoOpChain(S).back();
+      if (isa<PHINode>(Root) || isa<ExtractElementInst>(Root))
+        return false;
+      if (!canPropagateCopy(S))
+        return false;
+    }
+    // Without a user, each later insertelement would release the scalars again.
+    // The readers are the vector instructions of IGCVectorizer's isBinarySafe and isIntrinsicSafe, and fptrunc.
+    // EmitVISA emits them by element, so vISA removes the copies; any other reader keeps the vector counted.
+    return !Last->use_empty() && llvm::all_of(Last->users(), [&](User *U) {
+      auto *UI = dyn_cast<Instruction>(U);
+      if (!UI || UI->getParent() != BB)
+        return false;
+      switch (UI->getOpcode()) {
+      case Instruction::FAdd:
+      case Instruction::FSub:
+      case Instruction::FMul:
+      case Instruction::FDiv:
+      case Instruction::Add:
+      case Instruction::Sub:
+      case Instruction::Mul:
+      case Instruction::FPTrunc:
+        return true;
+      default:
+        break;
+      }
+      auto *Intr = dyn_cast<IntrinsicInst>(UI);
+      return Intr && (Intr->getIntrinsicID() == Intrinsic::maxnum || Intr->getIntrinsicID() == Intrinsic::exp2);
+    });
+  }
+
+  // Conservative check that VariableReuseAnalysis may place the scalars in the
+  // vector (getCandidateStateDef/Use): a memory access, call or GenISA intrinsic
+  // at any value of a scalar's no-op chain (traceAliasValue).
+  bool mayAliasScalarsToVector(DestVector *DV) {
+    auto accessesMemoryOrCalls = [](const Value *V) {
+      auto *I = dyn_cast<Instruction>(V);
+      return I &&
+             (I->mayReadOrWriteMemory() || (isa<CallInst>(I) && !isa<IntrinsicInst>(I)) || isa<GenIntrinsicInst>(I));
+    };
+    auto hasMemoryOrCallUser = [&](const Value *V) { return llvm::any_of(V->users(), accessesMemoryOrCalls); };
+    return llvm::any_of(DV->getSourceScalars(), [&](Value *S) {
+      auto Chain = getNoOpChain(S);
+      return llvm::any_of(Chain, hasMemoryOrCallUser) || accessesMemoryOrCalls(Chain.back());
+    });
+  }
+
+  // The operands of I and, recursively, of every copy-propagated vector among them.
+  SmallVector<Value *, 8> getReadValues(Instruction *I) {
+    SmallVector<Value *, 8> Values;
+    SmallVector<Instruction *, 8> Readers{I};
+    while (!Readers.empty()) {
+      Instruction *Reader = Readers.pop_back_val();
+      for (Value *V : Reader->operands()) {
+        Values.push_back(V);
+        auto *VI = dyn_cast<Instruction>(V);
+        if (VI && CopyPropagatedVectors.contains(VI))
+          Readers.push_back(VI);
+      }
+    }
+    return Values;
+  }
+
   BasicBlock *BB;
   Function *F;
   IGCLivenessAnalysisRunner *RPE;
@@ -978,6 +1167,8 @@ private:
   ValueSet LiveInCasts;
   ValueSet BBOut;
   ValueSet LiveOutSources;
+  // Insertelements of BB that get no registers (findCopyPropagatedVectors)
+  ValueSet CopyPropagatedVectors;
   ValueSet BBCurrent;
 
   llvm::DenseMap<Value *, int32_t> EstimationCache;
@@ -1120,7 +1311,9 @@ private:
     }
 
     if (Update)
-      PrintDumpLevel(VerbosityLevel::High, getName(I));
+      PrintDumpLevel(
+          VerbosityLevel::High,
+          getName(I) << (CopyPropagatedVectors.contains(I) ? " (copy-propagated: its users read the scalars)" : ""));
 
     int32_t ResultSizeInBytes = 0;
 
@@ -1138,6 +1331,10 @@ private:
 
     auto *DTI = VSA->getDestVector(I);
     auto *V2SP = VSA->getVectorToScalarsPattern(I);
+
+    // An insertelement of a copy-propagated vector is a plain value of size 0.
+    if (DTI && CopyPropagatedVectors.contains(I))
+      DTI = nullptr;
 
     if (DTI) {
       if (DTI->isNoOp()) {
@@ -1354,8 +1551,7 @@ private:
           Members, [&](Instruction *Member) { return !HangingLiveVars.count(Member) && isStillLive(Member); });
     }
 
-    for (auto &Op : I->operands()) {
-      Value *V = Op.get();
+    for (Value *V : getReadValues(I)) {
       Instruction *OpI = dyn_cast<Instruction>(V);
 
       if (!OpI && !isa<Argument>(V))

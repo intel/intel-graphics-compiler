@@ -226,6 +226,9 @@ DECLARE_SCHEDULING_OPTION(ReserveFirstDPASResultForLoads, 1,
                           "constant accumulator. Such a DPAS starts a chain and writes its result to new "
                           "registers, so it increases the register pressure; the next DPAS of the chain "
                           "replaces its accumulator and does not (0=disabled, 1=enabled)")
+DECLARE_SCHEDULING_OPTION(EstimateCopyPropagatedVectors, 1,
+                          "Count no registers for vectors whose copies vISA copy propagation removes "
+                          "(0=disabled, 1=enabled)")
 
 // Other
 DECLARE_SCHEDULING_OPTION(ForceSIMDSize, 0,
