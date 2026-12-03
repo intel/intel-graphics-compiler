@@ -74,6 +74,7 @@ private:
   bool hasDpasInst = false;
 
   void setupBankConflictsforTwoGRFs(G4_INST *inst);
+  void setupBankForLoopControl(G4_BB *bb);
   void setupBankConflictsforMad(G4_INST *inst);
   bool steersAroundPreAssignedBanks(const G4_INST *inst) const;
   int getPreAssignedGRF(G4_Operand *src, G4_Declare *topDcl) const;
@@ -1337,6 +1338,9 @@ struct RAVarInfo {
   std::vector<const G4_Declare *> subDclList;
   unsigned subOff = 0;
   std::vector<BundleConflict> bundleConflicts;
+  // Bank-bundle slots (GlobalRA::get_bank_bundle_slot) that RA tries to avoid
+  // for this declare before any other GRF.
+  unsigned avoidSlots = 0;
   G4_SubReg_Align subAlign = G4_SubReg_Align::Any;
   int augAlignInGRF = 0;
   AugmentationMasks augMask = AugmentationMasks::Undetermined;
@@ -1994,6 +1998,14 @@ public:
   const std::vector<BundleConflict> &
   getBundleConflicts(const G4_Declare *dcl) const {
     return getVar(dcl).bundleConflicts;
+  }
+
+  void addAvoidSlots(const G4_Declare *dcl, unsigned slots) {
+    allocVar(dcl).avoidSlots |= slots;
+  }
+
+  unsigned getAvoidSlots(const G4_Declare *dcl) const {
+    return getVar(dcl).avoidSlots;
   }
 
   unsigned get_bundle(unsigned baseReg, int offset) const {

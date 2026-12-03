@@ -843,16 +843,37 @@ bool LocalRA::assignUniqueRegisters(bool twoBanksRA, bool twoDirectionsAssign,
       G4_SubReg_Align subAlign =
           builder.GRFAlign() ? builder.getGRFAlign() : gra.getSubRegAlign(dcl);
       auto dclLR = gra.getLocalLR(dcl);
+      std::unordered_set<unsigned int> &forbidden =
+          dclLR ? dclLR->getForbidden() : emptyForbidden;
+
+      // First outside the bank-bundle slots that the declare should avoid
+      // (see BankConflictPass::setupBankForLoopControl), if possible.
+      const unsigned avoidSlots = gra.getAvoidSlots(dcl);
+      std::unordered_set<unsigned int> avoidForbidden;
+      if (avoidSlots) {
+        avoidForbidden = forbidden;
+        for (unsigned r = 0; r < numRegLRA; r++) {
+          if (avoidSlots & (1u << gra.get_bank_bundle_slot(r, 0)))
+            avoidForbidden.insert(r);
+        }
+      }
 
       if (assignFromFront) {
         BankAlign preferBank = BankAlign::Either;
         unsigned exactSlots = 0;
         unsigned short occupiedBundles =
             getOccupiedBundle(builder, gra, dcl, preferBank, exactSlots);
-        nrows = phyRegMgr.findFreeRegs(
-            sizeInWords, assignAlign, subAlign, regNum, subregNum, 0,
-            numRegLRA - 1, occupiedBundles, 0, false,
-            dclLR ? dclLR->getForbidden() : emptyForbidden, exactSlots);
+        if (avoidSlots) {
+          nrows = phyRegMgr.findFreeRegs(sizeInWords, assignAlign, subAlign,
+                                         regNum, subregNum, 0, numRegLRA - 1,
+                                         occupiedBundles, 0, false,
+                                         avoidForbidden, exactSlots);
+        }
+        if (!nrows) {
+          nrows = phyRegMgr.findFreeRegs(
+              sizeInWords, assignAlign, subAlign, regNum, subregNum, 0,
+              numRegLRA - 1, occupiedBundles, 0, false, forbidden, exactSlots);
+        }
         // With occupiedBundles set, findFreeRegs() can fail even though free
         // registers that fit exist: findBundleConflictFreeRegister() drops
         // the bundle restriction only when no conflict-free start register
@@ -861,16 +882,21 @@ bool LocalRA::assignUniqueRegisters(bool twoBanksRA, bool twoDirectionsAssign,
         // local RA assignments, so retry without the restriction, as
         // PhyRegUsage::assignRegs() does for global RA.
         if (!nrows && occupiedBundles) {
-          nrows = phyRegMgr.findFreeRegs(
-              sizeInWords, assignAlign, subAlign, regNum, subregNum, 0,
-              numRegLRA - 1, 0, 0, false,
-              dclLR ? dclLR->getForbidden() : emptyForbidden, exactSlots);
+          nrows = phyRegMgr.findFreeRegs(sizeInWords, assignAlign, subAlign,
+                                         regNum, subregNum, 0, numRegLRA - 1, 0,
+                                         0, false, forbidden, exactSlots);
         }
       } else {
-        nrows = phyRegMgr.findFreeRegs(
-            sizeInWords, assignAlign, subAlign, regNum, subregNum,
-            numRegLRA - 1, 0, 0, 0, false,
-            dclLR ? dclLR->getForbidden() : emptyForbidden);
+        if (avoidSlots) {
+          nrows = phyRegMgr.findFreeRegs(sizeInWords, assignAlign, subAlign,
+                                         regNum, subregNum, numRegLRA - 1, 0, 0,
+                                         0, false, avoidForbidden);
+        }
+        if (!nrows) {
+          nrows = phyRegMgr.findFreeRegs(sizeInWords, assignAlign, subAlign,
+                                         regNum, subregNum, numRegLRA - 1, 0, 0,
+                                         0, false, forbidden);
+        }
       }
 
       if (nrows) {

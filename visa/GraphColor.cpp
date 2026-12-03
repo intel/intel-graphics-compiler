@@ -1005,6 +1005,156 @@ bool BankConflictPass::steersAroundPreAssignedBanks(const G4_INST *inst) const {
          inst->opcode() == G4_mad && IS_TYPE_FLOAT_ALL(inst->getExecType());
 }
 
+// On Xe2 a latency-bound loop of floating-point mads runs slower when the
+// loop counter (or a copy of it) is in a GRF in the bank of a loop-invariant
+// GRF the mads read (a scalar read as src2 excluded), or with the bank-bundle
+// slot of a pre-assigned GRF the mads read, such as a scalar kernel argument.
+// The bound matters only at the exact slot of such a GRF. Keep all of these
+// scalars out of these GRFs and give them the other bank.
+void BankConflictPass::setupBankForLoopControl(G4_BB *bb) {
+  if (bb->getNestLevel() == 0 || bb->empty())
+    return;
+  // The loop control scalars are read by a cmp whose flag predicates the
+  // branch that ends the block.
+  G4_INST *branch = bb->back();
+  if (!branch->isCFInst() || !branch->getPredicate() ||
+      !branch->getPredicate()->getTopDcl())
+    return;
+  const G4_Declare *branchFlag =
+      branch->getPredicate()->getTopDcl()->getRootDeclare();
+  // Only a branch that controls the loop: the back edge of the innermost
+  // loop of the block, or an exit from that loop. A branch with both
+  // successors in the loop (an if in the loop body) is skipped.
+  Loop *loop = gra.kernel.fg.getLoops().getInnerMostLoop(bb);
+  if (!loop)
+    return;
+  if (loop->backEdgeSrc() != bb &&
+      std::all_of(bb->Succs.begin(), bb->Succs.end(),
+                  [loop](G4_BB *succ) { return loop->contains(succ); }))
+    return;
+
+  const unsigned grfSize = gra.kernel.numEltPerGRF<Type_UB>();
+  std::unordered_set<const G4_Declare *> defined;
+  for (G4_INST *inst : *bb) {
+    G4_DstRegRegion *dst = inst->getDst();
+    if (dst && !dst->isNullReg())
+      if (G4_Declare *dcl = GetTopDclFromRegRegion(dst))
+        defined.insert(dcl);
+  }
+
+  bool readsBank[2] = {false, false};
+  bool knownBanks = true;
+  unsigned avoidSlots = 0;
+  for (G4_INST *inst : *bb) {
+    if (!steersAroundPreAssignedBanks(inst))
+      continue;
+    for (int i = 0; i < 3; i++) {
+      G4_Operand *src = inst->getSrc(i);
+      if (!src || !src->isSrcRegRegion() || src->isAreg())
+        continue;
+      G4_Declare *dcl = GetTopDclFromRegRegion(src);
+      if (!dcl)
+        continue;
+      const int fixedGRF = getPreAssignedGRF(src, dcl);
+      const unsigned first = src->getLeftBound() / grfSize;
+      const unsigned last = src->getRightBound() / grfSize;
+      if (fixedGRF >= 0) {
+        for (unsigned row = first; row <= last; row++)
+          avoidSlots |= 1u << gra.get_bank_bundle_slot(fixedGRF, row - first);
+      }
+      if (defined.count(dcl) || (i == 2 && src->asSrcRegRegion()->isScalar()))
+        continue;
+      BankConflict bc = BANK_CONFLICT_NONE;
+      if (fixedGRF < 0) {
+        bc = gra.getBankConflict(dcl);
+        if (bc != BANK_CONFLICT_FIRST_HALF_EVEN &&
+            bc != BANK_CONFLICT_SECOND_HALF_ODD) {
+          knownBanks = false;
+          continue;
+        }
+      }
+      for (unsigned row = first; row <= last; row++) {
+        const bool odd =
+            fixedGRF >= 0
+                ? (fixedGRF + row - first) % 2
+                : (bc == BANK_CONFLICT_SECOND_HALF_ODD) != isOddOffset(row);
+        readsBank[odd] = true;
+      }
+    }
+  }
+  // The bank term applies only when the invariant GRFs are all in one known
+  // bank.
+  const bool useBank = knownBanks && readsBank[0] != readsBank[1];
+  const bool invariantOdd = readsBank[1];
+  if (useBank) {
+    for (unsigned r = 0; r < 16; r++)
+      if (gra.get_bank(r, 0) == (unsigned)invariantOdd)
+        avoidSlots |= 1u << gra.get_bank_bundle_slot(r, 0);
+  }
+  if (!avoidSlots)
+    return;
+
+  // A scalar GRF declare of at most one GRF that is live across blocks and has
+  // no register yet.
+  auto getLoopControlDcl = [&](G4_Operand *opnd) -> G4_Declare * {
+    if (!opnd || opnd->isAreg() ||
+        (!opnd->isSrcRegRegion() && !opnd->isDstRegRegion()))
+      return nullptr;
+    if (opnd->isSrcRegRegion() && !opnd->asSrcRegRegion()->isScalar())
+      return nullptr;
+    G4_Declare *dcl = GetTopDclFromRegRegion(opnd);
+    if (!dcl || dcl->getRegFile() != G4_GRF ||
+        dcl->getRegVar()->isPhyRegAssigned() || dcl->getByteSize() > grfSize)
+      return nullptr;
+    LocalLiveRange *lr = gra.getLocalLR(dcl);
+    if (!lr || lr->isLiveRangeLocal())
+      return nullptr;
+    return dcl;
+  };
+  std::vector<G4_Declare *> loopControl;
+  auto addLoopControl = [&](G4_Declare *dcl) {
+    if (dcl && std::find(loopControl.begin(), loopControl.end(), dcl) ==
+                   loopControl.end())
+      loopControl.push_back(dcl);
+  };
+  for (G4_INST *inst : *bb) {
+    if (inst->opcode() != G4_cmp || !inst->getCondMod() ||
+        !inst->getCondMod()->getTopDcl() ||
+        inst->getCondMod()->getTopDcl()->getRootDeclare() != branchFlag)
+      continue;
+    for (int i = 0; i < 2; i++)
+      addLoopControl(getLoopControlDcl(inst->getSrc(i)));
+  }
+  if (loopControl.empty())
+    return;
+  // A scalar add that reads or writes one of them reads or writes the counter
+  // or a copy of it (e.g. the add writes a copy that the latch moves back).
+  auto inLoopControl = [&](G4_Declare *dcl) {
+    return dcl && std::find(loopControl.begin(), loopControl.end(), dcl) !=
+                      loopControl.end();
+  };
+  for (G4_INST *inst : *bb) {
+    if (inst->opcode() != G4_add || inst->getExecSize() != g4::SIMD1)
+      continue;
+    G4_Declare *dst = getLoopControlDcl(inst->getDst());
+    G4_Declare *srcs[2] = {getLoopControlDcl(inst->getSrc(0)),
+                           getLoopControlDcl(inst->getSrc(1))};
+    if (inLoopControl(dst) || inLoopControl(srcs[0]) ||
+        inLoopControl(srcs[1])) {
+      addLoopControl(dst);
+      addLoopControl(srcs[0]);
+      addLoopControl(srcs[1]);
+    }
+  }
+
+  for (G4_Declare *dcl : loopControl) {
+    gra.addAvoidSlots(dcl, avoidSlots);
+    if (useBank && gra.getBankConflict(dcl) == BANK_CONFLICT_NONE)
+      gra.setBankConflict(dcl, invariantOdd ? BANK_CONFLICT_FIRST_HALF_EVEN
+                                            : BANK_CONFLICT_SECOND_HALF_ODD);
+  }
+}
+
 void BankConflictPass::setupBankConflictsforMad(G4_INST *inst) {
   BankConflict srcBC[3];
   unsigned offset[3];
@@ -1393,6 +1543,10 @@ void BankConflictPass::setupBankConflictsForBBTGL(G4_BB *bb,
         setupBundleConflictsforTwoSrcsInst(inst);
       }
     }
+  }
+
+  if (threeSourceInstNum && gra.kernel.fg.builder->doPreAssignedBankBCR()) {
+    setupBankForLoopControl(bb);
   }
 
   if ((float)threeSourceInstNum / bb->size() > 0.1) {
