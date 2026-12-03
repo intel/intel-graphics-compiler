@@ -77,6 +77,7 @@ private:
 
   uint estimateLiveOutPressure(llvm::BasicBlock *blk, const llvm::DataLayout *DL);
   bool hasRegPressureHeadroomForLatencySink(llvm::BasicBlock *TgtBB);
+  bool isDivergentSinkTarget(llvm::BasicBlock *From, llvm::BasicBlock *To);
 
   /// data members for local-sinking
   llvm::SmallPtrSet<llvm::BasicBlock *, 8> LocalBlkSet;
@@ -102,6 +103,9 @@ private:
   /// Memoized per-BB pressure. A pre-sinking snapshot, not a live value: liveness is
   /// not recomputed as instructions move. Accepted to bound compile time.
   llvm::DenseMap<llvm::BasicBlock *, unsigned> latencySinkBBPressure;
+  /// Uniformity for gradient sinking, built lazily; GradientWI points into GradientTT.
+  std::unique_ptr<TranslationTable> GradientTT;
+  std::unique_ptr<WIAnalysisRunner> GradientWI;
 };
 
 void initializeCodeSinkingPass(llvm::PassRegistry &);

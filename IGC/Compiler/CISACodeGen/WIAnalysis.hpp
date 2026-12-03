@@ -116,6 +116,10 @@ public:
   /// of only global and workgroup uniform branches.
   bool insideWorkgroupDivergentCF(const llvm::Value *val) const;
 
+  /// check if a thread-divergent branch controls BB but not Ref,
+  /// i.e. BB may run with fewer lanes than Ref.
+  bool insideDivergentCFRelativeTo(const llvm::BasicBlock *BB, const llvm::BasicBlock *Ref) const;
+
   void releaseMemory() {
     m_ctrlBranches.clear();
     m_changedNew.clear();

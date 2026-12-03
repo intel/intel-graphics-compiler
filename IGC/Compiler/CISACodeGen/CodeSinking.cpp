@@ -424,6 +424,8 @@ bool CodeSinking::runOnFunction(Function &F) {
   }
 
   bool Changed = treeSink(F);
+  GradientWI.reset();
+  GradientTT.reset();
 
   if (Changed) {
     // the verifier currently rejects allocas with non-default
@@ -532,6 +534,20 @@ bool CodeSinking::hasRegPressureHeadroomForLatencySink(BasicBlock *TgtBB) {
   return (uint64_t)It->second * 100 <= (uint64_t)latencySinkBudget * MaxPercent;
 }
 
+// Can To run with fewer lanes than From? Uniformity is computed once per function, on first use.
+bool CodeSinking::isDivergentSinkTarget(BasicBlock *From, BasicBlock *To) {
+  if (!GradientWI) {
+    Function *F = From->getParent();
+    auto &MDW = getAnalysis<MetaDataUtilsWrapper>();
+    GradientTT = std::make_unique<TranslationTable>();
+    GradientTT->run(*F);
+    GradientWI = std::make_unique<WIAnalysisRunner>(F, LI, DT, PDT, MDW.getMetaDataUtils(), CTX,
+                                                    MDW.getModuleMetaData(), GradientTT.get(), false);
+    GradientWI->run();
+  }
+  return GradientWI->insideDivergentCFRelativeTo(To, From);
+}
+
 bool CodeSinking::sinkInstruction(Instruction *InstToSink, SmallPtrSetImpl<Instruction *> &Stores) {
   // Check if it's safe to move the instruction.
   bool HasAliasConcern = false;
@@ -594,6 +610,13 @@ bool CodeSinking::sinkInstruction(Instruction *InstToSink, SmallPtrSetImpl<Instr
 
   // If we couldn't find a block to sink to, ignore this instruction.
   if (!SuccToSinkTo) {
+    return false;
+  }
+
+  // A gradient reads its operand from quad neighbours. Only pixel shaders compute that operand for the whole
+  // quad (HandleSubspanUse), so elsewhere a gradient must not sink below a branch that can split the quad.
+  if (CTX->type != ShaderType::PIXEL_SHADER && IsGradientIntrinsic(GetOpCode(InstToSink)) &&
+      isDivergentSinkTarget(InstToSink->getParent(), SuccToSinkTo)) {
     return false;
   }
 

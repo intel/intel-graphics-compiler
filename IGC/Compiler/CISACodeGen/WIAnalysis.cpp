@@ -616,6 +616,22 @@ bool WIAnalysisRunner::insideWorkgroupDivergentCF(const Value *val) const {
   return false;
 }
 
+bool WIAnalysisRunner::insideDivergentCFRelativeTo(const BasicBlock *BB, const BasicBlock *Ref) const {
+  if (m_ctrlBranchesIncomplete)
+    return true;
+  auto BBIt = m_ctrlBranches.find(BB);
+  if (BBIt == m_ctrlBranches.end())
+    return false;
+  auto RefIt = m_ctrlBranches.find(Ref);
+  for (const Instruction *Br : BBIt->second) {
+    if (RefIt != m_ctrlBranches.end() && RefIt->second.count(Br))
+      continue;
+    if (!WIAnalysis::isDepUniform(whichDepend(Br)))
+      return true;
+  }
+  return false;
+}
+
 WIAnalysis::WIDependancy WIAnalysisRunner::getDependency(const Value *val) {
   const WIAnalysis::WIDependancy dep = m_depMap.GetAttributeWithoutCreating(val);
   if (dep == m_depMap.end()) {
