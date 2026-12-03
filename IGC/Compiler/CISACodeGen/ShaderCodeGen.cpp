@@ -833,8 +833,6 @@ void AddLegalizationPasses(CodeGenContext &ctx, IGCPassManager &mpm, PSSignature
       mpm.add(createPrepareLoadsStoresPass());
     }
 
-    // run AdvMemOpt and MemOPt back-to-back so that we only
-    // need to run WIAnalysis once
     if (IGC_IS_FLAG_ENABLED(EnableAdvMemOpt))
       mpm.add(createAdvMemOptPass());
 

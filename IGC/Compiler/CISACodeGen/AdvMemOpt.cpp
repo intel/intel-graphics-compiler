@@ -63,8 +63,11 @@ public:
 
 private:
   void getAnalysisUsage(AnalysisUsage &AU) const override {
-    AU.setPreservesCFG();
-    AU.addPreservedID(WIAnalysis::ID);
+    // setPreservesCFG() would also preserve WIAnalysis and TranslationTable.
+    // Splitting a store introduces values that both analyses need to see.
+    AU.addPreserved<DominatorTreeWrapperPass>();
+    AU.addPreserved<PostDominatorTreeWrapperPass>();
+    AU.addPreserved<LoopInfoWrapperPass>();
     AU.addRequired<CodeGenContextWrapper>();
     AU.addRequired<MetaDataUtilsWrapper>();
     AU.addRequired<WIAnalysis>();
@@ -231,11 +234,7 @@ bool AdvMemOpt::runOnFunction(Function &F) {
 
           IRB.SetInsertPoint(SI->inst());
 
-          if (auto NewSI = expand64BitStore(IRB, DL, SI.value())) {
-            auto NewASI = AStoreInst::get(NewSI);
-            WI->incUpdateDepend(NewSI, WIAnalysis::UNIFORM_THREAD);
-            WI->incUpdateDepend(NewASI->getValueOperand(), WIAnalysis::UNIFORM_THREAD);
-            WI->incUpdateDepend(NewASI->getPointerOperand(), WIAnalysis::UNIFORM_THREAD);
+          if (expand64BitStore(IRB, DL, SI.value())) {
             SI->inst()->eraseFromParent();
             Changed = true;
           }

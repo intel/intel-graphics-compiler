@@ -659,8 +659,10 @@ void WIAnalysisRunner::calculate_dep(const Value *val) {
     // The map entry for inst is not modified until the update below, so a
     // single lookup serves both hasOriginal and orig.
     const WIAnalysis::WIDependancy origLookup = m_depMap.GetAttributeWithoutCreating(inst);
+    // RANDOM is terminal. Revisiting its operands cannot change the result.
+    if (origLookup == WIAnalysis::RANDOM)
+      return;
     const bool hasOriginal = origLookup != m_depMap.end();
-    WIAnalysis::WIDependancy orig;
     // We only calculate dependency on unset instructions if all their operands
     // were already given dependency. This is good for compile time since these
     // instructions will be visited again after the operands dependency is set.
@@ -725,17 +727,7 @@ void WIAnalysisRunner::calculate_dep(const Value *val) {
       }
     }
 
-    if (!hasOriginal) {
-      orig = WIAnalysis::UNIFORM_GLOBAL;
-    } else {
-      orig = origLookup;
-
-      // if inst is already marked random, it cannot get better
-      if (orig == WIAnalysis::RANDOM) {
-        return;
-      }
-    }
-
+    const WIAnalysis::WIDependancy orig = hasOriginal ? origLookup : WIAnalysis::UNIFORM_GLOBAL;
     WIAnalysis::WIDependancy dep = orig;
 
     // LLVM does not have compile time polymorphisms
