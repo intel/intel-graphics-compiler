@@ -253,6 +253,9 @@ public:
   static bool isImage(const llvm::Argument *arg, const llvm::StringRef typeStr, ArgType &imageArgType);
   static bool isSampler(const llvm::Argument *arg, const llvm::StringRef typeStr);
 
+  /// @return The alignment reported to the runtime (zeinfo slm_alignment) for the local pointer argument \p Arg
+  static alignment_t calcLocalPtrAlignment(const llvm::Argument *Arg, const llvm::DataLayout *DL);
+
   /// @brief  Checks whether the given argument is a sampler
   /// @return true is argument type is PTR_LOCAL | PTR_GLOBAL | PTR_CONSTANT | PTR_DEVICE_QUEUE
   bool isArgPtrType();
@@ -273,6 +276,7 @@ private:
   /// @param  DL          The DataLayout, used to determine alignment size
   /// @return The alignment needed for the given explicit argument
   alignment_t calcAlignment(const llvm::Argument *arg, const llvm::DataLayout *DL) const;
+  static alignment_t calcAlignment(const llvm::Argument *Arg, const llvm::DataLayout *DL, bool IsLocalPtr);
 
   /// @brief  Calculates the allocation size needed for one vector element of the given
   ///         explicit argument. IF the argument is scalar, it will return the allocation

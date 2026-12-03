@@ -75,20 +75,28 @@ alignment_t KernelArg::calcAlignment(const Argument *arg, const DataLayout *DL) 
   if (!needsAllocation())
     return 0;
 
-  if (arg->hasAttribute(llvm::Attribute::Alignment)) {
-    uint64_t align = arg->getParamAlign().valueOrOne().value();
+  return calcAlignment(arg, DL, m_argType == ArgType::PTR_LOCAL);
+}
+
+alignment_t KernelArg::calcLocalPtrAlignment(const Argument *Arg, const DataLayout *DL) {
+  return calcAlignment(Arg, DL, /*IsLocalPtr=*/true);
+}
+
+alignment_t KernelArg::calcAlignment(const Argument *Arg, const DataLayout *DL, bool IsLocalPtr) {
+  if (Arg->hasAttribute(llvm::Attribute::Alignment)) {
+    uint64_t align = Arg->getParamAlign().valueOrOne().value();
     // Note that align 1 has no effect on non-byval, non-preallocated arguments.
-    if (align != 1 || arg->hasPreallocatedAttr() || arg->hasByValAttr())
+    if (align != 1 || Arg->hasPreallocatedAttr() || Arg->hasByValAttr())
       return align;
   }
 
-  Type *typeToAlign = arg->getType();
+  Type *typeToAlign = Arg->getType();
   // Usually, we return the alignment of the parameter type.
   // For local pointers, we need the alignment of the *contained* type.
-  if (m_argType == ArgType::PTR_LOCAL) {
-    typeToAlign = IGCLLVM::getArgAttrEltTy(arg);
-    if (typeToAlign == nullptr && !IGCLLVM::isPointerTy(arg->getType()))
-      typeToAlign = IGCLLVM::getNonOpaquePtrEltTy(arg->getType());
+  if (IsLocalPtr) {
+    typeToAlign = IGCLLVM::getArgAttrEltTy(Arg);
+    if (typeToAlign == nullptr && !IGCLLVM::isPointerTy(Arg->getType()))
+      typeToAlign = IGCLLVM::getNonOpaquePtrEltTy(Arg->getType());
   }
 
   if (typeToAlign != nullptr)

@@ -8,6 +8,7 @@ SPDX-License-Identifier: MIT
 
 #include "AdaptorCommon/ImplicitArgs.hpp"
 #include "Compiler/Optimizer/OpenCLPasses/LocalBuffers/InlineLocalsResolution.hpp"
+#include "Compiler/Optimizer/OpenCLPasses/KernelArgs/KernelArgs.hpp"
 #include "Compiler/Optimizer/OpenCLPasses/PrivateMemory/PrivateMemoryToSLM.hpp"
 #include "Compiler/CodeGenPublic.h"
 #include "Compiler/IGCPassSupport.h"
@@ -517,12 +518,20 @@ void InlineLocalsResolution::computeOffsetList(Module &M, llvm::MapVector<Functi
       continue;
     }
 
-    // We need the total size to have at least 32-byte alignment.
-    // This is because right after the space allocated to the inline locals,
-    // we are going to have inline parameters. So, we need to make sure the
-    // first local parameter is appropriately aligned, which, at worst,
-    // can be 256 bits.
-    iter.second = iSTD::Align(iter.second, 32);
+    // The runtime aligns local arguments relative to this size, so it must keep their alignment.
+    // 32 bytes covers 256-bit local types of arguments that have no alignment attribute.
+    unsigned int LocalArgsAlign = 32;
+    for (const Argument &Arg : iter.first->args()) {
+      auto *PtrTy = dyn_cast<PointerType>(Arg.getType());
+      if (!PtrTy || PtrTy->getAddressSpace() != ADDRESS_SPACE_LOCAL)
+        continue;
+      // No access reads an unused argument, so its alignment needs no padding.
+      if (Arg.use_empty())
+        continue;
+      auto ArgAlign = static_cast<unsigned int>(KernelArg::calcLocalPtrAlignment(&Arg, &DL));
+      LocalArgsAlign = std::max(LocalArgsAlign, ArgAlign);
+    }
+    iter.second = iSTD::Align(iter.second, LocalArgsAlign);
 
     // Add the size information of this function
     modMD->FuncMD[iter.first].localSize = iter.second;
