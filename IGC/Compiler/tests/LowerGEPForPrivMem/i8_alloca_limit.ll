@@ -6,7 +6,9 @@
 ;
 ;============================ end_copyright_notice =============================
 ;
-; RUN: igc_opt --typed-pointers %s -S -o - -platformdg1 -igc-priv-mem-to-reg 2>&1 | FileCheck -check-prefix=CHECK-DG1 %s
+; The size limit for allocas with indirect byte access applies from XeHPG (DG2) on.
+; The default platform predates it, so the whole i8 alloca is promoted there.
+; RUN: igc_opt --typed-pointers %s -S -o - -igc-priv-mem-to-reg 2>&1 | FileCheck -check-prefix=CHECK-NOLIMIT %s
 ; RUN: %if llvm-16-plus %{ igc_opt --opaque-pointers %s -S -o - -platformdg2 -igc-priv-mem-to-reg 2>&1 | FileCheck %s --check-prefixes=CHECK-DG2,CHECK-DG2-OPAQUE %}
 ; RUN: %if !llvm-17-plus %{ igc_opt --typed-pointers %s -S -o - -platformdg2 -igc-priv-mem-to-reg 2>&1 | FileCheck %s --check-prefixes=CHECK-DG2,CHECK-DG2-TYPED %}
 ; ------------------------------------------------
@@ -19,10 +21,10 @@
 declare void @llvm.lifetime.end.p0i8(i64 immarg, i8* nocapture) #0
 
 define spir_kernel void @WaveletDenoise(<4 x i8> addrspace(1)* %srcImage, <4 x i8> addrspace(1)* %dstImage, float %threshold, i32 %passes, <3 x i32> %localSize, i16 %localIdX, i16 %localIdY, i16 %localIdZ, i8 addrspace(2)* %constBase, i8* %privateBase) {
-; CHECK-DG1-LABEL: @WaveletDenoise(
-; CHECK-DG1-NEXT:  entry:
-; CHECK-DG1-NEXT:    [[I:%.*]] = extractelement <3 x i32> [[LOCALSIZE:%.*]], i64 0
-; CHECK-DG1-NEXT:    [[TMP0:%.*]] = alloca <64 x i8>
+; CHECK-NOLIMIT-LABEL: @WaveletDenoise(
+; CHECK-NOLIMIT-NEXT:  entry:
+; CHECK-NOLIMIT-NEXT:    [[I:%.*]] = extractelement <3 x i32> [[LOCALSIZE:%.*]], i64 0
+; CHECK-NOLIMIT-NEXT:    [[TMP0:%.*]] = alloca <64 x i8>
 ;
 ; CHECK-DG2-LABEL: @WaveletDenoise(
 ; CHECK-DG2-NEXT:  entry:

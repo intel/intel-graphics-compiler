@@ -7,7 +7,7 @@
 ;============================ end_copyright_notice =============================
 ;
 ; UNSUPPORTED: llvm-17-plus
-; RUN: igc_opt --typed-pointers -debugify --igc-genrotate -platformdg1 -check-debugify -S < %s 2>&1 | FileCheck %s
+; RUN: igc_opt --typed-pointers -debugify --igc-genrotate -check-debugify -S < %s 2>&1 | FileCheck %s
 ; ------------------------------------------------
 ; GenRotate
 ; ------------------------------------------------

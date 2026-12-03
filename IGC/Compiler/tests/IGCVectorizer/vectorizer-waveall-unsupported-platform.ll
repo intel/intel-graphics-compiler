@@ -12,7 +12,6 @@
 ; and test is going to be updated
 ; REQUIRES: llvm-16-plus, regkeys, platform-without-waveall-and-grf-64b
 ; RUN: igc_opt -S -opaque-pointers -platformdg2 --igc-vectorizer -dce --regkey=VectorizerLog=1 --regkey=VectorizerLogToErr=1 --regkey=VectorizerAllowWAVEALL=1 --regkey=VectorizerAllowWAVEALLJoint=1 < %s 2>&1 | FileCheck %s
-; RUN: igc_opt -S -opaque-pointers -platformdg1 --igc-vectorizer -dce --regkey=VectorizerLog=1 --regkey=VectorizerLogToErr=1 --regkey=VectorizerAllowWAVEALL=1 --regkey=VectorizerAllowWAVEALLJoint=1 < %s 2>&1 | FileCheck %s
 ; RUN: igc_opt -S -opaque-pointers -platformmtl --igc-vectorizer -dce --regkey=VectorizerLog=1 --regkey=VectorizerLogToErr=1 --regkey=VectorizerAllowWAVEALL=1 --regkey=VectorizerAllowWAVEALLJoint=1 < %s 2>&1 | FileCheck %s
 
 ; CHECK: Slice:   %tmp34 = call float @llvm.genx.GenISA.WaveAll.f32

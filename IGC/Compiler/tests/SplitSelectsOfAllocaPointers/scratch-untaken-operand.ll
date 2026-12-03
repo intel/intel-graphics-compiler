@@ -13,11 +13,8 @@
 ; RUN: igc_opt --opaque-pointers --ocl --platformPtl --igc-split-selects-of-alloca-pointers \
 ; RUN:   --regkey EnableSelectOfAllocaPtrSplit=1 --regkey DisablePredicatedLoadForAllocaPtrSelectSplit=0 \
 ; RUN:   --regkey EnableSOAAcrossCalls=1 -S %s | FileCheck %s --check-prefixes=CHECK,LSC
-; RUN: igc_opt --opaque-pointers --ocl --platformdg1 --igc-split-selects-of-alloca-pointers \
-; RUN:   --regkey EnableSelectOfAllocaPtrSplit=1 --regkey DisablePredicatedLoadForAllocaPtrSelectSplit=0 \
-; RUN:   --regkey EnableSOAAcrossCalls=1 -S %s | FileCheck %s --check-prefixes=CHECK,NOLSC
 
-; Both operands are constant in-bounds GEPs of allocas: the loads can be speculative on both platforms.
+; Both operands are constant in-bounds GEPs of allocas: the loads can be speculative.
 ; CHECK-LABEL: define spir_kernel void @kernel(
 ; CHECK:         [[A:%.*]] = load float, ptr %a1, align 4
 ; CHECK:         [[B:%.*]] = load float, ptr %b2, align 4
@@ -31,9 +28,6 @@
 ; LSC:           [[SV:%.*]] = call float @llvm.genx.GenISA.PredicatedLoad.f32.p0.f32(ptr %stack, i64 4, i1 %c, float poison)
 ; LSC:           [[GV:%.*]] = call float @llvm.genx.GenISA.PredicatedLoad.f32.p4.f32(ptr addrspace(4) %gn, i64 4, i1 [[NOTC]], float poison)
 ; LSC:           select i1 %c, float [[SV]], float [[GV]]
-; NOLSC:         %p = select i1 %c, ptr addrspace(4) %ge, ptr addrspace(4) %gn
-; NOLSC:         load float, ptr addrspace(4) %p, align 4
-; NOLSC-NOT:     load float, ptr addrspace(4) %gn
 
 define spir_kernel void @kernel(ptr addrspace(1) %out, i1 %c) {
   %a = alloca [64 x float], align 4

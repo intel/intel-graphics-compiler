@@ -9,7 +9,7 @@
 ; SPV_INTEL_bfloat16_conversion end to end. The same module is:
 ;   1) translated back from SPIR-V to the bfloat16 conversion builtins, and
 ;   2) compiled to vISA for platforms WITH native HW bfloat16 conversion (CRI, ARL-H)
-;      and ones WITHOUT (METEORLAKE and TIGERLAKE, where the extension is exposed
+;      and ones WITHOUT (METEORLAKE, where the extension is exposed
 ;      as experimental - see SPIRVExtensions.td).
 ; On CRI and ARL-H the native conversion is emitted (via a bfloat-typed variable, type=bf).
 ; The platforms without such HW emulate the conversions in the BiF: no type=bf
@@ -31,9 +31,6 @@
 
 ; Emulated codegen (METEORLAKE): no native type=bf variable, RNE rounding bias is present.
 ; RUN: %if mtl-supported %{ ocloc compile -spirv_input -file %t.spv -device mtl -options " -igc_opts 'DumpVISAASMToConsole=1'" 2>&1 | FileCheck %s --check-prefixes=CHECK-EMU %}
-
-; Emulated codegen (TIGERLAKE, a pre-XE_HPG platform): same software emulation.
-; RUN: %if tgllp-supported %{ ocloc compile -spirv_input -file %t.spv -device tgllp -options " -igc_opts 'DumpVISAASMToConsole=1'" 2>&1 | FileCheck %s --check-prefixes=CHECK-EMU %}
 
 target datalayout = "e-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-n8:16:32:64"
 target triple = "spir64-unknown-unknown"

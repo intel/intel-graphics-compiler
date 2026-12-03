@@ -10,7 +10,8 @@
 ; built-ins like __builtin_IB_get_image_width are still erased after resolving
 ; for bindless images
 
-; RUN: igc_opt --opaque-pointers -platformdg1 -igc-error-check -igc-conv-ocl-to-common -S %s 2>&1 | FileCheck %s
+; The double operation records an error on a platform without native FP64 (DG2).
+; RUN: igc_opt --opaque-pointers -platformdg2 -igc-error-check -igc-conv-ocl-to-common -S %s 2>&1 | FileCheck %s
 
 ; CHECK: define spir_kernel void @kernel(ptr addrspace(1) %img) {
 ; CHECK-NOT: __builtin_IB_get_image_width

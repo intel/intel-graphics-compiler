@@ -7,7 +7,8 @@
 ;============================ end_copyright_notice =============================
 
 
-; RUN: igc_opt --opaque-pointers -ocl -platformdg1 -igc-error-check -S < %s 2>&1 | FileCheck %s
+; DG2 has no native FP64.
+; RUN: igc_opt --opaque-pointers -ocl -platformdg2 -igc-error-check -S < %s 2>&1 | FileCheck %s
 ; ------------------------------------------------
 ; ErrorCheck
 ; ------------------------------------------------
