@@ -957,9 +957,7 @@ void CodeGenPatternMatch::visitCastInst(llvm::CastInst &I) {
   } else if (I.getOpcode() == Instruction::ZExt) {
     match = MatchUnpack4i8(I) || MatchZExtByteLoad(I) || MatchModifier(I);
   } else if (I.getOpcode() == Instruction::SIToFP) {
-    match = MatchSIToFPZExt(cast<SIToFPInst>(&I)) || MatchUnpack4i8ToFP(I) || MatchModifier(I);
-  } else if (I.getOpcode() == Instruction::UIToFP) {
-    match = MatchUnpack4i8ToFP(I) || MatchModifier(I);
+    match = MatchSIToFPZExt(cast<SIToFPInst>(&I)) || MatchModifier(I);
   } else if (I.getOpcode() == Instruction::Trunc) {
     match = MatchModifier(I);
   } else {
@@ -3866,61 +3864,6 @@ bool CodeGenPatternMatch::MatchUnpack4i8(Instruction &I) {
     }
   }
   return false;
-}
-
-// Matches the following sequences:
-//  %src0v4i8 = bitcast i32 %x to <4 x i8>
-//  %elem1 = extractelement <4 x i8> %src0v4i8, i32 1
-//  %dst = {s|u}itofp i8 %elem1 to float
-// or:
-//  %low = trunc i32 %x to i8
-//  %dst = {s|u}itofp i8 %low to float
-// The second form is the byte 0 case of the first one.
-bool CodeGenPatternMatch::MatchUnpack4i8ToFP(Instruction &I) {
-  struct UnpackToFPPattern : public Pattern {
-    SSource source;
-    uint32_t index;
-    bool isUnsigned;
-    virtual void Emit(EmitPass *pass, const DstModifier &modifier) {
-      pass->EmitUnpack4i8ToFP(source, index, isUnsigned, modifier);
-    }
-  };
-  // The staged byte -> dword -> float sequence is verified against the Xe3 (PTL) region restrictions
-  // and measured there only; other platforms keep the old path.
-  // EnableUnpack4i8ToFP is the master switch; EnableTruncI8ToFP additionally controls the trunc form.
-  if (IGC_IS_FLAG_DISABLED(EnableUnpack4i8ToFP) || !m_Platform.isCoreChildOf(IGFX_XE3_CORE) ||
-      !isa<UIToFPInst, SIToFPInst>(&I) || !I.getType()->isFloatTy() || m_WI->isUniform(&I)) {
-    return false;
-  }
-
-  using namespace llvm::PatternMatch; // Scoped using declaration.
-
-  // Both forms convert one i8 piece of a 32-bit value. The intermediate instructions are not fused (only
-  // their source is read), so they may have other users and no m_OneUse is required.
-  Value *piece = I.getOperand(0);
-  if (!piece->getType()->isIntegerTy(8)) {
-    return false;
-  }
-
-  Value *source = nullptr;
-  ConstantInt *indexCI = nullptr;
-  uint32_t index = 0;
-  if (match(piece, m_ExtractElt(m_BitCast(m_Value(source)), m_ConstantInt(indexCI))) &&
-      !source->getType()->isVectorTy() && source->getType()->getPrimitiveSizeInBits() == 32) {
-    index = int_cast<uint32_t>(indexCI->getZExtValue());
-  } else if (IGC_IS_FLAG_ENABLED(EnableTruncI8ToFP) && match(piece, m_Trunc(m_Value(source))) &&
-             source->getType()->isIntegerTy(32)) {
-    // byte 0 of the dword, index stays 0
-  } else {
-    return false;
-  }
-
-  UnpackToFPPattern *pattern = new (m_allocator) UnpackToFPPattern();
-  pattern->index = index;
-  pattern->source = GetSource(source, false, false, IsSourceOfSample(&I));
-  pattern->isUnsigned = isa<UIToFPInst>(&I);
-  AddPattern(pattern);
-  return true;
 }
 
 // Matches the following sequences:

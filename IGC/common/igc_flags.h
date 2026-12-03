@@ -569,14 +569,6 @@ DECLARE_IGC_REGKEY_UMD(bool, DisableMatchSimpleAdd, false,
 DECLARE_IGC_REGKEY_UMD(bool, DisableMatchPow, false,
                        "Setting this to 1/true adds a compiler switch to disable log2/mul/exp2 = pow optimization",
                        DEBUG_ONLY)
-DECLARE_IGC_REGKEY(bool, EnableUnpack4i8ToFP, true,
-                   "Match uitofp/sitofp of a byte of a packed <4 x i8> and emit a direct byte to float conversion "
-                   "(byte 0) or a conversion staged through a dword (other bytes)",
-                   ALWAYS)
-DECLARE_IGC_REGKEY(bool, EnableTruncI8ToFP, true,
-                   "Match uitofp/sitofp of a trunc i32 to i8 and emit a direct byte to float conversion "
-                   "(only active together with EnableUnpack4i8ToFP)",
-                   ALWAYS)
 DECLARE_IGC_REGKEY(bool, DisableIRVerification, false,
                    "Setting this to 1/true adds a compiler switch to disable IGC IR verification.", DEBUG_ONLY)
 DECLARE_IGC_REGKEY_UMD(bool, EnableJumpThreading, true,
