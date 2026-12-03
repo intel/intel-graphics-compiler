@@ -141,12 +141,12 @@ llvm::Expected<int> GetSIMDSizeFromZeInfo(const zebin::zeInfoContainer &ZeInfo) 
 
 void DumpSPIRVFile(const char *programData, size_t programSizeInBytes, const ShaderHash &inputShHash,
                    const std::string &ext) {
-  const char *pOutputFolder = IGC::Debug::GetShaderOutputFolder();
+  const std::string OutputFolder = IGC::Debug::GetShaderOutputFolder();
 
-  TC::DumpShaderFile(pOutputFolder, programData, programSizeInBytes, inputShHash.getAsmHash(), ext);
+  TC::DumpShaderFile(OutputFolder, programData, programSizeInBytes, inputShHash.getAsmHash(), ext);
   spv_text spirvAsm = nullptr;
   if (TC::DisassembleSPIRV(programData, programSizeInBytes, &spirvAsm) == SPV_SUCCESS) {
-    TC::DumpShaderFile(pOutputFolder, spirvAsm->str, spirvAsm->length, inputShHash.getAsmHash(), ext + "asm");
+    TC::DumpShaderFile(OutputFolder, spirvAsm->str, spirvAsm->length, inputShHash.getAsmHash(), ext + "asm");
   }
   spvTextDestroy(spirvAsm);
 }

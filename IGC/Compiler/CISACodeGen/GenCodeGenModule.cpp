@@ -75,12 +75,12 @@ void GenXCodeGenModule::getAnalysisUsage(AnalysisUsage &AU) const {
   AU.addRequired<llvm::CallGraphWrapperPass>();
 }
 
-static Function *cloneFunc(IGCMD::MetaDataUtils *pM, ModuleMetaData *modMD, Function *F, const string &prefix = "",
-                           const string &postfix = "_GenXClone") {
+static Function *cloneFunc(IGCMD::MetaDataUtils *pM, ModuleMetaData *modMD, Function *F, StringRef prefix = "",
+                           StringRef postfix = "_GenXClone") {
   ValueToValueMapTy VMap;
 
   Function *ClonedFunc = CloneFunction(F, VMap);
-  ClonedFunc->setName(prefix + F->getName().str() + postfix);
+  ClonedFunc->setName(Twine(prefix) + F->getName() + postfix);
   // if the function is not added as part of clone, add it
   if (!F->getParent()->getFunction(ClonedFunc->getName()))
     F->getParent()->getFunctionList().push_back(ClonedFunc);

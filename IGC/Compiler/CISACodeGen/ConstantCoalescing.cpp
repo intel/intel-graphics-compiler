@@ -169,8 +169,6 @@ ConstantCoalescing::ConstantCoalescing()
     : ConstantCoalescing(IGC_IS_FLAG_ENABLED(EnableScalarLCSSAInConstantCoalescing)) {}
 
 ConstantCoalescing::ConstantCoalescing(bool EnableScalarLCSSA) : FunctionPass(ID), m_useScalarLCSSA(EnableScalarLCSSA) {
-  curFunc = NULL;
-  irBuilder = NULL;
   initializeConstantCoalescingPass(*PassRegistry::getPassRegistry());
 }
 

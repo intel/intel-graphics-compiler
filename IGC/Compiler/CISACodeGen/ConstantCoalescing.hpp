@@ -221,8 +221,8 @@ private:
   // In current implementation merged loads are aligned to at least 4 bytes.
   const alignment_t m_ChunkMinAlignment = 4;
 
-  CodeGenContext *m_ctx;
-  llvm::Function *curFunc;
+  CodeGenContext *m_ctx = nullptr;
+  llvm::Function *curFunc = nullptr;
   // Helper map that tracks already processed or created base offsets.
   // The map holds `add` instructions with their arguments as the key.
   llvm::MapVector<std::pair<llvm::Value *, llvm::Value *>, llvm::Instruction *> m_BaseOffsets;
@@ -233,11 +233,11 @@ private:
   // Whether to run scalar LCSSA, so more loads in a loop can be coalesced as uniform loads.
   const bool m_useScalarLCSSA;
   // agent to modify the llvm-ir
-  IRBuilderWrapper *irBuilder;
+  IRBuilderWrapper *irBuilder = nullptr;
   // maintain the uniformness info
-  WIAnalysis *wiAns;
-  const llvm::DataLayout *dataLayout;
-  TranslationTable *m_TT;
+  WIAnalysis *wiAns = nullptr;
+  const llvm::DataLayout *dataLayout = nullptr;
+  TranslationTable *m_TT = nullptr;
 
   /// Examines the uniformity of the load and the number of used elements
   /// to determine whether we should try to merge it.

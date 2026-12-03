@@ -5822,17 +5822,15 @@ VISAKernel *CEncoder::shaderOverrideVISASecondPassOrInlineAsm(bool visaAsmOverri
   // Parse the generated VISA text
   if (visaAsmOverride) {
     vAsmTextBuilder->SetOption(vISA_ParseBuildOptions, true);
+    const std::string DumpName = GetDumpFileName("");
+    const StringRef DumpDir = llvm::sys::path::parent_path(DumpName);
     for (const std::string &tmpVisaFile : visaOverrideFiles) {
       llvm::SmallVector<char, 1024> visaAsmNameVector;
-      std::string visaAsmName = GetDumpFileName("");
-
-      StringRef visaAsmNameRef(visaAsmName.c_str());
       StringRef tmpVisaFileRef(tmpVisaFile.c_str());
-      StringRef directory = llvm::sys::path::parent_path(visaAsmNameRef);
       StringRef filename = llvm::sys::path::filename(tmpVisaFileRef);
 
-      llvm::sys::path::append(visaAsmNameVector, directory, filename);
-      visaAsmName = std::string(visaAsmNameVector.begin(), visaAsmNameVector.end());
+      llvm::sys::path::append(visaAsmNameVector, DumpDir, filename);
+      std::string visaAsmName(visaAsmNameVector.begin(), visaAsmNameVector.end());
 
       auto result = vAsmTextBuilder->ParseVISAText(tmpVisaFile.c_str());
       appendToShaderOverrideLogFile(visaAsmName, "OVERRIDEN: ");

@@ -488,8 +488,8 @@ struct FunctionNode {
     return "";
   }
 
-  void dumpFuncInfo(uint16_t type, const std::string &message) {
-    std::string dumpInfo = message + ", ";
+  void dumpFuncInfo(uint16_t type, llvm::StringRef message) {
+    std::string dumpInfo = message.str() + ", ";
     dumpInfo += F->getName().str();
     dumpInfo += ", Function Attribute: ";
     dumpInfo += getFuncAttrStr();
