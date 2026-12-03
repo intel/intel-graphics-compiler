@@ -2340,28 +2340,6 @@ void Interference::buildInterferenceForFcall(
   }
 }
 
-// A spill that survives remat and splitting at the default Xe3 config steps
-// the config up even when it is under the byte budget used below, if:
-// - the occupancy hold kept the kernel there: the hold only pays off when RA
-//   ends up spill-free. With -abortonspill the spill could also abort this
-//   SIMD width (abortOnSpill() weighs spill/fill counts, not bytes), so step
-//   up only if that keeps more work-items per EU than the narrower SIMD
-//   fallback would;
-// - or this is a SIMD16 compile with -abortonspill: a SIMD16 spill keeps the
-//   caller from trying SIMD32 at all.
-// Other kernels keep the byte budget: a small spill there is cheaper in cycles
-// per thread than stepping up and giving up threads per EU.
-bool GlobalRA::heldConfigSpillNeedsStepUp(unsigned spillSize) const {
-  if (spillSize == 0 || !kernel.grfMode.prefersOccupancyOverStepUp())
-    return false;
-  bool abortOnSpill = builder.getOption(vISA_AbortOnSpill);
-  unsigned simdSize = kernel.getSimdSize();
-  if (kernel.grfMode.isHeldForOccupancy())
-    return !abortOnSpill || kernel.grfMode.stepUpBeatsSIMDFallback(simdSize);
-  return abortOnSpill && simdSize == 16 &&
-         kernel.grfMode.stepUpBeatsSIMDFallback(simdSize);
-}
-
 bool GlobalRA::spillForcesGRFBump(unsigned spillSize, bool infCostSpilled,
                                   GraphColor &coloring, const RPE &rpe,
                                   bool fastCompile) {
@@ -2379,21 +2357,9 @@ bool GlobalRA::spillForcesGRFBump(unsigned spillSize, bool infCostSpilled,
   // Conditions to increase #GRFs assuming first RA iteration did not succeed:
   //  - Variable with inf spill cost, or
   //  - #GRFs selected and next larger one has same number of threads, or
-  //  - Spill is too expensive to keep at this GRF number, or
-  //  - Any spill at the default Xe3 config that heldConfigSpillNeedsStepUp()
-  //    accepts (see above); the fill cost heuristic does not veto it
-  bool heldConfigSpills = heldConfigSpillNeedsStepUp(spillSize);
-  RA_TRACE(std::cout << "\t--canIncreaseGRF: numGRF=" << kernel.getNumRegTotal()
-                     << " spillSizeEst=" << spillSize
-                     << " threshold=" << kernel.grfMode.getSpillThreshold()
-                     << " tooExpensive=" << spillTooExpensive
-                     << " infCost=" << infCostSpilled << " largerSameThreads="
-                     << kernel.grfMode.hasLargerGRFSameThreads()
-                     << " heldConfigSpills=" << heldConfigSpills
-                     << " canUpdateMode=" << kernel.grfMode.canUpdateMode()
-                     << "\n");
+  //  - Spill is too expensive to keep at this GRF number
   return infCostSpilled || kernel.grfMode.hasLargerGRFSameThreads() ||
-         spillTooExpensive || heldConfigSpills;
+         spillTooExpensive;
 }
 
 bool GlobalRA::canIncreaseGRF(unsigned spillSize, bool infCostSpilled,
@@ -11818,11 +11784,7 @@ bool GlobalRA::hybridRA(LocalRA &lra) {
       // extra interferences in graph compared to case when we use conservative
       // alignment computed in LRA. So when the WA is enabled, we avoid
       // resetting alignment as it may produce better code.
-      // A config held for occupancy is likely to step up after global RA
-      // spills. The LRA alignment would then stay on the step-up config, where
-      // hybrid RA is not retried, and pin bank-conflict sources to even GRFs.
-      if (!builder.avoidDstSrcOverlap() || use4GRFAlign ||
-          kernel.grfMode.isHeldForOccupancy())
+      if (!builder.avoidDstSrcOverlap() || use4GRFAlign)
         copyAlignment();
       return false;
     }
@@ -12336,17 +12298,7 @@ int GlobalRA::localSplit(bool fastCompile, VarSplit& splitPass) {
 
 std::pair<bool, bool> GlobalRA::bankConflict() {
   bool doBankConflictReduction = false, highInternalConflict = false;
-
-  // Low-RP VRT kernels still hit the local BC-RA path even when force-BCR is
-  // off; skip that path for this specific regime while keeping the normal
-  // enableBCR path enabled elsewhere.
-  const bool skipLowRPVRTBankConflict =
-      builder.getPlatform() >= Xe3P_CRI &&
-      builder.getPlatform() != Xe3P_Graphics &&
-      builder.getOption(vISA_enableBCR) && !builder.getOption(vISA_forceBCR) &&
-      kernel.getNumRegTotal() <= 128;
-
-  if (!skipLowRPVRTBankConflict && builder.getOption(vISA_LocalBankConflictReduction) &&
+  if (builder.getOption(vISA_LocalBankConflictReduction) &&
       builder.hasBankCollision()) {
     bool reduceBCInRR = false;
     bool reduceBCInTAandFF = false;
@@ -12446,10 +12398,9 @@ bool GlobalRA::canVRTIncreasedGRF(GraphColor &coloring) {
                      [](const LiveRange *spilledLR) {
                        return spilledLR->getSpillCost() == MAXSPILLCOST;
                      });
-    unsigned spillSize = computeSpillSize(coloring.getSpilledLiveRanges());
     if ((infCostSpilled || kernel.grfMode.hasLargerGRFSameThreads() ||
-         spillSize > kernel.grfMode.getSpillThreshold() ||
-         heldConfigSpillNeedsStepUp(spillSize))) {
+         computeSpillSize(coloring.getSpilledLiveRanges()) >
+             kernel.grfMode.getSpillThreshold())) {
       if (kernel.canUpdateKernelToLargerGRF()) {
         return true;
       }
@@ -13232,25 +13183,6 @@ int GlobalRA::coloringRegAlloc() {
     bool isColoringGood =
         coloring.regAlloc(doBankConflictReduction, highInternalConflict, &rpe);
     if (!isColoringGood) {
-      // The occupancy hold was granted on a pressure estimate within the
-      // widened step-up budget. If the first coloring spills past that budget,
-      // the estimate was off by more than remat can recover, so give the hold
-      // up before local splitting and remat rewrite the code, and the step-up
-      // config does not start from code rewritten for the held one.
-      if (!rematDone && !loadSplitTryDone &&
-          kernel.grfMode.isHeldForOccupancy() &&
-          computeSpillSize(coloring.getSpilledLiveRanges()) >
-              kernel.grfMode.getStepUpSpillThresholdInRegs(
-                  kernel.grfMode.getCurrentMode()) *
-                  kernel.numEltPerGRF<Type_UB>()) {
-        if (VRTIncreasedGRF(coloring, rpe, fastCompile)) {
-          RA_TRACE(std::cout << "\t--held config spills past its budget, GRF "
-                             << "bump to " << kernel.getNumRegTotal()
-                             << ". Re-run RA\n");
-          continue;
-        }
-      }
-
       // Retry with local variable splitting if there is potential chance for
       // VRT bump up.
       if (builder.onlyDoLocalVariableSplitWhenSpill()) {
@@ -13264,17 +13196,16 @@ int GlobalRA::coloringRegAlloc() {
         }
       }
 
-      // OpenCL kernels still request eager GRF bumps through
-      // vISA_GRFBumpUpNumber > 1. Keep that behavior except at the default
-      // Xe3 occupancy boundary, where remat/splitting should get the first
-      // chance to recover the registers before we give up threads per EU.
-      if (builder.getuint32Option(vISA_GRFBumpUpNumber) > 1 &&
-          !kernel.grfMode.prefersOccupancyOverStepUp()) {
+      // IGC sets vISA_GRFBumpUpNumber to 2 for OpenCL (default 1),
+      // declaring that registers per thread matter more than threads there and
+      // that stepping the GRF number up is cheap. Holding such kernels at a
+      // smaller GRF via remat regresses them, so keep the original eager bump.
+      if (builder.getuint32Option(vISA_GRFBumpUpNumber) > 1) {
         if (VRTIncreasedGRF(coloring, rpe, fastCompile)) {
-          RA_TRACE(std::cout << "\t--VRT GRF bump to "
-                             << kernel.getNumRegTotal() << ". Re-run RA\n");
-          continue;
-        }
+              RA_TRACE(std::cout << "\t--VRT GRF bump to " << kernel.getNumRegTotal()
+                  << ". Re-run RA\n");
+              continue;
+          }
       }
 
       if (auto bump = forceGRFBumpOnInfCostAddrTaken(coloring, liveAnalysis)) {
