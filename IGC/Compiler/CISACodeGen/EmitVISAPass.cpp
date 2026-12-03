@@ -1457,6 +1457,16 @@ SBasicBlock::reverse_iterator EmitPass::emitInSlice(SBasicBlock &block, SBasicBl
   return sliceEnd;
 }
 
+// The variable that Var is an alias of, or Var itself.
+static CVariable *getBaseVariable(CVariable *Var) {
+  if (!Var)
+    return nullptr;
+  while (CVariable *Alias = Var->GetAlias())
+    Var = Alias;
+  CVariable *SingleInstance = Var->GetSingleInstanceAlias();
+  return SingleInstance ? SingleInstance : Var;
+}
+
 /// Insert moves at the end of the basic block to replace the phi node of the
 /// successors
 void EmitPass::MovPhiSources(llvm::BasicBlock *aBB) {
@@ -1574,7 +1584,12 @@ void EmitPass::MovPhiSources(llvm::BasicBlock *aBB) {
     auto It = phiSrcDstList.begin();
     auto Et = phiSrcDstList.end();
     for (; It != Et; ++It) {
-      auto Cmp = [&](const PhiSrcMoveInfo *Val) { return Val->srcRootV == (*It)->dstRootV; };
+      // DeSSA roots miss aliases, e.g. an extract emitted as an alias of its
+      // vector, so also compare the base variables.
+      auto Cmp = [&](const PhiSrcMoveInfo *Val) {
+        return Val->srcRootV == (*It)->dstRootV ||
+               (Val != *It && getBaseVariable(Val->srcCVar) == getBaseVariable((*It)->dstCVar));
+      };
 
       if (0 == std::count_if(phiSrcDstList.begin(), phiSrcDstList.end(), Cmp)) {
         break;
