@@ -485,10 +485,9 @@ void SplitAlignedScalars::run() {
             G4_Type typeToUse = Type_UD;
             G4_Type srcType = srcRgn->getType();
             bool isScalar = srcRgn->isScalar();
-            if (inst->isSend() && isScalar && oldTopDcl->getNumElems() == 2 &&
-                TypeSize(oldTopDcl->getElemType()) == 4) {
-              // For SIMD1 send with :d type data payload (e.g., d32x2t),
-              // create a move to copy both dwords when replacing source
+            if (inst->isSend() && isScalar && oldTopDcl->getByteSize() == 8) {
+              // A SIMD1 send reads the whole 8-byte payload (2x:d, 1x:q/:df)
+              // even when the operand is typed :ud, so copy both dwords.
               srcType = Type_UQ;
             }
             std::tie(execSize, typeToUse) =
