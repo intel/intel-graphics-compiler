@@ -232,6 +232,11 @@ public:
   /// threshold slightly.
   virtual unsigned LimitLoopUnrollPartialMarginPercent() const { return 0; }
 
+  /// Before LoopRotate, split only the loop edges LoopRotate and LoopUnroll depend on (SplitLoopCriticalEdges) instead
+  /// of every critical edge (BreakCriticalEdges). The blocks BreakCriticalEdges adds count in the loop unroll size
+  /// heuristics, so without them some loops cross an unroll threshold that was tuned with them included.
+  virtual bool SplitOnlyLoopCriticalEdges() const { return true; }
+
   /// Need HDC memory fence when raster order views are used
   virtual bool NeedUavPixelSyncAddedInPSLowering() const { return true; }
 

@@ -43,6 +43,7 @@ public:
   bool WAEnableMemOpt2ForOCL() const override { return true; }
 
   unsigned int GetLoopUnrollThreshold() const override { return 1280; }
+  bool SplitOnlyLoopCriticalEdges() const override { return false; }
   bool Enable64BitEmu() const override { return true; }
 
   bool NeedIEEESPDiv() const override { return true; }

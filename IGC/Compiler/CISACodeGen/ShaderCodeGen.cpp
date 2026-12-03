@@ -46,7 +46,7 @@ SPDX-License-Identifier: MIT
 #include "Compiler/CISACodeGen/GenIRLowering.h"
 #include "Compiler/CISACodeGen/GenSimplification.h"
 #include "Compiler/CISACodeGen/LoopDCE.h"
-#include "Compiler/CISACodeGen/SplitExitingLatchBackedge.h"
+#include "Compiler/CISACodeGen/SplitLoopCriticalEdges.h"
 #include "Compiler/CISACodeGen/LdShrink.h"
 #include "Compiler/CISACodeGen/MemOpt.h"
 #include "Compiler/CISACodeGen/MemOpt2.h"
@@ -1608,9 +1608,11 @@ void OptimizeIR(CodeGenContext *const pContext) {
         // delete such loops.
         mpm.add(IGCLLVM::createLegacyWrappedLoopDeletionPass());
         // LoopRotate skips a loop whose latch already exits. For loops whose header also exits, split only the
-        // latch's back-edge so the latch becomes unconditional and the loop gets rotated.
-        if (IGC_IS_FLAG_ENABLED(EnableSplitExitingLatchBackedge)) {
-          mpm.add(createSplitExitingLatchBackedgePass());
+        // latch's back-edge so the latch becomes unconditional and the loop gets rotated. Also split the exit edges
+        // of constant trip count loops whose exits share one block, so that LoopSimplify keeps their exit tests apart
+        // and LoopUnroll still sees the trip count.
+        if (IGC_IS_FLAG_ENABLED(EnableSplitLoopCriticalEdges) && pContext->m_DriverInfo.SplitOnlyLoopCriticalEdges()) {
+          mpm.add(createSplitLoopCriticalEdgesPass());
         } else {
           mpm.add(llvm::createBreakCriticalEdgesPass());
         }

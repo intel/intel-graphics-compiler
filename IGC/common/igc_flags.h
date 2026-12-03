@@ -580,9 +580,14 @@ DECLARE_IGC_REGKEY(DWORD, RuntimeLoopUnrolling, 0,
                    DEBUG_ONLY)
 DECLARE_IGC_REGKEY(DWORD, RuntimeLoopUnrollingCount, 0, "Runtime loop unrolling count", DEBUG_ONLY)
 DECLARE_IGC_REGKEY(bool, EnableIndVarSimplification, true, "Enables IndVarSimplification pass.", ALWAYS)
-DECLARE_IGC_REGKEY(bool, EnableSplitExitingLatchBackedge, true,
-                   "Before LoopRotate, split only the back-edges of loops whose header and latch both exit, instead of "
-                   "running BreakCriticalEdges on the whole function",
+DECLARE_IGC_REGKEY(bool, EnableSplitLoopCriticalEdges, true,
+                   "Before LoopRotate, run SplitLoopCriticalEdges, which splits only the loop edges LoopRotate and "
+                   "LoopUnroll depend on, instead of running BreakCriticalEdges on the whole function",
+                   ALWAYS)
+DECLARE_IGC_REGKEY(bool, EnableSplitSharedLoopExits, true,
+                   "In SplitLoopCriticalEdges, give each exiting block its own exit block in loops whose exiting "
+                   "blocks share one exit block and one has a constant exit count, so LoopSimplify does not merge the "
+                   "exit tests and lose the trip count",
                    ALWAYS)
 DECLARE_IGC_REGKEY_UMD(bool, DisableBranchSwaping, false,
                        "Setting this to 1/true adds a compiler switch to disable branch swapping.", DEBUG_ONLY)

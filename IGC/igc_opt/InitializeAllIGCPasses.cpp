@@ -386,7 +386,7 @@ void initializeAllIGCPasses(llvm::PassRegistry &Registry) {
   initializeFoldZeroInitAllocaIntoMemsetLPMPass(Registry);
   initializePrintFPRangeAnalysisPass(Registry);
   initializeFoldProvableFCmpPass(Registry);
-  initializeSplitExitingLatchBackedgePass(Registry);
+  initializeSplitLoopCriticalEdgesPass(Registry);
   initializeSimpleAluVectorizerPass(Registry);
   initializeRedundantOpsCSEPassPass(Registry);
   initializeStateIndexAddrChainCanonicalizePass(Registry);

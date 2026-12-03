@@ -6,11 +6,11 @@
 ;
 ;============================ end_copyright_notice =============================
 ;
-; RUN: igc_opt --opaque-pointers -igc-split-exiting-latch-backedge -S < %s | FileCheck %s
-; RUN: igc_opt --opaque-pointers -igc-split-exiting-latch-backedge -loop-rotate-legacy-wrapped -S < %s | FileCheck %s --check-prefix=ROT
+; RUN: igc_opt --opaque-pointers -igc-split-loop-critical-edges -S < %s | FileCheck %s
+; RUN: igc_opt --opaque-pointers -igc-split-loop-critical-edges -loop-rotate-legacy-wrapped -S < %s | FileCheck %s --check-prefix=ROT
 ; RUN: igc_opt --opaque-pointers -loop-rotate-legacy-wrapped -S < %s | FileCheck %s --check-prefix=NOSPLIT
 ; ------------------------------------------------
-; SplitExitingLatchBackedge
+; SplitLoopCriticalEdges: back-edges of loops whose header and latch both exit
 ; ------------------------------------------------
 
 ; Header and latch both exit: only the latch->header back-edge is split, the two critical exit edges are not.
