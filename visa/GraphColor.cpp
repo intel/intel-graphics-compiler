@@ -1111,6 +1111,58 @@ void BankConflictPass::setupBankConflictsforMad(G4_INST *inst) {
                                  /*preAssignedMad*/ true);
       }
     }
+    // These bundle pairs are only a preference, and RA drops them when they
+    // rule out too much. Also keep every other source out of the exact bank
+    // and bundle of a fixed GRF (on Xe2, two GRFs conflict when they have the
+    // same r % 16), which RA tries to honor after dropping the bundle pairs.
+    // RA avoids that slot of (partner's GRF + offset) for the first GRF of
+    // dcls[i], so the offset is the row read from the fixed GRF minus the row
+    // read from dcls[i].
+    for (int i = 0; i < 3; i++) {
+      if (!dcls[i] || fixedGRF[i] >= 0)
+        continue;
+      for (int j = 0; j < 3; j++) {
+        if (fixedGRF[j] < 0 || dcls[j] == dcls[i])
+          continue;
+        const int fixedRow =
+            fixedGRF[j] -
+            (int)dcls[j]->getRegVar()->getPhyReg()->asGreg()->getRegNum();
+        gra.addBundleConflictDcl(dcls[i], dcls[j], fixedRow - (int)offset[i],
+                                 /*preAssignedMad*/ true, /*exact*/ true);
+      }
+    }
+    // Next to a fixed GRF, the source that lives across blocks and has more
+    // references than each other source is normally the loop-invariant operand
+    // read by every mad of the loop (e.g. c in a = fma(a, s, c)). Keep the
+    // other sources out of its exact bank and bundle as well.
+    if (preAssignedMad) {
+      int invariant = -1;
+      bool unique = true;
+      for (int i = 0; i < 3; i++) {
+        if (!dcls[i] || fixedGRF[i] >= 0)
+          continue;
+        if (invariant < 0 ||
+            gra.getNumRefs(dcls[i]) > gra.getNumRefs(dcls[invariant])) {
+          invariant = i;
+          unique = true;
+        } else if (dcls[i] != dcls[invariant] &&
+                   gra.getNumRefs(dcls[i]) == gra.getNumRefs(dcls[invariant])) {
+          unique = false;
+        }
+      }
+      LocalLiveRange *lr =
+          invariant >= 0 ? gra.getLocalLR(dcls[invariant]) : nullptr;
+      if (!unique || !lr || lr->isLiveRangeLocal())
+        invariant = -1;
+      for (int i = 0; invariant >= 0 && i < 3; i++) {
+        if (i == invariant || !dcls[i] || fixedGRF[i] >= 0 ||
+            dcls[i] == dcls[invariant])
+          continue;
+        gra.addBundleConflictDcl(dcls[i], dcls[invariant],
+                                 (int)offset[invariant] - (int)offset[i],
+                                 /*preAssignedMad*/ true, /*exact*/ true);
+      }
+    }
   }
 
   // Two sources read the same pre-assigned GRF (e.g. two scalar kernel

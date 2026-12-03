@@ -579,22 +579,39 @@ unsigned int PhyRegsLocalRA::get_bundle(unsigned int baseReg, int offset) {
   return (((baseReg + offset) % 64) / 4);
 }
 
+// With exactSlots, a start register outside those bank-bundle slots is kept
+// when the bundles are dropped; with strictExact, a register past the range is
+// returned when there is none.
 int PhyRegsLocalRA::findBundleConflictFreeRegister(
     int curReg, int endReg, unsigned short occupiedBundles, BankAlign align,
-    bool evenAlign) {
+    bool evenAlign, unsigned exactSlots, bool strictExact) {
   int i = curReg;
   while (occupiedBundles & (1 << get_bundle(i, 0)) ||
-         occupiedBundles & (1 << get_bundle(i, 1))) {
+         occupiedBundles & (1 << get_bundle(i, 1)) ||
+         exactSlots & (1u << getBankBundleSlot(i))) {
     i++;
     findRegisterCandiateWithAlignForward(i, align, evenAlign);
     if (i > endReg) // Out of bound, drop the bundle conflict considration
     {
       i = curReg;
+      while (exactSlots & (1u << getBankBundleSlot(i))) {
+        i++;
+        findRegisterCandiateWithAlignForward(i, align, evenAlign);
+        if (i > endReg) {
+          return strictExact ? (int)numRegs + 1 : curReg;
+        }
+      }
       break;
     }
   }
 
   return i;
+}
+
+// GRFs with the same slot are in the same bank and bundle (r % 16 on Xe2),
+// as GlobalRA::get_bank_bundle_slot.
+unsigned PhyRegsLocalRA::getBankBundleSlot(unsigned reg) {
+  return get_bundle(reg, 0) * 2 + reg % 2;
 }
 
 void PhyRegsLocalRA::findRegisterCandiateWithAlignBackward(int &i,
@@ -620,13 +637,17 @@ void PhyRegsLocalRA::findRegisterCandiateWithAlignBackward(int &i,
   }
 }
 
+// exactSlots gets the bank-bundle slots (GlobalRA::get_bank_bundle_slot)
+// of the exact conflicts of dcl whose partner has a GRF.
 inline static unsigned short getOccupiedBundle(IR_Builder &builder,
                                                GlobalRA &gra, G4_Declare *dcl,
-                                               BankAlign &preferBank) {
+                                               BankAlign &preferBank,
+                                               unsigned &exactSlots) {
   unsigned short occupiedBundles = 0;
   unsigned bundleNum = 0;
   unsigned int evenBankNum = 0;
   unsigned int oddBankNum = 0;
+  exactSlots = 0;
 
   if (!builder.hasDPAS() ||
       !builder.getOption(vISA_EnableDPASBundleConflictReduction)) {
@@ -654,6 +675,10 @@ inline static unsigned short getOccupiedBundle(IR_Builder &builder,
     if (preg != NULL) {
       int offset = conflict.offset;
       unsigned int reg = preg->asGreg()->getRegNum();
+      if (conflict.exact) {
+        exactSlots |= 1u << gra.get_bank_bundle_slot(reg, offset);
+        continue;
+      }
       unsigned int bank = gra.get_bank(reg, offset);
       if (bank) {
         oddBankNum++;
@@ -821,12 +846,13 @@ bool LocalRA::assignUniqueRegisters(bool twoBanksRA, bool twoDirectionsAssign,
 
       if (assignFromFront) {
         BankAlign preferBank = BankAlign::Either;
+        unsigned exactSlots = 0;
         unsigned short occupiedBundles =
-            getOccupiedBundle(builder, gra, dcl, preferBank);
+            getOccupiedBundle(builder, gra, dcl, preferBank, exactSlots);
         nrows = phyRegMgr.findFreeRegs(
             sizeInWords, assignAlign, subAlign, regNum, subregNum, 0,
             numRegLRA - 1, occupiedBundles, 0, false,
-            dclLR ? dclLR->getForbidden() : emptyForbidden);
+            dclLR ? dclLR->getForbidden() : emptyForbidden, exactSlots);
         // With occupiedBundles set, findFreeRegs() can fail even though free
         // registers that fit exist: findBundleConflictFreeRegister() drops
         // the bundle restriction only when no conflict-free start register
@@ -838,7 +864,7 @@ bool LocalRA::assignUniqueRegisters(bool twoBanksRA, bool twoDirectionsAssign,
           nrows = phyRegMgr.findFreeRegs(
               sizeInWords, assignAlign, subAlign, regNum, subregNum, 0,
               numRegLRA - 1, 0, 0, false,
-              dclLR ? dclLR->getForbidden() : emptyForbidden);
+              dclLR ? dclLR->getForbidden() : emptyForbidden, exactSlots);
         }
       } else {
         nrows = phyRegMgr.findFreeRegs(
@@ -2000,7 +2026,8 @@ bool PhyRegsLocalRA::isWordBusy(int whichgrf, int word, int howmany) {
 bool PhyRegsLocalRA::findFreeMultipleRegsForward(
     int regIdx, BankAlign align, int &regnum, int nrows, int lastRowSize,
     int endReg, unsigned short occupiedBundles, int instID, bool isHybridAlloc,
-    std::unordered_set<unsigned int> &forbidden) {
+    std::unordered_set<unsigned int> &forbidden, unsigned exactSlots,
+    bool strictExact) {
   int foundItem = 0;
   int startReg = 0;
   int i = regIdx;
@@ -2015,7 +2042,7 @@ bool PhyRegsLocalRA::findFreeMultipleRegsForward(
 
   findRegisterCandiateWithAlignForward(i, align, multiSteps);
   i = findBundleConflictFreeRegister(i, endReg, occupiedBundles, align,
-                                     multiSteps);
+                                     multiSteps, exactSlots, strictExact);
 
   startReg = i;
   while (i <= endReg + nrows - 1) {
@@ -2030,7 +2057,7 @@ bool PhyRegsLocalRA::findFreeMultipleRegsForward(
       i++;
       findRegisterCandiateWithAlignForward(i, align, multiSteps);
       i = findBundleConflictFreeRegister(i, endReg, occupiedBundles, align,
-                                         multiSteps);
+                                         multiSteps, exactSlots, strictExact);
       startReg = i;
       continue;
     }
@@ -2053,7 +2080,8 @@ bool PhyRegsLocalRA::findFreeMultipleRegsForward(
           i++;
           findRegisterCandiateWithAlignForward(i, align, multiSteps);
           i = findBundleConflictFreeRegister(i, endReg, occupiedBundles, align,
-                                             multiSteps);
+                                             multiSteps, exactSlots,
+                                             strictExact);
           startReg = i;
           continue;
         }
@@ -2135,7 +2163,7 @@ bool PhyRegsLocalRA::findFreeSingleReg(
     int regIdx, int size, BankAlign align, G4_SubReg_Align subalign,
     int &regnum, int &subregnum, int endReg, int instID, bool isHybridAlloc,
     bool forward, std::unordered_set<unsigned int> &forbidden,
-    unsigned short occupiedBundles) {
+    unsigned short occupiedBundles, unsigned exactSlots) {
   int i = regIdx;
   bool found = false;
 
@@ -2149,7 +2177,8 @@ bool PhyRegsLocalRA::findFreeSingleReg(
     }
 
     // Skip GRFs in a bundle read by a conflicting operand
-    if (occupiedBundles & (1 << get_bundle(i, 0))) {
+    if ((occupiedBundles & (1 << get_bundle(i, 0))) ||
+        (exactSlots & (1u << getBankBundleSlot(i)))) {
       i += forward ? 1 : -1;
       continue;
     }
@@ -2308,7 +2337,8 @@ int PhyRegsManager::findFreeRegs(int size, BankAlign align,
                                  int &subregnum, int startRegNum, int endRegNum,
                                  unsigned short occupiedBundles,
                                  unsigned int instID, bool isHybridAlloc,
-                                 std::unordered_set<unsigned int> &forbidden) {
+                                 std::unordered_set<unsigned int> &forbidden,
+                                 unsigned exactSlots, bool strictExact) {
   int nrows = 0;
   int lastRowSize = 0;
   LocalRA::getRowInfo(size, nrows, lastRowSize, builder);
@@ -2323,8 +2353,8 @@ int PhyRegsManager::findFreeRegs(int size, BankAlign align,
     if (forward) {
       found = availableRegs.findFreeMultipleRegsForward(
           startReg, align, regnum, nrows, lastRowSize, endReg, occupiedBundles,
-          instID, isHybridAlloc, forbidden);
-    } else {
+          instID, isHybridAlloc, forbidden, exactSlots, strictExact);
+    } else if (!strictExact) {
       found = availableRegs.findFreeMultipleRegsBackward(
           startReg, align, regnum, nrows, lastRowSize, endReg, instID,
           isHybridAlloc, forbidden);
@@ -2347,8 +2377,13 @@ int PhyRegsManager::findFreeRegs(int size, BankAlign align,
         size >= (int)builder.numEltPerGRF<Type_UW>() / 2)
       found = availableRegs.findFreeSingleReg(
           startReg, size, align, subalign, regnum, subregnum, endReg, instID,
-          isHybridAlloc, forward, forbidden, occupiedBundles);
-    if (!found)
+          isHybridAlloc, forward, forbidden, occupiedBundles, exactSlots);
+    if (!found && exactSlots &&
+        size >= (int)builder.numEltPerGRF<Type_UW>() / 2)
+      found = availableRegs.findFreeSingleReg(
+          startReg, size, align, subalign, regnum, subregnum, endReg, instID,
+          isHybridAlloc, forward, forbidden, 0, exactSlots);
+    if (!found && !strictExact)
       found = availableRegs.findFreeSingleReg(
           startReg, size, align, subalign, regnum, subregnum, endReg, instID,
           isHybridAlloc, forward, forbidden);
@@ -2658,8 +2693,9 @@ bool LinearScan::allocateRegs(LocalLiveRange *lr, G4_BB *bb,
 
   G4_SubReg_Align subalign = gra.getSubRegAlign(dcl);
   BankAlign preBank = BankAlign::Either;
+  unsigned exactSlots = 0;
   unsigned short occupiedBundles =
-      getOccupiedBundle(builder, gra, dcl, preBank);
+      getOccupiedBundle(builder, gra, dcl, preBank, exactSlots);
   localRABound = numRegLRA - globalLRSize -
                  1; //-1, localRABound will be counted in findFreeRegs()
   BankAlign bankAlign = gra.isQuadAligned(dcl)   ? BankAlign::QuadGRF
@@ -2673,19 +2709,36 @@ bool LinearScan::allocateRegs(LocalLiveRange *lr, G4_BB *bb,
     }
   }
 
-  if (useRoundRobin) {
+  // In round-robin order, first a GRF outside the exact bank-bundle slots
+  // anywhere in the range, wrapping around.
+  if (exactSlots && useRoundRobin) {
     nrows = pregManager.findFreeRegs(
         size, bankAlign, subalign, regnum, subregnum, *startGRFReg,
-        localRABound, occupiedBundles, instID, false, lr->getForbidden());
-  } else {
-    nrows = pregManager.findFreeRegs(
-        size, bankAlign, subalign, regnum, subregnum, *startGRFReg,
-        localRABound, occupiedBundles, instID, true, lr->getForbidden());
+        localRABound, occupiedBundles, instID, false, lr->getForbidden(),
+        exactSlots, /*strictExact*/ true);
+    if (!nrows)
+      nrows = pregManager.findFreeRegs(
+          size, bankAlign, subalign, regnum, subregnum, 0, *startGRFReg,
+          occupiedBundles, instID, false, lr->getForbidden(), exactSlots,
+          /*strictExact*/ true);
+  }
+
+  if (!nrows && useRoundRobin) {
+    nrows =
+        pregManager.findFreeRegs(size, bankAlign, subalign, regnum, subregnum,
+                                 *startGRFReg, localRABound, occupiedBundles,
+                                 instID, false, lr->getForbidden(), exactSlots);
+  } else if (!nrows) {
+    nrows =
+        pregManager.findFreeRegs(size, bankAlign, subalign, regnum, subregnum,
+                                 *startGRFReg, localRABound, occupiedBundles,
+                                 instID, true, lr->getForbidden(), exactSlots);
 
     if (!nrows) {
-      nrows = pregManager.findFreeRegs(
-          size, bankAlign, subalign, regnum, subregnum, *startGRFReg,
-          localRABound, occupiedBundles, instID, false, lr->getForbidden());
+      nrows = pregManager.findFreeRegs(size, bankAlign, subalign, regnum,
+                                       subregnum, *startGRFReg, localRABound,
+                                       occupiedBundles, instID, false,
+                                       lr->getForbidden(), exactSlots);
     }
   }
 
@@ -2696,9 +2749,9 @@ bool LinearScan::allocateRegs(LocalLiveRange *lr, G4_BB *bb,
       unsigned int endGRFReg = *startGRFReg + nrows;
       endGRFReg = (endGRFReg > localRABound) ? localRABound : endGRFReg;
 
-      nrows = pregManager.findFreeRegs(size, bankAlign, subalign, regnum,
-                                       subregnum, 0, endGRFReg, occupiedBundles,
-                                       instID, false, lr->getForbidden());
+      nrows = pregManager.findFreeRegs(
+          size, bankAlign, subalign, regnum, subregnum, 0, endGRFReg,
+          occupiedBundles, instID, false, lr->getForbidden(), exactSlots);
 
       if (nrows) {
         *startGRFReg = (regnum + nrows) % (localRABound);
