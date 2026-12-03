@@ -728,7 +728,9 @@ public:
   }
 
   bool supports3DAndCubeSampleD() const {
-    // Make sure to match hasSupportForSampleDOnCubeTextures LLVM3DBuilder\BuiltinsFrontend.hpp
+    // Must match hasSupportForSampleDOnCubeTextures (LLVM3DBuilder\BuiltinsFrontend.hpp), except on EU SIMT (pISA)
+    // cores: there the frontend does not project the cube direction, and this stays true so FixSampleDInputs is not
+    // scheduled.
     return (m_platformInfo.eProductFamily != IGFX_XE_HP_SDV && m_platformInfo.eProductFamily != IGFX_DG2 &&
             m_platformInfo.eProductFamily != IGFX_METEORLAKE && m_platformInfo.eProductFamily != IGFX_ARROWLAKE &&
             m_platformInfo.eProductFamily != IGFX_BMG && m_platformInfo.eProductFamily != IGFX_LUNARLAKE &&
