@@ -8,7 +8,7 @@
 
 ; REQUIRES: regkeys
 ; RUN: igc_opt --opaque-pointers %s -S -o - -platformdg2 -regkey EnablePredicatedGASDynamicResolution=1 -igc-generic-address-dynamic-resolution | FileCheck %s
-; RUN: igc_opt --opaque-pointers %s -S -o - -platformtgllp -regkey EnablePredicatedGASDynamicResolution=1 -igc-generic-address-dynamic-resolution | FileCheck %s --check-prefix=NOLSC
+; RUN: igc_opt --opaque-pointers %s -S -o - -regkey EnablePredicatedGASDynamicResolution=1 -igc-generic-address-dynamic-resolution | FileCheck %s --check-prefix=NOLSC
 ; RUN: igc_opt --opaque-pointers %s -S -o - -platformdg2 -regkey EnablePredicatedGASDynamicResolution=0 -igc-generic-address-dynamic-resolution | FileCheck %s --check-prefix=NOLSC
 
 ; Without LSC or with the regkey disabled, generic accesses are resolved with branches.

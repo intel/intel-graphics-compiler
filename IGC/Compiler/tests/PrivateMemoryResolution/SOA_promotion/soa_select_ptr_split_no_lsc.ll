@@ -14,12 +14,12 @@
 ; predicated load, so SplitSelectsOfAllocaPointers normally declines to split --
 ; unless DisablePredicatedLoadForAllocaPtrSelectSplit forces plain loads.
 ;
-; RUN: igc_opt --opaque-pointers --ocl --platformtgllp \
+; RUN: igc_opt --opaque-pointers --ocl \
 ; RUN:   --igc-split-selects-of-alloca-pointers --igc-private-mem-resolution \
 ; RUN:   --regkey EnableSelectOfAllocaPtrSplit=1,DisablePredicatedLoadForAllocaPtrSelectSplit=1,EnablePrivMemNewSOAForScalarArrays=1 -S %s \
 ; RUN:   | FileCheck %s --check-prefix=FORCED
 ;
-; RUN: igc_opt --opaque-pointers --ocl --platformtgllp \
+; RUN: igc_opt --opaque-pointers --ocl \
 ; RUN:   --igc-split-selects-of-alloca-pointers --igc-private-mem-resolution \
 ; RUN:   --regkey EnableSelectOfAllocaPtrSplit=1,EnablePrivMemNewSOAForScalarArrays=1 -S %s \
 ; RUN:   | FileCheck %s --check-prefix=NOSPLIT

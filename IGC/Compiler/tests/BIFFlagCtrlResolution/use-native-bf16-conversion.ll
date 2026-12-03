@@ -15,7 +15,7 @@
 ; RUN: igc_opt -platformarl -device-id=0x7D51 -igc-bif-flag-control-resolution -S < %s | FileCheck %s --check-prefix=NATIVE
 
 ; RUN: igc_opt -platformmtl -igc-bif-flag-control-resolution -S < %s | FileCheck %s --check-prefix=EMU
-; RUN: igc_opt -platformtgllp -igc-bif-flag-control-resolution -S < %s | FileCheck %s --check-prefix=EMU
+; RUN: igc_opt -igc-bif-flag-control-resolution -S < %s | FileCheck %s --check-prefix=EMU
 ; RUN: igc_opt -platformdg2 -igc-bif-flag-control-resolution -S < %s | FileCheck %s --check-prefix=NATIVE
 
 ; EMU: @__bif_flag_UseNativeBF16Conversion = addrspace(2) constant i8 0

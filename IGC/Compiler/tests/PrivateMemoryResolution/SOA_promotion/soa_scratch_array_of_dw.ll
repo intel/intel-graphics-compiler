@@ -8,19 +8,19 @@
 
 ; REQUIRES: regkeys
 ;
-; RUN: %if llvm-16-plus %{ igc_opt --opaque-pointers --platformtgllp --igc-private-mem-resolution --regkey EnablePrivMemNewSOATranspose=2,NewSOATransposeForOpenCL=0  -S %s | FileCheck %s --check-prefixes=CHECK,CHECK-OPAQUE %}
-; RUN: %if !llvm-17-plus %{ igc_opt --typed-pointers --platformtgllp --igc-private-mem-resolution --regkey EnablePrivMemNewSOATranspose=2,NewSOATransposeForOpenCL=0  -S %s | FileCheck %s --check-prefixes=CHECK,CHECK-TYPED %}
+; OpenCL private memory uses the scratch surface (SOA layout) only on Xe-HPC and later.
+; RUN: %if llvm-16-plus %{ igc_opt --platformbmg --opaque-pointers --igc-private-mem-resolution --regkey EnablePrivMemNewSOATranspose=2,NewSOATransposeForOpenCL=0  -S %s | FileCheck %s --check-prefixes=CHECK,CHECK-OPAQUE %}
+; RUN: %if !llvm-17-plus %{ igc_opt --platformbmg --typed-pointers --igc-private-mem-resolution --regkey EnablePrivMemNewSOATranspose=2,NewSOATransposeForOpenCL=0  -S %s | FileCheck %s --check-prefixes=CHECK,CHECK-TYPED %}
 ;
 
 ; CHECK-LABEL: @test
 ;;
-;; prolog in entry block. Get buffer's perThreadOffset
+;; prolog in entry block. The scratch surface offset of the thread is added
+;; by HW, so the buffer's perThreadOffset is 0.
 ;;
 ; CHECK:       [[T00:%.*]] = call i16 @llvm.genx.GenISA.simdLaneId()
 ; CHECK:       [[simdLaneId:%.*]] = zext i16 [[T00]] to i32
 ; CHECK:       [[simdSize:%.*]] = call i32 @llvm.genx.GenISA.simdSize()
-; CHECK:       [[r05:%.*]] = extractelement <8 x i32> %r0, i32 5
-; CHECK:       [[perThreadOffset:%.*]] = and i32 [[r05]], -1024
 ;
 
 target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
@@ -45,7 +45,7 @@ entry:
 ; CHECK:       [[T10:%.*]] = add i32 0, [[T10_0]]
 ; CHECK:       [[T11:%.*]] = mul i32 [[simdLaneId]], 4
 ; CHECK:       [[T12:%.*]] = add i32 [[T10]], [[T11]]
-; CHECK:       [[bufferOffset:%.*]] = add {{.*}} i32 [[perThreadOffset]], [[T12]]
+; CHECK:       [[bufferOffset:%.*]] = add {{.*}} i32 0, [[T12]]
 ;;
 ;;   first store
 ;;

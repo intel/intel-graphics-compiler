@@ -6,8 +6,9 @@
 ;
 ;============================ end_copyright_notice =============================
 ; REQUIRES: regkeys
-; RUN: %if llvm-16-plus %{ igc_opt --opaque-pointers --regkey EnableSOAPromotionDisablingHeuristic=1 --regkey EnablePrivMemNewSOATranspose=0 --igc-private-mem-resolution --platformtgllp -S < %s 2>&1 | FileCheck %s --check-prefixes=CHECK,CHECK-OPAQUE %}
-; RUN: %if !llvm-17-plus %{ igc_opt --typed-pointers --regkey EnableSOAPromotionDisablingHeuristic=1 --regkey EnablePrivMemNewSOATranspose=0 --igc-private-mem-resolution --platformtgllp -S < %s 2>&1 | FileCheck %s --check-prefixes=CHECK,CHECK-TYPED %}
+; OpenCL private memory uses the scratch surface (SOA layout) only on Xe-HPC and later.
+; RUN: %if llvm-16-plus %{ igc_opt --platformbmg --opaque-pointers --regkey EnableSOAPromotionDisablingHeuristic=1 --regkey EnablePrivMemNewSOATranspose=0 --igc-private-mem-resolution -S < %s 2>&1 | FileCheck %s --check-prefixes=CHECK,CHECK-OPAQUE %}
+; RUN: %if !llvm-17-plus %{ igc_opt --platformbmg --typed-pointers --regkey EnableSOAPromotionDisablingHeuristic=1 --regkey EnablePrivMemNewSOATranspose=0 --igc-private-mem-resolution -S < %s 2>&1 | FileCheck %s --check-prefixes=CHECK,CHECK-TYPED %}
 
 ; The stored vector has the same baseType and number of elements as alloca type
 ; Apply SOA, but preserve the vector store (vectorSOA)
@@ -17,13 +18,12 @@ define spir_kernel void @test_pmem(i32 addrspace(1)* %dst, i32 addrspace(1)* %sr
 ; CHECK-NEXT:    [[SIMDLANEID16:%.*]] = call i16 @llvm.genx.GenISA.simdLaneId()
 ; CHECK-NEXT:    [[SIMDLANEID:%.*]] = zext i16 [[SIMDLANEID16]] to i32
 ; CHECK-NEXT:    [[SIMDSIZE:%.*]] = call i32 @llvm.genx.GenISA.simdSize()
-; CHECK-NEXT:    [[R0_5:%.*]] = extractelement <8 x i32> [[R0:%.*]], i32 5
-; CHECK-NEXT:    [[PRIVATEBASE1:%.*]] = and i32 [[R0_5]], -1024
+; The scratch surface offset of the thread is added by HW, so the private base is 0.
 ; CHECK-NEXT:    [[OUT_SECTIONBUFFEROFFSET:%.*]] = mul i32 [[SIMDSIZE]], 0
 ; CHECK-NEXT:    [[OUT_SIMDBUFFEROFFSET:%.*]] = add i32 0, [[OUT_SECTIONBUFFEROFFSET]]
 ; CHECK-NEXT:    [[PERLANEOFFSET:%.*]] = mul i32 [[SIMDLANEID]], 16
 ; CHECK-NEXT:    [[OUT_TOTALOFFSET:%.*]] = add i32 [[OUT_SIMDBUFFEROFFSET]], [[PERLANEOFFSET]]
-; CHECK-NEXT:    [[OUT_THREADOFFSET:%.*]] = add {{.*}} i32 [[PRIVATEBASE1]], [[OUT_TOTALOFFSET]]
+; CHECK-NEXT:    [[OUT_THREADOFFSET:%.*]] = add {{.*}} i32 0, [[OUT_TOTALOFFSET]]
 ; CHECK-TYPED-NEXT:    [[OUT_PRIVATEBUFFERPTR:%.*]] = inttoptr i32 [[OUT_THREADOFFSET]] to [7 x <4 x i32>]*
 ; CHECK-OPAQUE-NEXT:    [[OUT_PRIVATEBUFFERPTR:%.*]] = inttoptr i32 [[OUT_THREADOFFSET]] to ptr{{$}}
 ; CHECK-NEXT:    [[TMP0:%.*]] = mul i32 [[SIMDSIZE]], 16
