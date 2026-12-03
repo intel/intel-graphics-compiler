@@ -111,7 +111,10 @@ bool PullKernelArguments::run(Module &M, IGCMD::MetaDataUtils *pMdUtils, CodeGen
 
   const DataLayout &DL = M.getDataLayout();
   ModuleMetaData *ModMD = pCtx->getModuleMetaData();
-  const uint64_t MaxParamSize = pCtx->platform.getMaxOCLPushedParameterSize();
+  // When pulling is enabled, OverrideOCLMaxParamSize may only lower the push budget
+  // Pushing more than the platform's push budget is not supported
+  const uint64_t MaxParamSize = std::min<uint64_t>(pCtx->platform.getMaxOCLPushedParameterSize(),
+                                                   pCtx->platform.getOclCaps().MaxPushedParameterSize);
   bool Changed = false;
 
   for (Function &F : M) {

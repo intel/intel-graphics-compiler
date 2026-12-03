@@ -64,6 +64,7 @@ private:
 
 public:
   void setOclCaps(OCLCaps &caps) { m_OCLCaps = caps; }
+  const OCLCaps &getOclCaps() const { return m_OCLCaps; }
   // Push budget for explicit kernel arguments (see OCLCaps::MaxPushedParameterSize)
   uint32_t getMaxOCLPushedParameterSize() const {
     uint32_t limitFromFlag = IGC_GET_FLAG_VALUE(OverrideOCLMaxParamSize);

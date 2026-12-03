@@ -2265,7 +2265,9 @@ DECLARE_IGC_REGKEY(bool, PullKernelArgs, false,
                    ALWAYS)
 DECLARE_IGC_REGKEY(DWORD, OverrideOCLMaxParamSize, 0,
                    "Override the value imposed on the kernel by CL_DEVICE_MAX_PARAMETER_SIZE. Value in bytes, if "
-                   "value==0 no override happens.",
+                   "value==0 no override happens. With kernel argument pulling (PullKernelArgs, Xe2+) the value "
+                   "can only lower the push budget; values above the platform push budget (2048 by default) are "
+                   "ignored.",
                    ALWAYS)
 
 DECLARE_IGC_REGKEY(bool, EnableOptReportPrivateMemoryToSLM, false,
