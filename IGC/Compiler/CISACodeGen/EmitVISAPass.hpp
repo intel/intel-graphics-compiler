@@ -389,6 +389,7 @@ public:
   void emitSetDebugReg(llvm::Instruction *inst);
   void emitInsert(llvm::Instruction *inst);
   void emitExtract(llvm::Instruction *inst);
+  void emitExtractBool(llvm::ExtractElementInst *Extract, CVariable *Vector);
   bool isVectorIndexInBounds(llvm::Instruction *Inst, llvm::Value *Index, unsigned NumElts) const;
   CVariable *clampVectorIndex(CVariable *IndexVar, bool IsIndexUnpacked, unsigned NumElts);
   void emitBitCast(llvm::BitCastInst *btCst);

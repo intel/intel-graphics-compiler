@@ -1054,7 +1054,8 @@ bool CodeGenPatternMatch::MatchMinMax(llvm::SelectInst &SI) {
 
   // Skip min/max pattern matching on FP, which needs to either explicitly
   // use intrinsics or convert them into intrinsic in GenIRLower pass.
-  if (SI.getType()->isFloatingPointTy())
+  // EmitMinMax only emits scalars, so vector selects go through VectorSelect.
+  if (SI.getType()->isFloatingPointTy() || SI.getType()->isVectorTy())
     return false;
 
   bool isMin = false, isUnsigned = false;

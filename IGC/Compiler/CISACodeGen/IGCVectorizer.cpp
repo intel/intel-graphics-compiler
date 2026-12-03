@@ -860,11 +860,13 @@ bool IGCVectorizer::handleCMPInstruction(VecArr &Slice) {
   Instruction *First = Slice.front();
   CmpInst *FC = llvm::cast<CmpInst>(First);
 
-  // FCMP_ONE compares are broken down later in the pipeline
-  // and products of transformation are not supported
+  // FCMP_ONE, FCMP_ORD and unordered compares other than FCMP_UNE are broken
+  // down later in the pipeline and products of transformation are not supported
   // in vector form
-  if (FC->getPredicate() == CmpInst::FCMP_ONE) {
-    PRINT_LOG_NL("FCMP ONE is not supported by vector emitter");
+  auto Pred = FC->getPredicate();
+  if (Pred == CmpInst::FCMP_ONE || Pred == CmpInst::FCMP_ORD ||
+      (CmpInst::isUnordered(Pred) && Pred != CmpInst::FCMP_UNE)) {
+    PRINT_LOG_NL("FCMP ONE, ORD and unordered predicates are not supported by vector emitter");
     return true;
   }
 

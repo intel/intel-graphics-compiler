@@ -11629,12 +11629,42 @@ CVariable *EmitPass::clampVectorIndex(CVariable *IndexVar, bool IsIndexUnpacked,
   return Clamped;
 }
 
+void EmitPass::emitExtractBool(llvm::ExtractElementInst *Extract, CVariable *Vector) {
+
+  IGC_ASSERT_EXIT_MESSAGE(isa<CmpInst>(Extract->getVectorOperand()), "i1 extract must be from a vector cmp");
+  IGC_ASSERT_EXIT_MESSAGE(Vector->IsUniform(), "i1 extract must be from a uniform vector cmp");
+
+  auto *IndexOperand = dyn_cast<ConstantInt>(Extract->getIndexOperand());
+  IGC_ASSERT_EXIT_MESSAGE(IndexOperand, "i1 extract must have a constant index");
+
+  uint64_t NumElts = cast<IGCLLVM::FixedVectorType>(Extract->getVectorOperandType())->getNumElements();
+  uint64_t Index = IndexOperand->getZExtValue();
+  IGC_ASSERT_EXIT_MESSAGE(NumElts <= 32, "vector cmp must fit in a 32-bit flag");
+  IGC_ASSERT_EXIT_MESSAGE(Index < NumElts, "i1 extract index is out of range");
+
+  //   (W) mov (1) Bits:ud P (mov flag to int register)
+  //   (W) and (1) Bits Bits (1 << idx) (mask out the bit we want)
+  //       cmp.ne dst Bits 0  (broadcast bit to all simd flags, needed if we have to feed non-uniform select)
+  CVariable *Bits = m_currShader->GetNewVariable(1, ISA_TYPE_UD, EALIGN_DWORD, true, CName::NONE);
+  m_encoder->BoolToInt(Bits, Vector);
+  m_encoder->Push();
+  m_encoder->And(Bits, Bits, m_currShader->ImmToVariable(1ull << Index, ISA_TYPE_UD));
+  m_encoder->Push();
+  m_encoder->Cmp(EPREDICATE_NE, m_destination, Bits, m_currShader->ImmToVariable(0, ISA_TYPE_UD));
+  m_encoder->Push();
+}
+
 void EmitPass::emitExtract(llvm::Instruction *inst) {
   IGC_ASSERT(llvm::isa<llvm::ExtractElementInst>(inst));
   llvm::ExtractElementInst *Extract = llvm::cast<llvm::ExtractElementInst>(inst);
   llvm::Value *vecOperand = Extract->getVectorOperand();
   auto vectorBCI = dyn_cast<BitCastInst>(vecOperand);
   CVariable *vector = m_currShader->GetSymbol(vecOperand, true);
+
+  if (Extract->getType()->isIntegerTy(1)) {
+    emitExtractBool(Extract, vector);
+    return;
+  }
 
   if (llvm::ConstantInt *pConstElem = llvm::dyn_cast<llvm::ConstantInt>(Extract->getIndexOperand())) {
     uint element = m_currShader->AdjustExtractIndex(vecOperand, int_cast<uint16_t>(pConstElem->getZExtValue()));
@@ -13440,6 +13470,8 @@ bool EmitPass::IsIndirectAccess(llvm::Value *pointer) {
 
 void EmitPass::emitInsert(llvm::Instruction *inst) {
   auto IEI = llvm::cast<llvm::InsertElementInst>(inst);
+  IGC_ASSERT_EXIT_MESSAGE(!IEI->getOperand(1)->getType()->isIntegerTy(1),
+                          "insertelement into a vector of i1 is not supported");
   // Skip emit scalar copy if this `insertelement` could be aliased.
   if (m_currShader->CanTreatScalarSourceAsAlias(IEI))
     return;

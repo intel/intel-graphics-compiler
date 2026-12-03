@@ -590,6 +590,11 @@ void VariableReuseAnalysis::visitExtractElementInst(ExtractElementInst &I) {
   ExtractElementInst *EEI = &I;
   Value *vecVal = EEI->getVectorOperand();
 
+  // A predicate variable has no sub-register addressing.
+  if (EEI->getType()->isIntegerTy(1)) {
+    return;
+  }
+
   // Before doing extractMask explicitly, don't do aliasing
   // for extractElement whose vector operand are the candidate
   // of the existing extractMask optimization, as doing so will
@@ -1813,6 +1818,10 @@ bool IGC::isCoalescedValue(Value *V, DeSSA *DS, CoalescingEngine *CE, VariableRe
 bool IGC::canEmitExtractAsAlias(ExtractElementInst *EEI, DeSSA *DS, CoalescingEngine *CE, VariableReuseAnalysis *VRA,
                                 WIAnalysis *WIA) {
   if (!isa<ConstantInt>(EEI->getIndexOperand()))
+    return false;
+
+  // A predicate variable has no sub-register addressing.
+  if (EEI->getType()->isIntegerTy(1))
     return false;
 
   Value *vecVal = EEI->getVectorOperand();

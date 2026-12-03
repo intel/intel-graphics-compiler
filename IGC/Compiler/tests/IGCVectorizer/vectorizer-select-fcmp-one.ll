@@ -9,7 +9,7 @@
 ; REQUIRES: regkeys, llvm-16-plus
 ; RUN: igc_opt --opaque-pointers -S  --igc-vectorizer -dce --platformbmg --regkey=VectorizerAllowUniformSelect=2 --regkey=VectorizerAllowUniformCMP=1 --regkey=VectorizerDepWindowMultiplier=6 --regkey=VectorizerAllowSamePredSelect=1 --regkey=VectorizerLog=1 --regkey=VectorizerLogToErr=1 < %s 2>&1 | FileCheck %s
 
-; CHECK: FCMP ONE is not supported by vector emitter
+; CHECK: FCMP ONE, ORD and unordered predicates are not supported by vector emitter
 ; CHECK: %vectorized_select = select i1 false, <8 x float> {{.*}}, <8 x float> {{.*}}
 ; CHECK-NOT: %vectorized_cmp = fcmp one <8 x float>
 ; CHECK-NOT: %vectorized_select{{.*}} = select

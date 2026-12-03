@@ -3506,6 +3506,9 @@ bool CShader::CanTreatScalarSourceAsAlias(llvm::InsertElementInst *IEI) {
   Value *ScalarOp = IEI->getOperand(1);
   if (!ScalarOp->hasOneUse())
     return false;
+  // A predicate variable has no sub-register addressing.
+  if (ScalarOp->getType()->isIntegerTy(1))
+    return false;
   // Skip if the scalar operand is not an instruction.
   if (!isa<llvm::Instruction>(ScalarOp))
     return false;
