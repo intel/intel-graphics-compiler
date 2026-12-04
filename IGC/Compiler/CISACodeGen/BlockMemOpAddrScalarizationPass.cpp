@@ -72,7 +72,12 @@ bool BlockMemOpAddrScalarizationPass::canInstBeScalarized(Instruction *InstForCh
   if (InstForCheck->hasOneUse())
     return true;
 
-  SmallVector<std::tuple<Instruction *, Instruction *, bool>, 32> UseStack;
+  struct UseEntry {
+    Instruction *Use;
+    Instruction *Root;
+    bool Visited;
+  };
+  SmallVector<UseEntry, 32> UseStack;
   SmallVector<Instruction *, 32> Steps;
   Steps.push_back(InstForCheck);
   for (auto U : InstForCheck->users()) {
@@ -84,19 +89,20 @@ bool BlockMemOpAddrScalarizationPass::canInstBeScalarized(Instruction *InstForCh
   }
 
   while (UseStack.size()) {
-    auto &[CurrUse, CurrRoot, Analized] = UseStack.back();
+    // Copy the entry, pushing to UseStack below may reallocate it.
+    auto [CurrUse, CurrRoot, Visited] = UseStack.back();
 
     if (Steps.back() != CurrRoot)
       Steps.pop_back();
 
     // If we have already analyzed this instruction.
-    if (Analized) {
+    if (Visited) {
       UseStack.pop_back();
       continue;
     }
 
     // Mark use as visited.
-    Analized = true;
+    UseStack.back().Visited = true;
 
     InstType Res = checkInst(CurrUse);
     if (Res == InstType::BlcokMemOp) {
