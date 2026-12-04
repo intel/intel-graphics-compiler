@@ -190,8 +190,8 @@ struct OpSpec {
   Format format;
   //
   // <EUOperandTypeMapping> from BXML.
-  // (I think mov has the most ~22; expand if needed)
-  TypeMapping typeMappings[24];
+  // (mov has the most: 30 on XE3P_XPC; expand if needed)
+  TypeMapping typeMappings[32];
   //
   // Wrap in an EnumBitset<OpAttr,uint32_t> to extract OpAttr's
   int attrs;
@@ -204,7 +204,7 @@ struct OpSpec {
             const char *_mnemonic,
             const char *_name,
             Format _format,
-            const TypeMapping _typeMappings[24],
+            const TypeMapping _typeMappings[32],
             int _attrs)
           : op(_op), platform(_platform), opcode(_opcode),
             , mnemonic(_mnemonic), name(_name),
