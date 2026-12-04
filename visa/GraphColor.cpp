@@ -7699,6 +7699,324 @@ void GraphColor::breakSLMLoadSendAntiDep(
   });
 }
 
+// WAW breaking for sampler-send destinations still in flight (IGC-19160)
+//
+// Pattern, shown with the registers coloring assigned (N is
+// vISA_RASamplerWAWRecolorMaxInsts, label excluded):
+//
+//   BB0:
+//     sends.smpl (32) SMP:r4 HDR:r90 UV:r8   // dst r4..r5, srcs r90 r8..r11
+//     ...                                    // nothing touches r4..r5
+//     (!P) goto.fwd (32) BB2                 // BB1 is the fall-through
+//   BB1:                                     // physical successor, <= N insts
+//     mov (32) EXITV:r4 0x0:f                // WAW on r4: waits {$tok.dst}
+//     goto.fwd (32) BB2 TAIL                 // ends in an unconditional goto
+//   BB2:
+//     ... SMP:r4 ...                         // the only reads of SMP
+//   TAIL:
+//     ... EXITV:r4 ...                       // the reads of EXITV
+//
+// SMP is dead in BB1 -- the early-exit block of a loop that prefetches
+// samples for later iterations is the typical case -- so EXITV does not
+// interfere with it and FIRST_FIT may put both on r4. SWSB still has to order
+// the mov after the sampler's write-back, so the mov waits for the whole
+// sample. ifCvt later predicates BB1 into BB0, where `(P) mov EXITV` then
+// waits on every pass rather than only on exit.
+//
+// Recolored operand: the dst of the write in BB1 (EXITV). The whole live range
+// of its root declare is re-colored, so every def and use of EXITV moves with
+// it -- in the loop case also the other exit blocks that write it and the
+// read in TAIL. SMP, the send's sources and the send itself are not touched:
+//
+//   BB1:
+//     mov (32) EXITV:r12 0x0:f               // off r4..r5, and off the
+//                                            // payload r90 r8..r11 if possible
+//
+// Rules the scan applies:
+//   - In flight: a sampler send in BB0 whose dst nothing after it in BB0
+//     reads or writes -- such an access waits there anyway. A read of that
+//     dst in BB1 likewise ends its window for the instructions after it.
+//   - Every sampler dst still in flight at the end of BB0 is forbidden, so
+//     the writer does not just move onto another in-flight dst.
+//   - A write to the send's own dst variable is skipped: that WAW is real and
+//     recoloring cannot remove it.
+//   - The in-flight sends' payload rows are avoided too, so the write does not
+//     trade the WAW for a WAR on a payload the sampler may not have read yet.
+//     That part is a preference: if no free GRF avoids both, only the dsts
+//     are forbidden.
+//
+// Spill-free and register-pressure-neutral like breakSLMLoadSendAntiDep: it
+// re-runs `assignColor` on an already-allocated live range with the extra
+// rows forbidden, and a live range that cannot move keeps its color. It moves
+// only the writer, never a send destination, so it can run after either of
+// the two recolor methods.
+void GraphColor::breakSamplerSendWAW(
+    ColorHeuristic colorHeuristicGRF, PhyRegAllocationState &parms,
+    const std::function<bool(LiveRange *)> &assignColor) {
+  const unsigned maxSuccInsts =
+      builder.getuint32Option(vISA_RASamplerWAWRecolorMaxInsts);
+  // Stack calls: the ABI pins registers this has no model of, and moving a
+  // value across the caller/callee-save boundary changes save/restore code.
+  if (maxSuccInsts == 0 || !liveAnalysis.livenessClass(G4_GRF) ||
+      colorHeuristicGRF != FIRST_FIT || !spilledLRs.empty() ||
+      kernel.fg.getHasStackCalls() || kernel.fg.getIsStackCallFunc())
+    return;
+
+  const unsigned grfSize = kernel.numEltPerGRF<Type_UB>();
+  const unsigned numGRF = gra.getForbiddenVectorSize(G4_GRF);
+
+  // GRF rows [first, first + rows) that `opnd` covers under the colors
+  // assigned so far. Colors are still on the live ranges --
+  // confirmRegisterAssignments copies them onto the RegVars only after
+  // assignColors returns -- so read the root declare's live range unless the
+  // RegVar was assigned up front (local RA, pre-assigned inputs). The left
+  // bound is already relative to the root, which covers aliases. A non-zero
+  // `msgRows` is a send operand's extent from its message length.
+  auto rowsOf = [&](G4_Operand *opnd, unsigned msgRows, unsigned &first,
+                    unsigned &rows) {
+    if (!opnd || opnd->isNullReg() || opnd->isIndirect() ||
+        !opnd->getTopDcl())
+      return false;
+    G4_Declare *root = opnd->getTopDcl()->getRootDeclare();
+    G4_RegVar *rv = root->getRegVar();
+    G4_VarBase *preg = rv->getPhyReg();
+    unsigned off = rv->getPhyRegOff();
+    if (!preg && rv->isRegAllocPartaker()) {
+      LiveRange *lr = lrs[rv->getId()];
+      preg = lr ? lr->getPhyReg() : nullptr;
+      off = lr ? lr->getPhyRegOff() : 0;
+    }
+    if (!preg || !preg->isGreg())
+      return false;
+    unsigned start = preg->asGreg()->getRegNum() * grfSize +
+                     off * root->getElemSize() + opnd->getLeftBound();
+    unsigned end = msgRows ? start + msgRows * grfSize - 1
+                           : start + opnd->getRightBound() -
+                                 opnd->getLeftBound();
+    first = start / grfSize;
+    rows = end / grfSize - first + 1;
+    return true;
+  };
+
+  // Visit the GRF rows each operand of `inst` covers, dst first. A send's
+  // operands cover their message lengths; its descriptor operands are skipped.
+  auto forEachRows = [&](G4_INST *inst, auto &&fn) {
+    G4_SendDesc *desc = inst->isSend() ? inst->getMsgDesc() : nullptr;
+    unsigned first = 0, rows = 0;
+    unsigned dstRows = desc ? (unsigned)desc->getDstLenRegs() : 0;
+    if ((!desc || dstRows) && rowsOf(inst->getDst(), dstRows, first, rows))
+      fn(true, first, rows);
+    for (unsigned i = 0, n = inst->getNumSrc(); i < n; ++i) {
+      unsigned msgRows = 0;
+      if (desc) {
+        if (i == 0)
+          msgRows = (unsigned)desc->getSrc0LenRegs();
+        else if (i == 1 && inst->isSplitSend())
+          msgRows = (unsigned)desc->getSrc1LenRegs();
+        if (!msgRows)
+          continue;
+      }
+      if (rowsOf(inst->getSrc(i), msgRows, first, rows))
+        fn(false, first, rows);
+    }
+  };
+
+  auto overlaps = [](unsigned a, unsigned aRows, unsigned b, unsigned bRows) {
+    return a < b + bRows && b < a + aRows;
+  };
+
+  // Lifetime markers are still in the IR here but neither read nor write a
+  // register: a pseudo_kill is not a WAW, a pseudo_use does not wait.
+  auto isPseudo = [](G4_INST *inst) {
+    return inst->isPseudoKill() || inst->isLifeTimeEnd() ||
+           inst->isPseudoUse();
+  };
+
+  // Root live range of an operand's declare, or nullptr if GRA does not
+  // color it.
+  auto rootLR = [&](G4_Operand *opnd) -> LiveRange * {
+    G4_Declare *top = opnd ? opnd->getTopDcl() : nullptr;
+    if (!top)
+      return nullptr;
+    G4_RegVar *rv = top->getRootDeclare()->getRegVar();
+    return rv->isRegAllocPartaker() ? lrs[rv->getId()] : nullptr;
+  };
+
+  // Only a live range coloring placed and nothing else pins may move.
+  auto isMovable = [&](LiveRange *lr) {
+    G4_VarBase *pr = lr->getPhyReg();
+    G4_Declare *dcl = lr->getDcl();
+    return pr && pr->isGreg() && !lr->getVar()->getPhyReg() &&
+           dcl->getRegFile() == G4_GRF && !lr->isSpilled() &&
+           !lr->getIsPartialDcl() && !lr->getIsSplittedDcl() &&
+           !lr->getIsPseudoNode() && !lr->getEOTSrc() &&
+           !kernel.fg.isPseudoDcl(dcl);
+  };
+
+  // A sampler send whose destination nothing after it in the block touched.
+  struct InFlight {
+    LiveRange *dstLR; // nullptr when GRA does not color the destination
+    unsigned dst, dstRows;
+    std::vector<std::pair<unsigned, unsigned>> payload; // (first, rows)
+  };
+  auto drain = [&](std::vector<InFlight> &inFlight, unsigned first,
+                   unsigned rows) {
+    inFlight.erase(std::remove_if(inFlight.begin(), inFlight.end(),
+                                  [&](const InFlight &f) {
+                                    return overlaps(first, rows, f.dst,
+                                                    f.dstRows);
+                                  }),
+                   inFlight.end());
+  };
+
+  // Writers to move, in program order, with the rows each must avoid:
+  // `avoid` = in-flight destinations and payloads, `must` = destinations only.
+  struct Cand {
+    LiveRange *lr;
+    BitSet avoid;
+    BitSet must;
+  };
+  std::vector<Cand> cands;
+  std::unordered_map<LiveRange *, size_t> candIdx;
+
+  std::vector<InFlight> inFlight;
+  for (G4_BB *bb : kernel.fg) {
+    G4_BB *next = bb->getPhysicalSucc();
+    if (!next || next->empty() ||
+        std::find(bb->Succs.begin(), bb->Succs.end(), next) == bb->Succs.end())
+      continue;
+    G4_INST *last = next->back();
+    if (last->opcode() != G4_goto || last->getPredicate())
+      continue;
+    if (next->size() > maxSuccInsts + (next->front()->isLabel() ? 1 : 0))
+      continue;
+
+    // Anything after a send that reads or writes its destination waits for
+    // it there, so only the untouched ones are still in flight at bb's end.
+    inFlight.clear();
+    for (G4_INST *inst : *bb) {
+      if (isPseudo(inst))
+        continue;
+      forEachRows(inst, [&](bool, unsigned first, unsigned rows) {
+        drain(inFlight, first, rows);
+      });
+      if (!inst->isSend() || !inst->getMsgDesc()->isSampler())
+        continue;
+      InFlight f{rootLR(inst->getDst()), 0, 0, {}};
+      bool hasDst = false;
+      forEachRows(inst, [&](bool isDst, unsigned first, unsigned rows) {
+        if (isDst) {
+          f.dst = first;
+          f.dstRows = rows;
+          hasDst = true;
+        } else {
+          f.payload.emplace_back(first, rows);
+        }
+      });
+      if (hasDst)
+        inFlight.push_back(std::move(f));
+    }
+
+    for (G4_INST *inst : *next) {
+      if (inFlight.empty())
+        break;
+      if (inst->isLabel() || inst->isFlowControl() || isPseudo(inst))
+        continue;
+      // A read of an in-flight result waits for it regardless, and from
+      // there on that send is no longer in flight.
+      unsigned dFirst = 0, dRows = 0;
+      bool hasDst = false;
+      forEachRows(inst, [&](bool isDst, unsigned first, unsigned rows) {
+        if (isDst) {
+          dFirst = first;
+          dRows = rows;
+          hasDst = true;
+        } else {
+          drain(inFlight, first, rows);
+        }
+      });
+      LiveRange *lr = hasDst ? rootLR(inst->getDst()) : nullptr;
+      if (!lr || !isMovable(lr))
+        continue;
+      // The same variable written twice is a real WAW recoloring cannot help.
+      bool waw = std::any_of(
+          inFlight.begin(), inFlight.end(), [&](const InFlight &f) {
+            return f.dstLR != lr && overlaps(dFirst, dRows, f.dst, f.dstRows);
+          });
+      if (!waw)
+        continue;
+      auto [it, inserted] = candIdx.try_emplace(lr, cands.size());
+      if (inserted)
+        cands.push_back({lr, BitSet(numGRF, false), BitSet(numGRF, false)});
+      Cand &c = cands[it->second];
+      auto mark = [&](BitSet &bs, unsigned first, unsigned rows) {
+        for (unsigned r = first; r < first + rows && r < numGRF; ++r)
+          bs.set(r, true);
+      };
+      for (const InFlight &f : inFlight) {
+        if (f.dstLR == lr)
+          continue;
+        mark(c.must, f.dst, f.dstRows);
+        mark(c.avoid, f.dst, f.dstRows);
+        for (auto [first, rows] : f.payload)
+          mark(c.avoid, first, rows);
+      }
+    }
+  }
+
+  unsigned numMoved = 0;
+  for (Cand &c : cands) {
+    LiveRange *lr = c.lr;
+    // Snapshot assignment + trial-only state to fall back on.
+    G4_VarBase *savedReg = lr->getPhyReg();
+    unsigned savedOff = lr->getPhyRegOff();
+    BitSet *savedForbidden = lr->getForbiddenPtr();
+    forbiddenKind savedForbiddenKind = lr->getForbiddenType();
+    bool savedUnconstrained = lr->getIsUnconstrained();
+    unsigned oldReg = savedReg->asGreg()->getRegNum();
+
+    bool placed = false;
+    // avoid contains both dst and src of sampler. This helped avoid WAW and
+    // WAR. must contains only dst of sampler. In case avoid fails, we attempt
+    // to avoid WAW.
+    for (const BitSet *extra : {&c.avoid, &c.must}) {
+      if (extra == &c.must && c.must == c.avoid)
+        break; // same set as the attempt that just failed
+      BitSet trialForbidden(*extra);
+      if (savedForbidden)
+        trialForbidden |= *savedForbidden;
+      lr->restoreForbidden(&trialForbidden, savedForbiddenKind);
+      // setUnconstrained keeps the startGRF hint from being reset to 0 under
+      // vISA_GCRRInFF, so the search starts at the old register.
+      lr->resetPhyReg();
+      lr->setUnconstrained(true);
+      parms.setStartGRF(oldReg);
+      assignColor(lr);
+      // A failed first-fit assignment records a spill; this never spills.
+      if (!spilledLRs.empty() && spilledLRs.back() == lr) {
+        spilledLRs.pop_back();
+        lr->setSpilled(false);
+      }
+      G4_VarBase *pr = lr->getPhyReg();
+      placed = pr && pr->isGreg();
+      lr->restoreForbidden(savedForbidden, savedForbiddenKind);
+      if (placed)
+        break;
+    }
+    lr->setUnconstrained(savedUnconstrained);
+    if (!placed)
+      lr->setPhyReg(savedReg, savedOff);
+    else if (lr->getPhyReg()->asGreg()->getRegNum() != oldReg)
+      ++numMoved;
+  }
+
+  RA_TRACE({
+    if (!cands.empty())
+      std::cout << "\t--sampler WAW recolor: cands=" << cands.size()
+                << " moved=" << numMoved << "\n";
+  });
+}
+
 namespace {
 
 // What the block-local scan needs out of GraphColor::assignColors, which builds
@@ -8012,6 +8330,11 @@ bool GraphColor::assignColors(ColorHeuristic colorHeuristicGRF,
   } else {
     breakSLMLoadSendAntiDep(colorHeuristicGRF, parms, assignColor);
   }
+
+  // Not exclusive with the two above: it moves only a writer that follows a
+  // sampler send, never a send destination those place, so it runs last to
+  // see their result.
+  breakSamplerSendWAW(colorHeuristicGRF, parms, assignColor);
 
   if (failSafeIter) {
     // As per spec, EOT has to be allocated to r112+.

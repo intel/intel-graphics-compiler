@@ -632,6 +632,8 @@ DEF_VISA_OPTION(vISA_RABlockLocalScan, ET_BOOL, "-raBlockLocalScan", UNUSED,
 // that direction.
 DEF_VISA_OPTION(vISA_RABlockScanBwd, ET_INT32, "-raBlockScanBwd", UNUSED, 16)
 DEF_VISA_OPTION(vISA_RABlockScanFwd, ET_INT32, "-raBlockScanFwd", UNUSED, 8)
+DEF_VISA_OPTION(vISA_RASamplerWAWRecolorMaxInsts, ET_INT32,
+                "-raSamplerWAWRecolorMaxInsts", UNUSED, 5)
 DEF_VISA_OPTION(vISA_SplitGRFAlignedScalar, ET_BOOL, "-nosplitGRFalignedscalar",
                 UNUSED, true)
 DEF_VISA_OPTION(vISA_DoSplitOnSpill, ET_BOOL, "-nosplitonspill", UNUSED, true)

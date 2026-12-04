@@ -1257,6 +1257,11 @@ class GraphColor {
   };
   // Helper function for breakSLMLoadSendAntiDep
   std::vector<std::vector<SLMLoadRecolorCand>> collectSLMLoadAntiDepCandidates();
+  // Post-coloring recolor that moves a write in a short following block off
+  // the destination of a sampler send still in flight (WAW).
+  void breakSamplerSendWAW(ColorHeuristic colorHeuristicGRF,
+                           PhyRegAllocationState &parms,
+                           const std::function<bool(LiveRange *)> &assignColor);
 
   void clearSpillAddrLocSignature() {
     std::fill(spAddrRegSig.begin(), spAddrRegSig.end(), 0);
