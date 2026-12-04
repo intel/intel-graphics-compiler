@@ -59,12 +59,7 @@ static cl::opt<ShaderType>
 
 static cl::opt<PRODUCT_FAMILY>
     PlatformOption(cl::desc("Specify destination platform: "),
-                   cl::values(clEnumValN(PRODUCT_FAMILY::IGFX_TIGERLAKE_LP, "platformtgllp", "TGLLP"),
-                              clEnumValN(PRODUCT_FAMILY::IGFX_ALDERLAKE_S, "platformadls", "ADLS"),
-                              clEnumValN(PRODUCT_FAMILY::IGFX_ALDERLAKE_P, "platformadlp", "ADLP"),
-                              clEnumValN(PRODUCT_FAMILY::IGFX_ALDERLAKE_N, "platformadln", "ADLN"),
-                              clEnumValN(PRODUCT_FAMILY::IGFX_XE_HP_SDV, "platformxehpsdv", "XEHPSDV"),
-                              clEnumValN(PRODUCT_FAMILY::IGFX_DG1, "platformdg1", "DG1"),
+                   cl::values(clEnumValN(PRODUCT_FAMILY::IGFX_XE_HP_SDV, "platformxehpsdv", "XEHPSDV"),
                               clEnumValN(PRODUCT_FAMILY::IGFX_DG2, "platformdg2", "DG2"),
                               clEnumValN(PRODUCT_FAMILY::IGFX_PVC, "platformpvc", "PVC"),
                               clEnumValN(PRODUCT_FAMILY::IGFX_METEORLAKE, "platformmtl", "MTL"),
@@ -101,13 +96,6 @@ IGC::CodeGenContext *CreateCodeGenContext() {
       platform.usRevId = RevIdOption;
     }
     switch (platform.eProductFamily) {
-    case PRODUCT_FAMILY::IGFX_TIGERLAKE_LP:
-    case PRODUCT_FAMILY::IGFX_ALDERLAKE_S:
-    case PRODUCT_FAMILY::IGFX_ALDERLAKE_P:
-    case PRODUCT_FAMILY::IGFX_ALDERLAKE_N:
-    case PRODUCT_FAMILY::IGFX_DG1:
-      platform.eRenderCoreFamily = IGFX_GEN12_CORE;
-      break;
     case PRODUCT_FAMILY::IGFX_XE_HP_SDV:
       platform.eRenderCoreFamily = IGFX_XE_HP_CORE;
       break;
