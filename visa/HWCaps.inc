@@ -602,14 +602,18 @@ bool enablePreSchedACC() const {
 }
 
 // Post-RA scheduling treats a WAR that SWSB resolves with a distance dependence
-// as RAW, as the write waits until the read instruction completes.
+// as RAW, as the write waits until the read instruction completes. Not on
+// Xe3P_CRI, where these edges make the scheduler group math instructions into
+// long runs that stall on the math pipe.
 bool schedWARDistanceDepAsRAW() const {
-  return getPlatform() >= Xe3P_CRI;
+  return false;
 }
 
 // Post-schedule acc substitution avoids writing an acc soon after a cross
 // pipeline read of it, which SWSB resolves with a distance dependence.
-bool avoidAccCrossPipeWAR() const { return schedWARDistanceDepAsRAW(); }
+bool avoidAccCrossPipeWAR() const {
+  return getPlatform() >= Xe3P_CRI;
+}
 
 bool hasDoubleAcc() const { return getOption(vISA_hasDoubleAcc); }
 
