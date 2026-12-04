@@ -14,6 +14,11 @@ SPDX-License-Identifier: Apache-2.0 with LLVM-exception
 
 ============================= end_copyright_notice ===========================*/
 
+#    Replaced in IGC for LLVM 18+: GenTTI and GenXTTIImpl set
+#    UP.MaxUpperBound (IGC::UnrollMaxUpperBound, gfx-driver #270576) through
+#    the TTI hook added upstream in llvm/llvm-project d3ef8670 (LLVM 18).
+#    Do NOT copy it to LLVM 18+.
+
 This comes from patches of LLVM 14 (copy-pasted from there)
 
 diff --git a/llvm/lib/Transforms/Scalar/LoopUnrollPass.cpp b/llvm/lib/Transforms/Scalar/LoopUnrollPass.cpp
