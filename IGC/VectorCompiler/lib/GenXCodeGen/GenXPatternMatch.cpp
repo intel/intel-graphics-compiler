@@ -71,6 +71,9 @@ SPDX-License-Identifier: MIT
 #include "llvm/Pass.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/KnownBits.h"
+#if LLVM_VERSION_MAJOR >= 22
+#include "llvm/Support/KnownFPClass.h"
+#endif
 #include "llvm/Target/TargetOptions.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/Local.h"
@@ -735,6 +738,10 @@ private:
   bool emit();
 
   Type *getMinMaxType() const;
+
+  // Return true if minnum/maxnum gives the same result as the select for NaN
+  // and signed zero inputs.
+  bool isFPMinMaxExact(bool Inverse) const;
 
 private:
   // The select instruction
@@ -2371,12 +2378,11 @@ bool MinMaxMatcher::valuesMatch(llvm::Value *Op1, llvm::Value *Op2) {
   }
 
   if (C1Ty->isFloatingPointTy() && C2Ty->isFloatingPointTy()) {
-    for (unsigned i = 0, e = C1->getNumElements(); i < e; ++i) {
-      double C1Val = C1->getElementAsAPFloat(i).convertToDouble();
-      double C2Val = C2->getElementAsAPFloat(i).convertToDouble();
-      if (C1Val != C2Val)
+    // Bitwise, so that -0.0 and +0.0 don't match.
+    for (unsigned i = 0, e = C1->getNumElements(); i < e; ++i)
+      if (!C1->getElementAsAPFloat(i).bitwiseIsEqual(
+              C2->getElementAsAPFloat(i)))
         return false;
-    }
     return true;
   }
 
@@ -2431,20 +2437,9 @@ bool MinMaxMatcher::matchMinMax() {
       break;
     }
 
-    if (ID == Intrinsic::minnum || ID == Intrinsic::maxnum) {
-      // On a NaN input the select yields its false operand while
-      // minnum/maxnum yield the non-NaN one; signed zeros may differ too.
-      // nsz has no effect on fcmp, so only the select's nsz counts.
-      auto *FPSel = dyn_cast<FPMathOperator>(SelInst);
-      bool NoNaNs = CmpInst->hasNoNaNs() || (FPSel && FPSel->hasNoNaNs());
-      bool NoSignedZeros = FPSel && FPSel->hasNoSignedZeros();
-      Value *FalseV = CmpSrcs[Inverse ? 0 : 1];
-      if (!NoNaNs && !match(FalseV, m_NonNaN()))
-        return false;
-      if (!NoSignedZeros && !match(CmpSrcs[0], m_NonZeroFP()) &&
-          !match(CmpSrcs[1], m_NonZeroFP()))
-        return false;
-    }
+    if ((ID == Intrinsic::minnum || ID == Intrinsic::maxnum) &&
+        !isFPMinMaxExact(Inverse))
+      return false;
   }
 
   if (ID == Intrinsic::minnum || ID == Intrinsic::smin || ID == Intrinsic::umin)
@@ -2454,6 +2449,53 @@ bool MinMaxMatcher::matchMinMax() {
 
   // Emit min/max if matched
   return emit();
+}
+
+bool MinMaxMatcher::isFPMinMaxExact(bool Inverse) const {
+  // On a NaN input the select yields its false operand while minnum/maxnum
+  // yield the non-NaN one. nsz has no effect on fcmp, so only the select's
+  // nsz counts.
+  auto *FPSel = dyn_cast<FPMathOperator>(SelInst);
+  bool NoNaNs = CmpInst->hasNoNaNs() || (FPSel && FPSel->hasNoNaNs());
+  bool NoSignedZeros = FPSel && FPSel->hasNoSignedZeros();
+  Value *TrueV = CmpSrcs[Inverse ? 1 : 0];
+  Value *FalseV = CmpSrcs[Inverse ? 0 : 1];
+
+#if LLVM_VERSION_MAJOR >= 22
+  const DataLayout &DL = SelInst->getModule()->getDataLayout();
+  KnownFPClass TrueC =
+      computeKnownFPClass(TrueV, DL, fcAllFlags,
+                          /*TLI=*/nullptr, /*AC=*/nullptr, SelInst);
+  KnownFPClass FalseC =
+      computeKnownFPClass(FalseV, DL, fcAllFlags,
+                          /*TLI=*/nullptr, /*AC=*/nullptr, SelInst);
+  if (!NoNaNs && !FalseC.isKnownNeverNaN())
+    return false;
+  if (NoSignedZeros)
+    return true;
+
+  DenormalMode Mode = SelInst->getFunction()->getDenormalMode(
+      TrueV->getType()->getScalarType()->getFltSemantics());
+  // On a tie, ogt/olt yield the false operand and oge/ole the true one.
+  bool Strict = CmpInst->getPredicate() == CmpInst::FCMP_OGT ||
+                CmpInst->getPredicate() == CmpInst::FCMP_OLT;
+  const KnownFPClass &TieC = Strict ? FalseC : TrueC;
+  const KnownFPClass &OtherC = Strict ? TrueC : FalseC;
+  if (TieC.isKnownNeverLogicalZero(Mode) ||
+      OtherC.isKnownNeverLogicalZero(Mode))
+    return true;
+  // minnum/maxnum order -0.0 < +0.0, and so do vISA min/max.
+  if (ID == Intrinsic::maxnum)
+    return TieC.isKnownNeverLogicalNegZero(Mode) ||
+           OtherC.isKnownNeverLogicalPosZero(Mode);
+  return TieC.isKnownNeverLogicalPosZero(Mode) ||
+         OtherC.isKnownNeverLogicalNegZero(Mode);
+#else
+  if (!NoNaNs && !match(FalseV, m_NonNaN()))
+    return false;
+  return NoSignedZeros || match(TrueV, m_NonZeroFP()) ||
+         match(FalseV, m_NonZeroFP());
+#endif
 }
 
 Type *MinMaxMatcher::getMinMaxType() const {
