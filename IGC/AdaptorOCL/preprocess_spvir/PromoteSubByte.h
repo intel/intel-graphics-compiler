@@ -44,6 +44,7 @@ public:
   VISIT_FUNCTION_IMPL(ICmpInst)
   VISIT_FUNCTION_IMPL(SExtInst)
   VISIT_FUNCTION_IMPL(ZExtInst)
+  void visitInstruction(llvm::Instruction &Inst);
 
 private:
   bool changed;

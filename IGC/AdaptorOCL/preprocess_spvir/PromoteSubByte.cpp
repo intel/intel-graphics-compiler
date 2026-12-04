@@ -117,6 +117,18 @@ bool PromoteSubByte::run(Module &module) {
   return changed;
 }
 
+// Unlike i1, every i4 value is rewritten, even one that is never loaded, stored
+// or passed to a call, e.g. trunc i8 -> insertelement <2 x i4> -> bitcast to i8.
+void PromoteSubByte::visitInstruction(Instruction &Inst) {
+  auto IsInt4 = [](Value *V) { return isIntegerTy(V, 4); };
+  if (!IsInt4(&Inst) && llvm::none_of(Inst.operands(), IsInt4))
+    return;
+  IGC_ASSERT_MESSAGE((!isa<UIToFPInst, SIToFPInst, FPToUIInst, FPToSIInst>(&Inst)),
+                     "SPIR-V translator emits conversions between i4 and fp as __builtin_spirv_* calls");
+  if (!wasPromoted(Inst.getFunction()))
+    changed |= getOrCreatePromotedValue(&Inst) != &Inst;
+}
+
 Value *PromoteSubByte::convertI8ToI1(Value *value, Instruction *insertBefore) {
   IRBuilder<> builder(insertBefore);
   return convertI8ToI1(value, builder);
