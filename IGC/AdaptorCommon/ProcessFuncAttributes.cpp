@@ -668,8 +668,6 @@ bool ProcessFuncAttributes::run(Module &M, CodeGenContext *Ctx, IGCMD::MetaDataU
     // inliner doesn't conservatively turn off unsafe optimizations
     // when inlining BIFs (see mergeAttributesForInlining() in inliner).
     const auto &opts = modMD->compOpt;
-    if (opts.MadEnable)
-      F->addFnAttr("less-precise-fpmad", "true");
 
     // Fast relaxed math implies all other flags.
     if (opts.UnsafeMathOptimizations || opts.FastRelaxedMath)
