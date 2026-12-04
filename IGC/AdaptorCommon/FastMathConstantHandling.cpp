@@ -45,6 +45,7 @@ public:
   void visitInstruction(Instruction &I);
   void visitFDiv(Instruction &I);
   void visitFNeg(Instruction &I);
+  void visitIntrinsicInst(IntrinsicInst &I);
   virtual llvm::StringRef getPassName() const override { return "Fast Math Constant Handling"; }
 
   void getAnalysisUsage(AnalysisUsage &AU) const override { AU.setPreservesCFG(); }
@@ -164,6 +165,26 @@ void FastMathConstantHandling::visitFNeg(Instruction &I) {
     if (userInst && isa<FPMathOperator>(userInst))
       clearNoSignedZeros(*userInst);
   }
+}
+
+// Rule 4: minnum(X, +MAX) and maxnum(X, -MAX), with MAX the largest finite value of the type, clamp an infinity to a
+// finite value. With 'ninf' LLVM treats MAX as an infinity and folds the clamp away (simplifyBinaryIntrinsic in
+// InstructionSimplify.cpp), so an infinity the clamp exists to catch reaches the result instead.
+void FastMathConstantHandling::visitIntrinsicInst(IntrinsicInst &I) {
+  visitInstruction(I);
+
+  const Intrinsic::ID ID = I.getIntrinsicID();
+  if (ID != Intrinsic::minnum && ID != Intrinsic::maxnum)
+    return;
+
+  const bool IsMin = ID == Intrinsic::minnum;
+  auto isClampLimit = [IsMin](Value *V) {
+    const APFloat *C = nullptr;
+    return match(V, m_APFloat(C)) && C->isLargest() && C->isNegative() != IsMin;
+  };
+
+  if (isClampLimit(I.getArgOperand(0)) || isClampLimit(I.getArgOperand(1)))
+    clearNoInfs(I);
 }
 
 bool FastMathConstantHandling::runOnFunction(Function &F) {
