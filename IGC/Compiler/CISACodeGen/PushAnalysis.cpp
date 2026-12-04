@@ -660,6 +660,31 @@ void PushAnalysis::AllocatePushedConstant(Instruction *load, const SimplePushInf
   unsigned int size = GetSizeInBits(load->getType()) / 8;
   IGC_ASSERT_MESSAGE((isa<LoadInst, LdRawIntrinsic>(load)), "Expected a load instruction");
 
+  // Size the range from the lanes the shader reads, not the whole load. Load
+  // merging can widen a few scalar reads into a vector with many dead lanes
+  // (e.g. lanes 0-1 and 16-18 of a <32 x float>); pushing the whole vector
+  // grows the payload for data that is never read. PromoteLoadToSimplePush
+  // skips the same dead lanes.
+  unsigned int usedOffset = newChunk.offset;
+  if (auto *vecTy = dyn_cast<IGCLLVM::FixedVectorType>(load->getType())) {
+    const unsigned int numElts = (unsigned int)vecTy->getNumElements();
+    SmallVector<SmallVector<ExtractElementInst *, 1>, 4> extracts(numElts);
+    if (VectorUsedByConstExtractOnly(load, extracts)) {
+      auto isUsed = [](const SmallVector<ExtractElementInst *, 1> &e) { return !e.empty(); };
+      auto first = llvm::find_if(extracts, isUsed);
+      if (first == extracts.end()) {
+        // No lane is read; nothing to push.
+        return;
+      }
+      auto last = llvm::find_if(llvm::reverse(extracts), isUsed);
+      const unsigned int firstLane = (unsigned int)std::distance(extracts.begin(), first);
+      const unsigned int lastLane = numElts - 1 - (unsigned int)std::distance(extracts.rbegin(), last);
+      const unsigned int eltSize = size / numElts;
+      usedOffset += firstLane * eltSize;
+      size = (lastLane - firstLane + 1) * eltSize;
+    }
+  }
+
   // greedy allocation for now
   // first check if we are already pushing from the buffer
   unsigned int piIndex;
@@ -691,9 +716,9 @@ void PushAnalysis::AllocatePushedConstant(Instruction *load, const SimplePushInf
   if (regionFound) {
     SimplePushData &info = CollectAllSimplePushInfoArr[piIndex];
     unsigned int newStartOffset =
-        iSTD::RoundDown(std::min(newChunk.offset, info.offset), getMinPushConstantBufferAlignmentInBytes());
-    unsigned int newEndOffset = iSTD::Round(std::max(newChunk.offset + size, info.offset + info.size),
-                                            getMinPushConstantBufferAlignmentInBytes());
+        iSTD::RoundDown(std::min(usedOffset, info.offset), getMinPushConstantBufferAlignmentInBytes());
+    unsigned int newEndOffset =
+        iSTD::Round(std::max(usedOffset + size, info.offset + info.size), getMinPushConstantBufferAlignmentInBytes());
     unsigned int newSize = newEndOffset - newStartOffset;
 
     if (newSize <= maxSizeAllowed) {
@@ -705,8 +730,8 @@ void PushAnalysis::AllocatePushedConstant(Instruction *load, const SimplePushInf
 
   // we couldn't add it to an existing buffer try to add a new one if there is a slot available
   else {
-    unsigned int newStartOffset = iSTD::RoundDown(newChunk.offset, getMinPushConstantBufferAlignmentInBytes());
-    unsigned int newEndOffset = iSTD::Round(newChunk.offset + size, getMinPushConstantBufferAlignmentInBytes());
+    unsigned int newStartOffset = iSTD::RoundDown(usedOffset, getMinPushConstantBufferAlignmentInBytes());
+    unsigned int newEndOffset = iSTD::Round(usedOffset + size, getMinPushConstantBufferAlignmentInBytes());
     unsigned int newSize = newEndOffset - newStartOffset;
 
     if (newSize <= maxSizeAllowed) {
@@ -747,6 +772,11 @@ void PushAnalysis::PromoteLoadToSimplePush(Instruction *load, SimplePushInfo &in
   bool allExtract = VectorUsedByConstExtractOnly(load, extracts);
 
   for (unsigned int i = 0; i < num_elms; ++i) {
+    // AllocatePushedConstant sized the range from the read lanes only, so a
+    // dead leading or trailing lane may lie outside the pushed buffer. Don't
+    // create arguments for dead lanes.
+    if (load->getType()->isVectorTy() && allExtract && extracts[i].empty())
+      continue;
     uint address = offset + i * (GetSizeInBits(pScalarTy) / 8);
     auto it = info.simplePushLoads.find(address);
     llvm::Value *value = nullptr;
