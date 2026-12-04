@@ -78,6 +78,10 @@ DECLARE_SCHEDULING_OPTION(PrioritizeLoadsThatUnlockDPASesHighRP_MaxLoadSize, 32,
                           "Heuristic: Maximum load size (in number of elements) to consider for "
                           "prioritizing loads that unlock DPAS instructions. "
                           "The value is for SIMD16, for SIMD32 it will be divided by 2")
+DECLARE_SCHEDULING_OPTION(PrioritizeLoadsThatUnlockDPASesHighRP_WideFallback, 1,
+                          "Heuristic: When no load within PrioritizeLoadsThatUnlockDPASesHighRP_MaxLoadSize "
+                          "unlocks a DPAS, place a wider load that does before the other loads, if it also "
+                          "unlocks every remaining DPAS user of the placed loads of that DPAS")
 DECLARE_SCHEDULING_OPTION(PreferEarliestDPASInUnlock, 1,
                           "Heuristic: When multiple loads unlock different DPAS instructions, "
                           "prefer the one that unlocks the earliest DPAS")

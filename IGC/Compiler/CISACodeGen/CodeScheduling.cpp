@@ -3633,13 +3633,63 @@ private:
           return 0;
         };
 
+        // Read unlocks DPAS when every other operand of DPAS is placed.
+        auto isUnlockedBy = [&](Instruction *DPAS, Instruction *Read) {
+          return llvm::all_of(DPAS->operands(), [&](Use &Op) {
+            auto *OpI = dyn_cast<Instruction>(Op.get());
+            // An operand from another block is available, also when reset() put
+            // the owner of its vector registers in BBCurrent instead of it.
+            return !OpI || OpI->getParent() != BB || RT.inBBCurrent(OpI) || getRealOpThroughVS(OpI) == Read;
+          });
+        };
+
+        // Placing WideRead lets the placed 2D reads of DPAS die only if it
+        // unlocks all of their unplaced DPAS users. A read that also feeds a
+        // DPAS waiting for another wide read stays live until that read is
+        // placed, so placing WideRead early only adds its own registers.
+        auto releasesPlacedReads = [&](Instruction *DPAS, Instruction *WideRead) {
+          for (auto &Op : DPAS->operands()) {
+            auto *OpI = dyn_cast<Instruction>(Op.get());
+            if (!OpI || !RT.inBBCurrent(OpI)) {
+              continue;
+            }
+            Instruction *Read = getRealOpThroughVS(OpI);
+            if (!Read || Read->getParent() != BB || !is2dBlockRead(Read)) {
+              continue;
+            }
+            for (auto *U : getRealUsesThroughVS(Read)) {
+              auto *UI = dyn_cast<Instruction>(U);
+              if (UI && UI->getParent() == BB && isDPAS(UI) && !RT.inBBCurrent(UI) && !isUnlockedBy(UI, WideRead)) {
+                return false;
+              }
+            }
+          }
+          return true;
+        };
+
         InstNodePtrList LoadsThatUnlockDPASes;
         InstNodePtrList LoadsThatUnlockDPASesNoRPIncreasing;
+        // Reads wider than MaxLoadSize that unlock a DPAS. They are used only
+        // when no read within MaxLoadSize unlocks one. Without them, when a
+        // wide read is the last missing operand of every ready DPAS (for
+        // example a wide A read whose B reads are narrow), no read unlocks
+        // anything, the lowest-pressure choice places all narrow reads first,
+        // and they stay live until the wide read is placed.
+        InstNodePtrList WideLoadsThatUnlockDPASes;
+        InstNodePtrList WideLoadsThatUnlockDPASesNoRPIncreasing;
+        const bool UseWideLoads = C[Option::PrioritizeLoadsThatUnlockDPASesHighRP_WideFallback];
 
         for (InstructionNode *Node : Nodes) {
-          if (!is2dBlockRead(Node->I) || getLoadWidth(Node->I) > MaxLoadSize) {
+          if (!is2dBlockRead(Node->I)) {
             continue;
           }
+          const bool IsWide = getLoadWidth(Node->I) > MaxLoadSize;
+          if (IsWide && !UseWideLoads) {
+            continue;
+          }
+          InstNodePtrList &Unlocking = IsWide ? WideLoadsThatUnlockDPASes : LoadsThatUnlockDPASes;
+          InstNodePtrList &UnlockingNoRPIncreasing =
+              IsWide ? WideLoadsThatUnlockDPASesNoRPIncreasing : LoadsThatUnlockDPASesNoRPIncreasing;
           for (auto *U : getRealUsesThroughVS(Node->I)) {
             auto *I = dyn_cast<Instruction>(U);
             if (!I) {
@@ -3650,8 +3700,6 @@ private:
             }
 
             if (isDPAS(I)) {
-
-              [[maybe_unused]] bool OneOpIsDPAS = false;
               bool FirstOpIsZero = false;
 
               auto *FirstOp = dyn_cast<Constant>(I->getOperand(DPASAccumulatorOperand));
@@ -3659,28 +3707,10 @@ private:
                 FirstOpIsZero = true;
               }
 
-              int NumOps = static_cast<int>(I->getNumOperands());
-              for (auto &Op : I->operands()) {
-                Instruction *OpI = dyn_cast<Instruction>(Op.get());
-                if (!OpI) {
-                  NumOps--;
-                  continue;
-                }
-                // An operand from another block is available, also when reset() put
-                // the owner of its vector registers in BBCurrent instead of it.
-                if (OpI->getParent() != BB || RT.inBBCurrent(OpI)) {
-                  NumOps--;
-                  if (OpI && isDPAS(OpI)) {
-                    OneOpIsDPAS = true;
-                  }
-                } else if (getRealOpThroughVS(OpI) == Node->I) {
-                  NumOps--;
-                }
-              }
-              if (NumOps == 0) {
-                LoadsThatUnlockDPASes.push_back(Node);
+              if (isUnlockedBy(I, Node->I) && (!IsWide || releasesPlacedReads(I, Node->I))) {
+                Unlocking.push_back(Node);
                 if (!FirstOpIsZero) {
-                  LoadsThatUnlockDPASesNoRPIncreasing.push_back(Node);
+                  UnlockingNoRPIncreasing.push_back(Node);
                 }
                 break;
               }
@@ -3714,12 +3744,30 @@ private:
 
           FocusOnEarliestDPAS(LoadsThatUnlockDPASes);
           FocusOnEarliestDPAS(LoadsThatUnlockDPASesNoRPIncreasing);
+          FocusOnEarliestDPAS(WideLoadsThatUnlockDPASes);
+          FocusOnEarliestDPAS(WideLoadsThatUnlockDPASesNoRPIncreasing);
         }
 
         if (LoadsThatUnlockDPASesNoRPIncreasing.size() > 0) {
           Nodes = std::move(LoadsThatUnlockDPASesNoRPIncreasing);
         } else if (LoadsThatUnlockDPASes.size() > 0) {
           Nodes = std::move(LoadsThatUnlockDPASes);
+        } else if (!WideLoadsThatUnlockDPASes.empty()) {
+          // The wide read goes before the 2D reads that unlock nothing, but
+          // not before the other instructions. A wide read takes many
+          // registers, so the lowest-pressure choice still places an
+          // instruction that costs less first, for example one that frees
+          // the result of a finished DPAS chain.
+          InstNodePtrList &WideLoads = WideLoadsThatUnlockDPASesNoRPIncreasing.empty()
+                                           ? WideLoadsThatUnlockDPASes
+                                           : WideLoadsThatUnlockDPASesNoRPIncreasing;
+          InstNodePtrList Filtered;
+          for (InstructionNode *Node : Nodes) {
+            if (!is2dBlockRead(Node->I) || llvm::is_contained(WideLoads, Node)) {
+              Filtered.push_back(Node);
+            }
+          }
+          Nodes = std::move(Filtered);
         }
         return Nodes;
       };
