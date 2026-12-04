@@ -74,7 +74,10 @@ private:
   bool hasDpasInst = false;
 
   void setupBankConflictsforTwoGRFs(G4_INST *inst);
+  void setupBankForLoopControl(G4_BB *bb);
   void setupBankConflictsforMad(G4_INST *inst);
+  bool steersAroundPreAssignedBanks(const G4_INST *inst) const;
+  int getPreAssignedGRF(G4_Operand *src, G4_Declare *topDcl) const;
   void setupBundleConflictsforTwoSrcsInst(G4_INST *inst);
   void setupBankConflictsForBB(G4_BB *bb, unsigned &threeSourceInstNum,
                                unsigned &sendInstNum, unsigned numRegLRA,
@@ -1304,8 +1307,16 @@ public:
 struct BundleConflict {
   const G4_Declare *const dcl;
   const int offset;
-  BundleConflict(const G4_Declare *dcl, int offset)
-      : dcl(dcl), offset(offset) {}
+  // The pair comes from a floating-point mad steered by
+  // IR_Builder::doPreAssignedBankBCR() that reads a pre-assigned GRF.
+  const bool preAssignedMad;
+  // Only the GRF in the same bank and bundle as (dcl's GRF + offset) conflicts,
+  // not the whole bundle.
+  const bool exact;
+  BundleConflict(const G4_Declare *dcl, int offset, bool preAssignedMad = false,
+                 bool exact = false)
+      : dcl(dcl), offset(offset), preAssignedMad(preAssignedMad), exact(exact) {
+  }
 };
 
 struct RAVarInfo {
@@ -1327,6 +1338,9 @@ struct RAVarInfo {
   std::vector<const G4_Declare *> subDclList;
   unsigned subOff = 0;
   std::vector<BundleConflict> bundleConflicts;
+  // Bank-bundle slots (GlobalRA::get_bank_bundle_slot) that RA tries to avoid
+  // for this declare before any other GRF.
+  unsigned avoidSlots = 0;
   G4_SubReg_Align subAlign = G4_SubReg_Align::Any;
   int augAlignInGRF = 0;
   AugmentationMasks augMask = AugmentationMasks::Undetermined;
@@ -1971,8 +1985,10 @@ public:
   }
 
   void addBundleConflictDcl(const G4_Declare *dcl, const G4_Declare *subDcl,
-                            int offset) {
-    allocVar(dcl).bundleConflicts.emplace_back(subDcl, offset);
+                            int offset, bool preAssignedMad = false,
+                            bool exact = false) {
+    allocVar(dcl).bundleConflicts.emplace_back(subDcl, offset, preAssignedMad,
+                                               exact);
   }
 
   void clearBundleConflictDcl(const G4_Declare *dcl) {
@@ -1982,6 +1998,14 @@ public:
   const std::vector<BundleConflict> &
   getBundleConflicts(const G4_Declare *dcl) const {
     return getVar(dcl).bundleConflicts;
+  }
+
+  void addAvoidSlots(const G4_Declare *dcl, unsigned slots) {
+    allocVar(dcl).avoidSlots |= slots;
+  }
+
+  unsigned getAvoidSlots(const G4_Declare *dcl) const {
+    return getVar(dcl).avoidSlots;
   }
 
   unsigned get_bundle(unsigned baseReg, int offset) const {
@@ -2020,6 +2044,11 @@ public:
       bankID = (baseReg + offset) % 2;
     }
     return bankID;
+  }
+
+  // GRFs with the same slot are in the same bank and bundle (r % 16 on Xe2).
+  unsigned get_bank_bundle_slot(unsigned baseReg, int offset) {
+    return get_bundle(baseReg, offset) * 2 + get_bank(baseReg, offset);
   }
 
   void addSubDcl(const G4_Declare *dcl, G4_Declare *subDcl) {
