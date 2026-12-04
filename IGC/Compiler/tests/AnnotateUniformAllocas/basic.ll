@@ -20,7 +20,9 @@
 
 define void @test(i32 %a) {
 ; CHECK-LABEL: @test(
-; CHECK:    [[TMP1:%.*]] = alloca i32, align 4, {{.*}} !uniform [[TRUE_MD:![0-9]*]], !UseAssumeUniform [[TRUE_MD]]
+; CHECK:    [[TMP1:%.*]] = alloca i32, align 4,
+; CHECK-DAG: !uniform [[TRUE_MD:![0-9]+]]
+; CHECK-DAG: !UseAssumeUniform [[TRUE_MD]]
 ; CHECK:    [[TMP2:%.*]] = alloca i32, align 4, {{.*}} !uniform [[TRUE_MD]]
 ; CHECK-TYPED:    store i32 [[A:%.*]], i32* [[TMP1]]
 ; CHECK-OPAQUE:    store i32 [[A:%.*]], ptr [[TMP1]]

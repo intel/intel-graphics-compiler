@@ -2019,7 +2019,8 @@ WIAnalysis::WIDependancy WIAnalysisRunner::calculate_dep(const AllocaInst *inst)
   }
   if (!hasDependency(inst)) {
     AllocaDep dep;
-    dep.assume_uniform = false;
+    // AnnotateUniformAllocas records assume.uniform on the alloca before erasing the call.
+    dep.assume_uniform = inst->getMetadata("UseAssumeUniform") != nullptr;
     bool trackable = TrackAllocaDep(inst, dep);
 
     if (trackable || dep.assume_uniform) {
