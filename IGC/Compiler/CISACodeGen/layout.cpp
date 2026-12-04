@@ -73,9 +73,8 @@ bool Layout::runOnFunction(Function &func) {
 // check if the instruction is atomic write (xchg or cmpxchng)
 bool Layout::isAtomicWrite(llvm::Instruction *inst, bool onlyLocalMem) {
   if (AtomicRawIntrinsic *atomicRawInst = dyn_cast<AtomicRawIntrinsic>(inst)) {
-    bool isSpinlock = inst->getOperand(0)->getName() == "spinlock";
     bool isLocalMem = inst->getOperand(0)->getType()->getPointerAddressSpace() == ADDRESS_SPACE_LOCAL;
-    if ((!onlyLocalMem || isLocalMem) && !isSpinlock) {
+    if (!onlyLocalMem || isLocalMem) {
       llvm::ConstantInt *opOperand = llvm::dyn_cast<llvm::ConstantInt>(inst->getOperand(3));
       if (opOperand) {
         AtomicOp atomicOp = static_cast<AtomicOp>(opOperand->getZExtValue());

@@ -208,16 +208,24 @@ CallInst *ResolveOCLAtomics::genGetBufferPtr(CallInst &callInst, BufferType bufT
 void ResolveOCLAtomics::processGetLocalLock(CallInst &callInst) {
   IGC_ASSERT(callInst.getCalledFunction()->getName() == BUILTIN_GET_LOCAL_LOCK);
   if (m_localLock == nullptr) {
-    auto &C = m_pModule->getContext();
-
-    m_localLock = new GlobalVariable(*m_pModule, Type::getInt32Ty(C), false, GlobalVariable::ExternalLinkage,
-                                     ConstantInt::get(Type::getInt32Ty(C), 0), "spinlock", nullptr,
+    auto *LockArrayTy = ArrayType::get(m_Int32Ty, NumLocalLocks);
+    m_localLock = new GlobalVariable(*m_pModule, LockArrayTy, false, GlobalVariable::ExternalLinkage,
+                                     ConstantAggregateZero::get(LockArrayTy), "spinlock", nullptr,
                                      GlobalValue::NotThreadLocal, ADDRESS_SPACE_LOCAL);
   }
 
-  callInst.replaceAllUsesWith(m_localLock);
+  m_builder->SetInsertPoint(&callInst);
+  Value *LockPtr = m_builder->CreatePointerCast(createLocalLockPtr(0), callInst.getType());
+  callInst.replaceAllUsesWith(LockPtr);
   callInst.eraseFromParent();
   m_changed = true;
+}
+
+// Inserted as an instruction, not folded into a constant expression: InlineLocalsResolution only
+// considers instruction users of an SLM global when it assigns the global an offset in a kernel.
+Value *ResolveOCLAtomics::createLocalLockPtr(unsigned LockIndex) {
+  Value *Indices[] = {m_builder->getInt32(0), m_builder->getInt32(LockIndex)};
+  return m_builder->Insert(GetElementPtrInst::CreateInBounds(m_localLock->getValueType(), m_localLock, Indices));
 }
 
 void ResolveOCLAtomics::processGetGlobalLock(CallInst &callInst) {
@@ -261,7 +269,9 @@ void ResolveOCLAtomics::findLockUsers(Value *V) {
 //     br i1 %5, label %init_spinlock_var.start, label %init_spinlock_var.end
 //
 // init_spinlock_var.start:                          ; preds = %entry
-//     store i32 0, i32 addrspace(3)* @spinlock
+//     %6 = getelementptr inbounds [16 x i32], [16 x i32] addrspace(3)* @spinlock, i32 0, i32 0
+//     store i32 0, i32 addrspace(3)* %6
+//     ... (the same for each of NumLocalLocks locks)
 // br label %init_spinlock_var.end
 //
 // init_spinlock_var.end:                            ; preds = %init_spinlock_var.start, %entry
@@ -298,9 +308,10 @@ void ResolveOCLAtomics::generateLockInitilization(Function *F) {
   m_builder->SetInsertPoint(entryBB);
   m_builder->CreateCondBr(isFirstWI, initSpinLockStartBB, initSpinLockEndBB);
 
-  // store init value into local lock variable, only one work item in the work group executes it
+  // store init value into all local locks, only one work item in the work group executes it
   m_builder->SetInsertPoint(initSpinLockStartBB);
-  m_builder->CreateStore(m_localLock->getInitializer(), m_localLock);
+  for (unsigned Idx = 0; Idx < NumLocalLocks; ++Idx)
+    m_builder->CreateStore(m_builder->getInt32(0), createLocalLockPtr(Idx));
   m_builder->CreateBr(initSpinLockEndBB);
 
   // insert call void @llvm.genx.GenISA.memoryfence(i1 true, i1 false, i1 false, i1 false, i1 false, i1 false, i1 true,

@@ -14,12 +14,12 @@ SPDX-License-Identifier: MIT
 // RUN: %if ptl-supported %{ ocloc compile -file %s -device ptl -options "-cl-std=CL2.0 -igc_opts 'EnableOpaquePointersBackend=1 PrintToConsole=1 PrintAfter=EmitPass'" 2>&1 | FileCheck %s --check-prefix=CHECK-CAS %}
 
 // The things which should be in the compiled module for each of variant for AtomicFAddEXT
-// CHECK-BASE: @spinlock = addrspace(3) global i32 0, section "localSLM"
+// CHECK-BASE: @spinlock = addrspace(3) global [16 x i32] zeroinitializer, section "localSLM"
 // CHECK-CAS: i64 @llvm.genx.GenISA.icmpxchgatomicraw.i64.p3.i32
 
 // The things which should not be in the compiled module for each of variant for AtomicFAddEXT
 // CHECK-BASE-NOT: i64 @llvm.genx.GenISA.icmpxchgatomicraw.i64.p3.i32
-// CHECK-CAS-NOT: @spinlock = addrspace(3) global i32 0, section "localSLM"
+// CHECK-CAS-NOT: @spinlock = addrspace(3)
 
 
 double __attribute__((overloadable)) __spirv_AtomicFAddEXT(local double *Pointer, int Scope, int Semantics, double Value);

@@ -23,17 +23,23 @@ __global int *__builtin_IB_get_global_lock();
 void __builtin_IB_eu_thread_pause(uint value);
 void __intel_memfence_handler(bool flushRW, bool isGlobal, bool invalidateL1, bool evictL1, Scope_t scope);
 
-#define LOCAL_SPINLOCK_START()                                                                                         \
+// Locks are selected by the 8-byte SLM granule of the guarded address, so emulated atomics on
+// different addresses don't serialize on a single lock. Must match NumLocalLocks in ResolveOCLAtomics.
+#define LOCAL_LOCK_COUNT 16
+
+#define LOCAL_SPINLOCK_START(PTR)                                                                                      \
   {                                                                                                                    \
     volatile bool done = false;                                                                                        \
+    __local int *localLock =                                                                                           \
+        __builtin_IB_get_local_lock() + (((uint)(uintptr_t)(PTR) >> 3) & (LOCAL_LOCK_COUNT - 1));                      \
     while (!done) {                                                                                                    \
       if (BIF_FLAG_CTRL_GET(HasThreadPauseSupport))                                                                    \
         __builtin_IB_eu_thread_pause(32);                                                                              \
-      if (__spirv_AtomicCompareExchange(__builtin_IB_get_local_lock(), Device, Relaxed, Relaxed, 1, 0) == 0) {
+      if (__spirv_AtomicCompareExchange(localLock, Device, Relaxed, Relaxed, 1, 0) == 0) {
 
 #define LOCAL_SPINLOCK_END()                                                                                           \
   done = true;                                                                                                         \
-  __spirv_AtomicStore(__builtin_IB_get_local_lock(), Device, SequentiallyConsistent | WorkgroupMemory, 0);             \
+  __spirv_AtomicStore(localLock, Device, SequentiallyConsistent | WorkgroupMemory, 0);                                 \
   }                                                                                                                    \
   }                                                                                                                    \
   }
@@ -500,7 +506,7 @@ ulong OVERLOADABLE __intel_atomic_binary(enum IntAtomicOp atomicOp, volatile __l
 
   ulong orig;
   FENCE_PRE_OP(Scope, Semantics, false)
-  LOCAL_SPINLOCK_START();
+  LOCAL_SPINLOCK_START(Pointer);
   orig = *Pointer;
   switch (atomicOp) {
   case ATOMIC_UMIN64:
@@ -561,7 +567,7 @@ long OVERLOADABLE __intel_atomic_binary(enum IntAtomicOp atomicOp, volatile __lo
 
   long orig;
   FENCE_PRE_OP(Scope, Semantics, false)
-  LOCAL_SPINLOCK_START()
+  LOCAL_SPINLOCK_START(Pointer)
   orig = *Pointer;
   switch (atomicOp) {
   case ATOMIC_IADD64:
@@ -611,7 +617,7 @@ ulong OVERLOADABLE __intel_atomic_unary(bool isInc, volatile __local ulong *Poin
 
   ulong orig;
   FENCE_PRE_OP(Scope, Semantics, false)
-  LOCAL_SPINLOCK_START()
+  LOCAL_SPINLOCK_START(Pointer)
   orig = *Pointer;
   *Pointer = isInc ? orig + 1 : orig - 1;
   LOCAL_SPINLOCK_END()
@@ -911,7 +917,7 @@ long __attribute__((overloadable)) __spirv_AtomicCompareExchange(__local long *P
   }
   ulong orig;
   FENCE_PRE_OP(Scope, Equal, false)
-  LOCAL_SPINLOCK_START()
+  LOCAL_SPINLOCK_START(Pointer)
   orig = *Pointer;
   if (orig == Comparator) {
     *Pointer = Value;
@@ -1955,7 +1961,7 @@ double __attribute__((overloadable)) __spirv_AtomicFAddEXT(__local double *Point
   } else {
     double orig;
     FENCE_PRE_OP(Scope, Semantics, false)
-    LOCAL_SPINLOCK_START()
+    LOCAL_SPINLOCK_START(Pointer)
     orig = *Pointer;
     *Pointer = orig + Value;
     LOCAL_SPINLOCK_END()
@@ -2005,7 +2011,7 @@ half __attribute__((overloadable)) __spirv_AtomicFMinEXT(local half *Pointer, in
   }
   half orig;
   FENCE_PRE_OP(Scope, Semantics, false)
-  LOCAL_SPINLOCK_START()
+  LOCAL_SPINLOCK_START(Pointer)
   orig = *Pointer;
   *Pointer = fmin(orig, Value);
   LOCAL_SPINLOCK_END()
@@ -2165,7 +2171,7 @@ half __attribute__((overloadable)) __spirv_AtomicFMaxEXT(local half *Pointer, in
   }
   half orig;
   FENCE_PRE_OP(Scope, Semantics, false)
-  LOCAL_SPINLOCK_START()
+  LOCAL_SPINLOCK_START(Pointer)
   orig = *Pointer;
   *Pointer = fmax(orig, Value);
   LOCAL_SPINLOCK_END()

@@ -75,9 +75,11 @@ protected:
   /// @returns  call instruction to generated GenISA_GetBufferPtr.
   llvm::CallInst *genGetBufferPtr(llvm::CallInst &callInst, BufferType bufType);
 
-  /// @brief  Replace the "__builtin_IB_get_local_lock" call with a pointer to a local memory variable.
-  /// @param    callInst  call to "__builtin_IB_get_local_lock*" function.
+  /// @brief  Replace the "__builtin_IB_get_local_lock" call with a pointer to the first local lock.
+  /// @param    callInst  call to "__builtin_IB_get_local_lock" function.
   void processGetLocalLock(llvm::CallInst &callInst);
+
+  llvm::Value *createLocalLockPtr(unsigned LockIndex);
 
   /// @brief  Replace the "__builtin_IB_get_global_lock" call with a pointer to a global memory variable.
   /// @param    callInst  call to "__builtin_IB_get_global_lock*" function.
@@ -97,7 +99,10 @@ protected:
   /// @brief  Initializes global lock variable in all related kernel functions
   void initializeGlobalLock();
 
-  /// @brief  Stores the value of local value used for spinlock for i64 local atomics emulation.
+  /// Must match LOCAL_LOCK_COUNT in BiFModule/Implementation/atomics.cl, which selects the lock.
+  static constexpr unsigned NumLocalLocks = 16;
+
+  /// @brief  Array of NumLocalLocks i32 locks in SLM used for i64 (and fp) local atomics emulation.
   llvm::GlobalVariable *m_localLock = nullptr;
 
   /// @brief  Stores the value of global value used for spinlock for f64 global atomics emulation.
