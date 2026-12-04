@@ -2351,7 +2351,13 @@ DECLARE_IGC_REGKEY(bool, EnableAggressiveSOAPromotion, true,
                    "If true, enables the aggressive SoA-promotion capabilities. "
                    "Top-level/flattened homogeneous struct promotion, heterogeneous struct fields etc",
                    ALWAYS)
+DECLARE_IGC_REGKEY(bool, EnableAggressiveSOAProfitabilityCheck, true,
+                   "If true, checks allocas for profitability before applying aggressive SoA promotion", ALWAYS)
 DECLARE_IGC_REGKEY(bool, EnableSOAAcrossCalls, true, "Allow cross functions SoA promotion", ALWAYS)
+DECLARE_IGC_REGKEY(DWORD, SOASequentialRunThreshold, 4,
+                   "Minimal run of consecutive constant indices within an array of an alloca, accessed directly or "
+                   "through a callee argument it is passed to, that makes SoA promotion unprofitable",
+                   ALWAYS)
 DECLARE_IGC_REGKEY(bool, EnableSOAPromotionDisablingHeuristic, false,
                    "Enable heuristic to disable SOA promotion when it may be not beneficial", DEBUG_ONLY)
 DECLARE_IGC_REGKEY(bool, DisableSOAPromotion, false,

@@ -10,7 +10,7 @@
 ;
 ; OpenCL private memory uses the scratch surface (SOA layout) only on Xe-HPC and later.
 ; RUN: igc_opt --platformbmg --opaque-pointers --ocl --igc-private-mem-resolution --regkey EnablePrivMemNewSOATranspose=1 --regkey EnableOpaquePointersBackend=1 --regkey EnableAggressiveSOAPromotion=0 -S %s | FileCheck %s --check-prefixes=CHECK,NOAGG
-; RUN: igc_opt --platformbmg --opaque-pointers --ocl --igc-private-mem-resolution --regkey EnablePrivMemNewSOATranspose=1 --regkey EnableOpaquePointersBackend=1 --regkey EnableAggressiveSOAPromotion=1 -S %s | FileCheck %s --check-prefixes=CHECK,AGG
+; RUN: igc_opt --platformbmg --opaque-pointers --ocl --igc-private-mem-resolution --regkey EnablePrivMemNewSOATranspose=1 --regkey EnableOpaquePointersBackend=1 --regkey EnableAggressiveSOAPromotion=1 --regkey EnableAggressiveSOAProfitabilityCheck=0 -S %s | FileCheck %s --check-prefixes=CHECK,AGG
 ;
 ; This test is testing "MismatchDetected" algorithm in LowerGEPForPrivMem.cpp
 ; The purpose of this test is to validate whether various combinations of allocas/geps/load/stores

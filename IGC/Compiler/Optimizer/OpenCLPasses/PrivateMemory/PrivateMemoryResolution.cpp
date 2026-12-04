@@ -314,7 +314,7 @@ static void pruneSupportedFnArgs(SupportedSoAFnArgs &SupportedFnArgs,
     }
     IGC::SOALayoutChecker Checker(*AI, true, Strategy, &SupportedFnArgs);
     IGC::SOALayoutInfo Info = Checker.getOrGatherInfo();
-    if (!Info.canUseSOALayout || !Info.useNewAlgoTranspose) {
+    if (!Info.canUseSOALayout || !Info.useNewAlgoTranspose || !Checker.isProfitable()) {
       RejectedAllocas.insert(AI);
       continue;
     }
@@ -1537,6 +1537,8 @@ bool PrivateMemoryResolution::resolveAllocaInstructions(bool privateOnStack, boo
       IGC::SOALayoutChecker SOAChecker(*pAI, Ctx.type == ShaderType::OPENCL_SHADER,
                                        UseScratchSpacePrivateMemoryOrUseStatelessStrategy, &SupportedFnArgs);
       IGC::SOALayoutInfo SOAInfo = SOAChecker.getOrGatherInfo();
+      if (SOAInfo.canUseSOALayout && SOAInfo.useNewAlgoTranspose && !SOAChecker.isProfitable())
+        SOAInfo.canUseSOALayout = false;
       // TransposeMemLayout is not prepared to work on 64-bit pointers (originally, the private address space is
       // expressed by 32-bit pointers). Address space casting
       bool TransposeMemLayout = ADDRESS_SPACE_PRIVATE == scratchMemoryAddressSpace && SOAInfo.canUseSOALayout &&
@@ -1704,6 +1706,8 @@ bool PrivateMemoryResolution::resolveAllocaInstructions(bool privateOnStack, boo
     IGC::SOALayoutChecker SOAChecker(*pAI, Ctx.type == ShaderType::OPENCL_SHADER, OpenCLShaderStrategy,
                                      &SupportedFnArgs);
     IGC::SOALayoutInfo SOAInfo = SOAChecker.getOrGatherInfo();
+    if (SOAInfo.canUseSOALayout && SOAInfo.useNewAlgoTranspose && !SOAChecker.isProfitable())
+      SOAInfo.canUseSOALayout = false;
     if (!isUniform && SOAInfo.canUseSOALayout && SOAInfo.useNewAlgoTranspose) {
       uint32_t chunksize = SOAInfo.SOAPartitionBytes;
       Value *SIMDBufferOffset = m_ModAllocaInfo->getOffset(builder, pAI, simdSize, simdLaneId, chunksize);

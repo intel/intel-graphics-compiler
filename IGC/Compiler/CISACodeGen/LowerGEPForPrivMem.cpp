@@ -788,6 +788,179 @@ bool SOALayoutChecker::checkStruct(StructType *StTy) {
   return true;
 }
 
+bool SOALayoutChecker::isProfitable() const {
+  if (IGC_IS_FLAG_DISABLED(EnableAggressiveSOAPromotion) ||
+      IGC_IS_FLAG_DISABLED(EnableAggressiveSOAProfitabilityCheck)) {
+    return true;
+  }
+  return !hasUnprofitableAllocaAccess();
+}
+
+// Return true if the constant index accesses of the alloca, or of any callee arg it is passed to, cover the whole
+// alloca or contain a long run of consecutive elements of one array.
+bool SOALayoutChecker::hasUnprofitableAllocaAccess() const {
+  std::optional<SmallVector<ByteRange, 8>> ArrayRanges;
+  auto GetArrayRanges = [&]() -> llvm::ArrayRef<ByteRange> {
+    if (!ArrayRanges) {
+      ArrayRanges.emplace();
+      collectArrayRanges(*pDL, allocaRef.getAllocatedType(), 0, SOAPartitionBytes,
+                         IGC_GET_FLAG_VALUE(SOASequentialRunThreshold), *ArrayRanges);
+    }
+    return *ArrayRanges;
+  };
+  if (isUnprofitableSoAAccessPattern(collectAllConstArrayIndices(&allocaRef, SOAPartitionBytes), GetArrayRanges))
+    return true;
+
+  if (!SupportedFnArgs)
+    return false;
+
+  for (const auto &[F, ArgInfos] : *SupportedFnArgs) {
+    for (const SoAArgInfo &Info : ArgInfos) {
+      if (!llvm::is_contained(Info.TracedAllocas, &allocaRef))
+        continue;
+      if (isUnprofitableSoAAccessPattern(collectAllConstArrayIndices(F->getArg(Info.ArgIndex), SOAPartitionBytes),
+                                         GetArrayRanges))
+        return true;
+    }
+  }
+  return false;
+}
+
+// Simple heuristic that collects the elements touched by loads and stores reached from V through casts and GEPs
+// with a constant offset. GEPs are handled by their constant byte offset, so both typed (gep i32, ptr %p, i64 1)
+// and byte (gep i8, ptr %p, i64 4) forms are supported.
+SmallVector<uint64_t> SOALayoutChecker::collectAllConstArrayIndices(Value *V, uint64_t ElemSize) const {
+  if (ElemSize == 0)
+    return {};
+  SmallVector<uint64_t> Indices;
+  // Pointers derived from V, with their constant byte offset from V.
+  SmallVector<std::pair<Value *, int64_t>, 8> WorkList;
+  WorkList.push_back({V, 0});
+  while (!WorkList.empty()) {
+    auto [Ptr, PtrOffset] = WorkList.pop_back_val();
+    for (auto *U : Ptr->users()) {
+      Type *AccessType = nullptr;
+      if (auto *GEP = dyn_cast<GetElementPtrInst>(U)) {
+        APInt Offset(pDL->getIndexTypeSizeInBits(GEP->getType()), 0);
+        // Accesses through a GEP with a non-constant offset are ignored.
+        if (GEP->accumulateConstantOffset(*pDL, Offset))
+          WorkList.push_back({GEP, PtrOffset + Offset.getSExtValue()});
+      } else if (auto *LI = dyn_cast<LoadInst>(U); LI && LI->getPointerOperand() == Ptr) {
+        AccessType = LI->getType();
+      } else if (auto *SI = dyn_cast<StoreInst>(U); SI && SI->getPointerOperand() == Ptr) {
+        AccessType = SI->getValueOperand()->getType();
+      } else if (auto *PLI = dyn_cast<PredicatedLoadIntrinsic>(U); PLI && PLI->getPointerOperand() == Ptr) {
+        AccessType = PLI->getType();
+      } else if (auto *PSI = dyn_cast<PredicatedStoreIntrinsic>(U); PSI && PSI->getPointerOperand() == Ptr) {
+        AccessType = PSI->getValueOperand()->getType();
+      } else if (auto *II = dyn_cast<IntrinsicInst>(U);
+                 II && (II->getIntrinsicID() == llvm::Intrinsic::lifetime_start ||
+                        II->getIntrinsicID() == llvm::Intrinsic::lifetime_end)) {
+        continue;
+      } else if (isa<AddrSpaceCastInst, BitCastInst>(U)) {
+        WorkList.push_back({U, PtrOffset});
+      } else if (isa<CallInst>(U)) {
+        // The accesses in a supported callee are checked separately, through the callee arg.
+        continue;
+      } else {
+        // Conservatively return empty if we encounter an unsupported user.
+        return {};
+      }
+
+      if (AccessType != nullptr) {
+        if (PtrOffset < 0 || PtrOffset % ElemSize != 0)
+          return {};
+        uint64_t AccessSize = pDL->getTypeStoreSize(AccessType);
+        uint64_t First = PtrOffset / ElemSize;
+        for (uint64_t I = First, E = First + divideCeil(AccessSize, ElemSize); I < E; ++I)
+          Indices.push_back(I);
+      }
+    }
+  }
+  llvm::sort(Indices);
+  Indices.erase(std::unique(Indices.begin(), Indices.end()), Indices.end());
+  return Indices;
+}
+
+// Append the byte ranges [Start, End) of the outermost arrays (or vectors) of non-struct elements in Ty, placed at
+// Offset, to Ranges in increasing order. Arrays of structs are descended into, so the fields of their elements are
+// handled like the fields of a struct. Collect only ranges >= the SOASequentialRunThreshold.
+void SOALayoutChecker::collectArrayRanges(const DataLayout &DL, Type *Ty, uint64_t Offset, uint64_t SOAPartitionBytes,
+                                          uint64_t RunThreshold, SmallVectorImpl<ByteRange> &Ranges) {
+  if (auto *STy = dyn_cast<StructType>(Ty)) {
+    const StructLayout *SL = DL.getStructLayout(STy);
+    for (unsigned I = 0, E = STy->getNumElements(); I < E; ++I)
+      collectArrayRanges(DL, STy->getElementType(I), Offset + SL->getElementOffset(I), SOAPartitionBytes, RunThreshold,
+                         Ranges);
+    return;
+  }
+  if (!isa<ArrayType, VectorType>(Ty))
+    return;
+  uint64_t Size = DL.getTypeAllocSize(Ty);
+  if (Size == 0)
+    return;
+  Type *InnerTy = Ty;
+  while (InnerTy->isArrayTy())
+    InnerTy = InnerTy->getArrayElementType();
+  if (!InnerTy->isStructTy()) {
+    // Count the chunks starting in [Offset, Offset + Size), the same way getLargestArrayRun does.
+    if (divideCeil(Offset + Size, SOAPartitionBytes) - divideCeil(Offset, SOAPartitionBytes) >= RunThreshold)
+      Ranges.push_back({Offset, Offset + Size});
+    return;
+  }
+  auto *ATy = cast<ArrayType>(Ty);
+  uint64_t EltSize = DL.getTypeAllocSize(ATy->getElementType());
+  for (uint64_t I = 0, E = ATy->getNumElements(); I < E; ++I)
+    collectArrayRanges(DL, ATy->getElementType(), Offset + I * EltSize, SOAPartitionBytes, RunThreshold, Ranges);
+}
+
+// Return the length of the longest run of consecutive chunks in sorted, unique Indices that lie in the same array of
+// the alloca. ArrayRanges are the sorted byte ranges of the arrays of the alloca. Struct fields are typically accessed
+// individually, so a run of them, unlike a run within an array, does not indicate vectorizable copies of the alloca
+// and does not count.
+uint64_t SOALayoutChecker::getLargestArrayRun(ArrayRef<uint64_t> Indices, ArrayRef<ByteRange> ArrayRanges) const {
+  uint64_t LargestRun = 0;
+  uint64_t CurrentRun = 0;
+  // Both Indices and ArrayRanges are sorted, so walk them together. R is the first range that does not end before
+  // the current chunk.
+  size_t R = 0;
+  size_t PrevRange = ArrayRanges.size();
+  for (size_t I = 0; I < Indices.size(); ++I) {
+    uint64_t Offset = Indices[I] * SOAPartitionBytes;
+    while (R < ArrayRanges.size() && ArrayRanges[R].second <= Offset)
+      ++R;
+    if (R == ArrayRanges.size() || Offset < ArrayRanges[R].first) {
+      CurrentRun = 0;
+      PrevRange = ArrayRanges.size();
+      continue;
+    }
+    if (I > 0 && PrevRange == R && Indices[I] == Indices[I - 1] + 1)
+      ++CurrentRun;
+    else
+      CurrentRun = 1;
+    PrevRange = R;
+    LargestRun = std::max(LargestRun, CurrentRun);
+  }
+  return LargestRun;
+}
+
+bool SOALayoutChecker::isUnprofitableSoAAccessPattern(ArrayRef<uint64_t> Indices,
+                                                      function_ref<ArrayRef<ByteRange>()> GetArrayRanges) const {
+  if (Indices.empty())
+    return false;
+  // The new algorithm transposes the alloca in SOAPartitionBytes chunks, so the indices are chunk indices.
+  // Indices are sorted and unique, so they cover the whole alloca iff there are NumChunks of them and the largest
+  // one is in range.
+  uint64_t NumChunks = pDL->getTypeAllocSize(allocaRef.getAllocatedType()) / SOAPartitionBytes;
+  if (Indices.size() == NumChunks && Indices.back() < NumChunks)
+    return true;
+  // Too few indices to form a long enough run, so skip building the array ranges.
+  const uint64_t RunThreshold = IGC_GET_FLAG_VALUE(SOASequentialRunThreshold);
+  if (Indices.size() < RunThreshold)
+    return false;
+  return getLargestArrayRun(Indices, GetArrayRanges()) >= RunThreshold;
+}
+
 bool SOALayoutChecker::useAggressiveStructSOA() const {
   return IGC_IS_FLAG_ENABLED(EnableAggressiveSOAPromotion) && pInfo && pInfo->baseType &&
          pInfo->baseType->isStructTy() && useNewAlgo(pInfo->baseType);

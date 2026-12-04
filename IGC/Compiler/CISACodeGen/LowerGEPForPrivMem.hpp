@@ -8,6 +8,7 @@ SPDX-License-Identifier: MIT
 
 #pragma once
 #include "common/LLVMWarningsPush.hpp"
+#include <llvm/ADT/STLFunctionalExtras.h>
 #include <llvm/IR/InstVisitor.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/Pass.h>
@@ -16,6 +17,7 @@ SPDX-License-Identifier: MIT
 
 #include <vector>
 #include <memory>
+#include <utility>
 
 namespace llvm {
 class PredicatedLoadIntrinsic;
@@ -98,6 +100,7 @@ public:
   SOALayoutChecker operator=(const SOALayoutChecker &) = delete;
 
   SOALayoutInfo getOrGatherInfo();
+  bool isProfitable() const;
 
   // for new algo
   bool useNewAlgo(llvm::Type *baseTy) const {
@@ -169,6 +172,25 @@ private:
   // Gating those rules individually, rather than useNewAlgo(), leaves the pre-existing
   // array-of-struct support (EnablePrivMemNewSOATranspose on its own) with its original rules.
   bool useAggressiveStructSOA() const;
+
+  bool hasUnprofitableAllocaAccess() const;
+  // Collect the distinct constant indices accessed through V. Returns an empty vector on an unsupported user.
+  llvm::SmallVector<uint64_t> collectAllConstArrayIndices(llvm::Value *V, uint64_t ElemSize) const;
+  // Byte range [Start, End) of an array in the alloca.
+  using ByteRange = std::pair<uint64_t, uint64_t>;
+  // Append the byte ranges of the arrays of non-struct elements in Ty, placed at Offset, to Ranges in increasing
+  // order.
+  static void collectArrayRanges(const llvm::DataLayout &DL, llvm::Type *Ty, uint64_t Offset,
+                                 uint64_t SOAPartitionBytes, uint64_t RunThreshold,
+                                 llvm::SmallVectorImpl<ByteRange> &Ranges);
+  // Return the length of the longest run of consecutive chunks in sorted, unique Indices within one of the
+  // ArrayRanges.
+  uint64_t getLargestArrayRun(llvm::ArrayRef<uint64_t> Indices, llvm::ArrayRef<ByteRange> ArrayRanges) const;
+  // Return true if sorted, unique constant chunk Indices of the alloca cover the whole alloca or contain a run of at
+  // least SOASequentialRunThreshold consecutive chunks within one of the array ranges.
+  bool isUnprofitableSoAAccessPattern(llvm::ArrayRef<uint64_t> Indices,
+                                      llvm::function_ref<llvm::ArrayRef<ByteRange>()> GetArrayRanges) const;
+
   bool hasUnsupportedAccess(bool IsNewAlgo) const;
   // Return true if every byte offset \p Ptr can carry relative to the alloca is provably a
   // multiple of given alignment.
