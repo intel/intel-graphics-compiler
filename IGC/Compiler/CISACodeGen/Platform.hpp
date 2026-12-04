@@ -520,7 +520,7 @@ public:
 
   bool supportsAutoGRFSelection() const {
     return isProductChildOf(IGFX_PVC) || m_platformInfo.eProductFamily == IGFX_XE_HP_SDV ||
-           (m_platformInfo.eProductFamily == IGFX_DG2 && supportsStaticRegSharing());
+           (m_platformInfo.eProductFamily == IGFX_DG2 && IGC_IS_FLAG_ENABLED(ForceSupportsAutoGRFSelection));
   }
 
   bool hasLSC() const {
