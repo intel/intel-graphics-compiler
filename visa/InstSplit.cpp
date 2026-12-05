@@ -9,6 +9,8 @@ SPDX-License-Identifier: MIT
 #include "Assertions.h"
 #include "InstSplit.h"
 
+#include <algorithm>
+
 using namespace vISA;
 
 InstSplitPass::InstSplitPass(IR_Builder *builder) : m_builder(builder) {}
@@ -70,6 +72,7 @@ void InstSplitPass::runOnBB(G4_BB *bb) {
     it = splitInstruction(it, bb->getInstList());
   }
 }
+
 
 // Recursive function to split instructions that touch more than 2 GRF
 // For example, with 32-byte GRF:

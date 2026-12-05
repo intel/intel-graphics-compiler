@@ -392,14 +392,14 @@ public:
     PI_cselPeepHoleOpt,
     PI_optimizeLogicOperation,
     PI_EmulateInt64Add,
-    PI_HWConformityChk,     // always
-    PI_preRA_HWWorkaround,  // always, each WA under specific control
-    PI_postRA_HWWorkaround, // always, each WA under specific control
+    PI_HWConformityChk,              // always
+    PI_preRA_HWWorkaround,           // always, each WA under specific control
+    PI_postRA_HWWorkaround,          // always, each WA under specific control
     PI_computeDynamicSpillThreshold, // always
     PI_preRA_Schedule,
-    PI_preRegAlloc,           // always
-    PI_regAlloc,              // always
-    PI_removeLifetimeOps,     // always
+    PI_preRegAlloc,       // always
+    PI_regAlloc,          // always
+    PI_removeLifetimeOps, // always
     PI_postRACopyPropagation,
     PI_removeRedundMov,       // always
     PI_removeEmptyBlocks,     // always

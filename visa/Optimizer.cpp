@@ -1017,6 +1017,7 @@ bool Optimizer::R0CopyNeeded() {
   return false;
 }
 
+
 int Optimizer::optimization() {
 #ifndef DLL_MODE
   if (StopAfterPass == "CFGConstruction") {
@@ -1070,6 +1071,7 @@ int Optimizer::optimization() {
 
   // HW conformity check
   runPass(PI_HWConformityChk);
+
 
   // Local Value Numbering
   runPass(PI_LVN);
