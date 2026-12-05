@@ -18,7 +18,7 @@ void __intel_workgroup_barrier(int Memory, int Semantics) {
 
 void __attribute__((overloadable)) __spirv_ControlBarrier(int Execution, int Memory, int Semantics) {
   if (Execution == Device) {
-    __intel_global_barrier(Memory == CrossDevice);
+    global_barrier();
   } else if (Execution == Subgroup) {
     // nothing will be emited but we need to prevent optimization splitting control flow
     __builtin_IB_sub_group_barrier();
@@ -84,8 +84,8 @@ static INLINE void __global_barrier_wait(const __global uint *syncVar) {
 // first call to global_barrier() will use syncBuffer + 0, second call will use syncBuffer + 1, third call will use
 // syncBuffer + 0 again, etc. This is to prevent a race condition, where one of the workgroups returned from the barrier
 // and some other still wait for the value of the synchronization variable.
-void __global_barrier_atomic(Scope_t Memory) {
-  __intel_workgroup_barrier(Memory, AcquireRelease | CrossWorkgroupMemory);
+void __global_barrier_atomic() {
+  __intel_workgroup_barrier(Device, AcquireRelease | CrossWorkgroupMemory);
 
   bool firstThreadPerWg = (__builtin_IB_get_local_id_x() == 0) && (__builtin_IB_get_local_id_y() == 0) &&
                           (__builtin_IB_get_local_id_z() == 0);
@@ -113,13 +113,13 @@ void __global_barrier_atomic(Scope_t Memory) {
     }
   }
 
-  __intel_workgroup_barrier(Memory, AcquireRelease | CrossWorkgroupMemory);
+  __intel_workgroup_barrier(Device, AcquireRelease | CrossWorkgroupMemory);
 }
 
 // Implementation of global_barrier without using atomic instructions except for fences.
-void __global_barrier_nonatomic(Scope_t Memory) {
+void __global_barrier_nonatomic() {
   // Make sure each WKG item hit the barrier.
-  __intel_workgroup_barrier(Memory, AcquireRelease | CrossWorkgroupMemory);
+  __intel_workgroup_barrier(Device, AcquireRelease | CrossWorkgroupMemory);
 
   __global volatile uchar *syncBuffer = __builtin_IB_get_sync_buffer();
   bool firstThreadPerWg = __intel_is_first_work_group_item();
@@ -130,7 +130,8 @@ void __global_barrier_nonatomic(Scope_t Memory) {
   // Now first thread of each wkg writes to designated place in syncBuffer
   if (firstThreadPerWg) {
     syncBuffer[groupLinearId] = 1;
-    __intel_atomic_work_item_fence(Device, Release | CrossWorkgroupMemory);
+    atomic_work_item_fence(CLK_GLOBAL_MEM_FENCE, memory_order_release,
+                           memory_scope_device); // == write_mem_fence(CLK_GLOBAL_MEM_FENCE);
   }
 
   uint numGroups = __builtin_IB_get_num_groups(0) * __builtin_IB_get_num_groups(1) * __builtin_IB_get_num_groups(2);
@@ -141,7 +142,8 @@ void __global_barrier_nonatomic(Scope_t Memory) {
     // 24 -48 case
     volatile uchar Value;
     do {
-      __intel_atomic_work_item_fence(Device, Acquire | CrossWorkgroupMemory);
+      atomic_work_item_fence(CLK_GLOBAL_MEM_FENCE, memory_order_acquire,
+                             memory_scope_device); // == read_mem_fence(CLK_GLOBAL_MEM_FENCE);
       Value = 1;
       for (uint i = __intel_get_local_linear_id(); i < numGroups; i += localSize) {
         Value = Value & syncBuffer[i];
@@ -153,28 +155,26 @@ void __global_barrier_nonatomic(Scope_t Memory) {
     for (uint i = __intel_get_local_linear_id(); i < numGroups; i += localSize) {
       syncBuffer[i] = 0;
     }
-    __intel_atomic_work_item_fence(Device, Release | CrossWorkgroupMemory);
+    atomic_work_item_fence(CLK_GLOBAL_MEM_FENCE, memory_order_release,
+                           memory_scope_device); // == write_mem_fence(CLK_GLOBAL_MEM_FENCE);
   }
 
   if (firstThreadPerWg) {
     while (syncBuffer[groupLinearId] != 0) {
-      __intel_atomic_work_item_fence(Device, Acquire | CrossWorkgroupMemory);
+      atomic_work_item_fence(CLK_GLOBAL_MEM_FENCE, memory_order_acquire,
+                             memory_scope_device); // == read_mem_fence(CLK_GLOBAL_MEM_FENCE);
     };
   }
-  __intel_workgroup_barrier(Memory, AcquireRelease | CrossWorkgroupMemory);
+  __intel_workgroup_barrier(Device, AcquireRelease | CrossWorkgroupMemory);
 }
 
-// Fences use device scope, or system scope for a system-scope device barrier.
-void __intel_global_barrier(bool systemScope) {
-  Scope_t memory = systemScope ? CrossDevice : Device;
+void global_barrier() {
   if (BIF_FLAG_CTRL_GET(PlatformType) >= IGFX_NVL) {
-    __global_barrier_atomic(memory);
+    __global_barrier_atomic();
     return;
   }
-  __global_barrier_nonatomic(memory);
+  __global_barrier_nonatomic();
 }
-
-void global_barrier() { __intel_global_barrier(false); }
 
 void region_barrier(uint SubRegionSize) {
   uint regionSize = __builtin_IB_get_region_group_wg_count();

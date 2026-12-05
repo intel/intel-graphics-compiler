@@ -1397,11 +1397,9 @@ public:
   bool WaDisableStaticRegSharing() const { return m_WaTable.Wa_14012688715 != 0; }
 
 
-  // Whether the .gpus fence scope exists. Xe2+ has .gpus only on Xe3p+ with
-  // STATE_BASE_ADDRESS[BASEADDR_DIS] == 1.
-  bool hasAllGPUsFenceScope() const {
-    return hasLSC() &&
-           (!isCoreChildOf(IGFX_XE2_HPG_CORE) || (isCoreChildOf(IGFX_XE3P_CORE) && hasEfficient64bEnabled()));
+  bool supportSystemFence() const {
+    return hasLSC() && m_platformInfo.eProductFamily != IGFX_DG2 && m_platformInfo.eProductFamily != IGFX_METEORLAKE &&
+           m_platformInfo.eProductFamily != IGFX_ARROWLAKE;
   }
 
   bool WaDisableSendSrcDstOverlap() const {

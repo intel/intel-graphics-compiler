@@ -41,8 +41,6 @@ SPDX-License-Identifier: MIT
 
 // Helpers shared across BiF modules.
 
-void __intel_global_barrier(bool systemScope);
-
 int OVERLOADABLE __intel_relaxed_isnan(float x);
 int OVERLOADABLE __intel_relaxed_isinf(float x);
 int OVERLOADABLE __intel_relaxed_isfinite(float x);

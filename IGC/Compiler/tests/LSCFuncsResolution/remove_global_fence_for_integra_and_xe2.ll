@@ -11,10 +11,10 @@
 ; LSCFuncsResolution
 ; ------------------------------------------------
 
-; Test checks that system-scope LSC fences are kept on integrated parts; codegen lowers the scope.
+; Test checks lsc global fences are removed for integra and XE2 platforms.
 
 define spir_kernel void @test_lsc(ptr %base) {
-; CHECK:        call void @llvm.genx.GenISA.LSCFence(i32 0, i32 6, i32 1)
+; CHECK-NOT:    call void @llvm.genx.GenISA.LSCFence
 ; CHECK-NOT:    call spir_func void @__builtin_IB_lsc_fence_global
 ;
   call spir_func void @__builtin_IB_lsc_fence_global_untyped(i32 6, i32 1)
