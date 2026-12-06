@@ -480,4 +480,26 @@ const Model &Model::LookupModelRef(Platform platform) {
   const Model *m = Model::LookupModel(platform);
   IGA_ASSERT(m, "invalid platform");
   return *m;
+
+const Model *Model::LookupModel(Platform p)
+{
+    switch (p) {
+    case Platform::GEN7P5:
+        return &MODEL_GEN7P5;
+    case Platform::GEN8:
+    case Platform::GEN8LP:
+        return &MODEL_GEN8;
+    case Platform::GEN9:
+    case Platform::GEN9LP:
+    case Platform::GEN9P5:
+        return &MODEL_GEN9;
+    case Platform::GEN10:
+        return &MODEL_GEN10;
+    case Platform::GEN11:
+        return &MODEL_GEN11;
+    case Platform::GEN12P1:
+        return &MODEL_GEN12P1;
+    default:
+        return nullptr;
+    }
 }
