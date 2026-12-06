@@ -21,6 +21,7 @@ SPDX-License-Identifier: MIT
 #include "llvm/Analysis/CodeMetrics.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ScalarEvolution.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/Support/InstructionCost.h"
 
 #include "common/LLVMWarningsPop.hpp"
@@ -213,6 +214,52 @@ static bool hasLongSelectLikePHIChain(const Function *F, unsigned Threshold) {
   return false;
 }
 
+// Number of 32-bit values that stay live around the loop: the header phis (one value per lane at the narrowest
+// dispatch, so one register each at SIMD16 for a dword) and the private arrays that the loop both reads and writes.
+// The arrays are still in memory at this point; once the loop is unrolled they are promoted to registers.
+static unsigned getLoopCarriedDwords(const Loop *L) {
+  const DataLayout &DL = L->getHeader()->getModule()->getDataLayout();
+  uint64_t Dwords = 0;
+  for (const PHINode &Phi : L->getHeader()->phis())
+    Dwords += std::max<uint64_t>(1, (DL.getTypeSizeInBits(Phi.getType()).getFixedValue() + 31) / 32);
+
+  SmallPtrSet<const AllocaInst *, 8> Loaded, Stored;
+  for (const BasicBlock *BB : L->blocks()) {
+    for (const Instruction &I : *BB) {
+      if (const auto *LI = dyn_cast<LoadInst>(&I)) {
+        if (const auto *AI = dyn_cast<AllocaInst>(getUnderlyingObject(LI->getPointerOperand())))
+          Loaded.insert(AI);
+      } else if (const auto *SI = dyn_cast<StoreInst>(&I)) {
+        if (const auto *AI = dyn_cast<AllocaInst>(getUnderlyingObject(SI->getPointerOperand())))
+          Stored.insert(AI);
+      }
+    }
+  }
+  for (const AllocaInst *AI : Loaded) {
+    if (!Stored.contains(AI))
+      continue;
+    // The size includes a constant array-size operand; there is none for a dynamic alloca.
+    if (auto SizeInBits = AI->getAllocationSizeInBits(DL))
+      Dwords += (SizeInBits->getFixedValue() + 31) / 32;
+  }
+  return unsigned(std::min<uint64_t>(Dwords, UINT_MAX));
+}
+
+// The most registers per thread the shader can end up with. Where the register count is chosen automatically it can
+// grow up to the largest mode of the platform, otherwise it is the default (or forced) count.
+static unsigned getMaxGRFForLoopUnroll(CodeGenContext *Ctx, const Function *F) {
+  unsigned MaxGRF = Ctx->getNumGRFPerThread(true, F);
+  if (Ctx->supportsVRT() && Ctx->getNumGRFPerThread(false, F) == 0) {
+    // Same table as CodeLoopSinking uses to see how far the automatic GRF selection can grow: unlike
+    // getAutoGRFVRTTable it adds the static 128/256 modes when a platform that supports VRT has no mode table yet,
+    // so such a platform is not treated as limited to the default GRF count.
+    auto Modes = Ctx->platform.getMaxGRFVRTTable(Ctx->getVRTGRFCeiling(), /*StaticModes=*/true);
+    if (!Modes.empty())
+      MaxGRF = std::max(MaxGRF, static_cast<unsigned>(Modes.back().first));
+  }
+  return MaxGRF;
+}
+
 void GenIntrinsicsTTIImpl::getUnrollingPreferences(Loop *L, ScalarEvolution &SE, TTI::UnrollingPreferences &UP,
                                                    OptimizationRemarkEmitter *ORE) const {
 #if LLVM_VERSION_MAJOR >= 18
@@ -375,12 +422,15 @@ void GenIntrinsicsTTIImpl::getUnrollingPreferences(Loop *L, ScalarEvolution &SE,
       unsigned UnlimitedPartialThreshold = UP.PartialThreshold;
       UP.PartialThreshold = std::min(UP.PartialThreshold, Remaining);
       // A loop only a little too big for the unused budget may still be unrolled by 2, as long as the shader stays
-      // within the margin of the gate. Unrolling by 2 adds one copy of the loop to the shader.
+      // within the margin of the gate. Unrolling by 2 adds one copy of the loop to the shader. It only helps when the
+      // values carried around the loop fit in the registers the shader can use: otherwise they spill already, and
+      // the bigger body makes it worse.
       unsigned MarginPercent = ctx->m_DriverInfo.LimitLoopUnrollPartialMarginPercent();
       if (MarginPercent) {
         uint64_t LoopSize = getLoopSize(L, *this);
         if (UP.PartialThreshold < 2 * LoopSize &&
-            (totalInstCountInShader + LoopSize) * 100 <= uint64_t(LoopUnrollThreshold) * MarginPercent)
+            (totalInstCountInShader + LoopSize) * 100 <= uint64_t(LoopUnrollThreshold) * MarginPercent &&
+            getLoopCarriedDwords(L) < getMaxGRFForLoopUnroll(ctx, L->getHeader()->getParent()))
           // LLVM's own estimate of the loop size can be a little larger than ours, so leave some slack. It cannot
           // make LLVM choose a factor above 2.
           // The margin only relaxes the remaining-budget cut; never go past what the limit-free path would allow.
