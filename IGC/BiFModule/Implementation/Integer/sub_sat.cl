@@ -1,641 +1,554 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
-
-#include "../include/BiF_Definitions.cl"
+#include "../include/BiF_Definitions.h"
 #include "../../Headers/spirv.h"
 
-
 INLINE
-char2 __builtin_spirv_OpenCL_s_sub_sat_v2i8_v2i8( char2 x,
-                                           char2 y )
-{
-    char2 temp;
-    temp.s0 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s1, y.s1);
-    return temp;
+char2 __attribute__((overloadable)) __spirv_ocl_s_sub_sat(char2 x, char2 y) {
+  char2 temp;
+  temp.s0 = __spirv_ocl_s_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_s_sub_sat(x.s1, y.s1);
+  return temp;
 }
 
 INLINE
-char3 __builtin_spirv_OpenCL_s_sub_sat_v3i8_v3i8( char3 x,
-                                           char3 y )
-{
-    char3 temp;
-    temp.s0 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s2, y.s2);
-    return temp;
+char3 __attribute__((overloadable)) __spirv_ocl_s_sub_sat(char3 x, char3 y) {
+  char3 temp;
+  temp.s0 = __spirv_ocl_s_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_s_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_s_sub_sat(x.s2, y.s2);
+  return temp;
 }
 
 INLINE
-char4 __builtin_spirv_OpenCL_s_sub_sat_v4i8_v4i8( char4 x,
-                                           char4 y )
-{
-    char4 temp;
-    temp.s0 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s2, y.s2);
-    temp.s3 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s3, y.s3);
-    return temp;
+char4 __attribute__((overloadable)) __spirv_ocl_s_sub_sat(char4 x, char4 y) {
+  char4 temp;
+  temp.s0 = __spirv_ocl_s_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_s_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_s_sub_sat(x.s2, y.s2);
+  temp.s3 = __spirv_ocl_s_sub_sat(x.s3, y.s3);
+  return temp;
 }
 
 INLINE
-char8 __builtin_spirv_OpenCL_s_sub_sat_v8i8_v8i8( char8 x,
-                                           char8 y )
-{
-    char8 temp;
-    temp.s0 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s2, y.s2);
-    temp.s3 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s3, y.s3);
-    temp.s4 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s4, y.s4);
-    temp.s5 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s5, y.s5);
-    temp.s6 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s6, y.s6);
-    temp.s7 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s7, y.s7);
-    return temp;
+char8 __attribute__((overloadable)) __spirv_ocl_s_sub_sat(char8 x, char8 y) {
+  char8 temp;
+  temp.s0 = __spirv_ocl_s_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_s_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_s_sub_sat(x.s2, y.s2);
+  temp.s3 = __spirv_ocl_s_sub_sat(x.s3, y.s3);
+  temp.s4 = __spirv_ocl_s_sub_sat(x.s4, y.s4);
+  temp.s5 = __spirv_ocl_s_sub_sat(x.s5, y.s5);
+  temp.s6 = __spirv_ocl_s_sub_sat(x.s6, y.s6);
+  temp.s7 = __spirv_ocl_s_sub_sat(x.s7, y.s7);
+  return temp;
 }
 
 INLINE
-char16 __builtin_spirv_OpenCL_s_sub_sat_v16i8_v16i8( char16 x,
-                                              char16 y )
-{
-    char16 temp;
-    temp.s0 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s2, y.s2);
-    temp.s3 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s3, y.s3);
-    temp.s4 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s4, y.s4);
-    temp.s5 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s5, y.s5);
-    temp.s6 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s6, y.s6);
-    temp.s7 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s7, y.s7);
-    temp.s8 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s8, y.s8);
-    temp.s9 = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.s9, y.s9);
-    temp.sa = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.sa, y.sa);
-    temp.sb = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.sb, y.sb);
-    temp.sc = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.sc, y.sc);
-    temp.sd = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.sd, y.sd);
-    temp.se = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.se, y.se);
-    temp.sf = __builtin_spirv_OpenCL_s_sub_sat_i8_i8(x.sf, y.sf);
-    return temp;
-}
-
-
-
-INLINE
-uchar2 __builtin_spirv_OpenCL_u_sub_sat_v2i8_v2i8( uchar2 x,
-                                            uchar2 y )
-{
-    uchar2 temp;
-    temp.s0 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s1, y.s1);
-    return temp;
+char16 __attribute__((overloadable)) __spirv_ocl_s_sub_sat(char16 x, char16 y) {
+  char16 temp;
+  temp.s0 = __spirv_ocl_s_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_s_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_s_sub_sat(x.s2, y.s2);
+  temp.s3 = __spirv_ocl_s_sub_sat(x.s3, y.s3);
+  temp.s4 = __spirv_ocl_s_sub_sat(x.s4, y.s4);
+  temp.s5 = __spirv_ocl_s_sub_sat(x.s5, y.s5);
+  temp.s6 = __spirv_ocl_s_sub_sat(x.s6, y.s6);
+  temp.s7 = __spirv_ocl_s_sub_sat(x.s7, y.s7);
+  temp.s8 = __spirv_ocl_s_sub_sat(x.s8, y.s8);
+  temp.s9 = __spirv_ocl_s_sub_sat(x.s9, y.s9);
+  temp.sa = __spirv_ocl_s_sub_sat(x.sa, y.sa);
+  temp.sb = __spirv_ocl_s_sub_sat(x.sb, y.sb);
+  temp.sc = __spirv_ocl_s_sub_sat(x.sc, y.sc);
+  temp.sd = __spirv_ocl_s_sub_sat(x.sd, y.sd);
+  temp.se = __spirv_ocl_s_sub_sat(x.se, y.se);
+  temp.sf = __spirv_ocl_s_sub_sat(x.sf, y.sf);
+  return temp;
 }
 
 INLINE
-uchar3 __builtin_spirv_OpenCL_u_sub_sat_v3i8_v3i8( uchar3 x,
-                                            uchar3 y )
-{
-    uchar3 temp;
-    temp.s0 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s2, y.s2);
-    return temp;
+uchar2 __attribute__((overloadable)) __spirv_ocl_u_sub_sat(uchar2 x, uchar2 y) {
+  uchar2 temp;
+  temp.s0 = __spirv_ocl_u_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_u_sub_sat(x.s1, y.s1);
+  return temp;
 }
 
 INLINE
-uchar4 __builtin_spirv_OpenCL_u_sub_sat_v4i8_v4i8( uchar4 x,
-                                            uchar4 y )
-{
-    uchar4 temp;
-    temp.s0 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s2, y.s2);
-    temp.s3 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s3, y.s3);
-    return temp;
+uchar3 __attribute__((overloadable)) __spirv_ocl_u_sub_sat(uchar3 x, uchar3 y) {
+  uchar3 temp;
+  temp.s0 = __spirv_ocl_u_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_u_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_u_sub_sat(x.s2, y.s2);
+  return temp;
 }
 
 INLINE
-uchar8 __builtin_spirv_OpenCL_u_sub_sat_v8i8_v8i8( uchar8 x,
-                                            uchar8 y )
-{
-    uchar8 temp;
-    temp.s0 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s2, y.s2);
-    temp.s3 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s3, y.s3);
-    temp.s4 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s4, y.s4);
-    temp.s5 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s5, y.s5);
-    temp.s6 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s6, y.s6);
-    temp.s7 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s7, y.s7);
-    return temp;
+uchar4 __attribute__((overloadable)) __spirv_ocl_u_sub_sat(uchar4 x, uchar4 y) {
+  uchar4 temp;
+  temp.s0 = __spirv_ocl_u_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_u_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_u_sub_sat(x.s2, y.s2);
+  temp.s3 = __spirv_ocl_u_sub_sat(x.s3, y.s3);
+  return temp;
 }
 
 INLINE
-uchar16 __builtin_spirv_OpenCL_u_sub_sat_v16i8_v16i8( uchar16 x,
-                                               uchar16 y )
-{
-    uchar16 temp;
-    temp.s0 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s2, y.s2);
-    temp.s3 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s3, y.s3);
-    temp.s4 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s4, y.s4);
-    temp.s5 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s5, y.s5);
-    temp.s6 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s6, y.s6);
-    temp.s7 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s7, y.s7);
-    temp.s8 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s8, y.s8);
-    temp.s9 = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.s9, y.s9);
-    temp.sa = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.sa, y.sa);
-    temp.sb = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.sb, y.sb);
-    temp.sc = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.sc, y.sc);
-    temp.sd = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.sd, y.sd);
-    temp.se = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.se, y.se);
-    temp.sf = __builtin_spirv_OpenCL_u_sub_sat_i8_i8(x.sf, y.sf);
-    return temp;
-}
-
-
-
-INLINE
-short2 __builtin_spirv_OpenCL_s_sub_sat_v2i16_v2i16( short2 x,
-                                              short2 y )
-{
-    short2 temp;
-    temp.s0 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s1, y.s1);
-    return temp;
+uchar8 __attribute__((overloadable)) __spirv_ocl_u_sub_sat(uchar8 x, uchar8 y) {
+  uchar8 temp;
+  temp.s0 = __spirv_ocl_u_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_u_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_u_sub_sat(x.s2, y.s2);
+  temp.s3 = __spirv_ocl_u_sub_sat(x.s3, y.s3);
+  temp.s4 = __spirv_ocl_u_sub_sat(x.s4, y.s4);
+  temp.s5 = __spirv_ocl_u_sub_sat(x.s5, y.s5);
+  temp.s6 = __spirv_ocl_u_sub_sat(x.s6, y.s6);
+  temp.s7 = __spirv_ocl_u_sub_sat(x.s7, y.s7);
+  return temp;
 }
 
 INLINE
-short3 __builtin_spirv_OpenCL_s_sub_sat_v3i16_v3i16( short3 x,
-                                              short3 y )
-{
-    short3 temp;
-    temp.s0 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s2, y.s2);
-    return temp;
+uchar16 __attribute__((overloadable)) __spirv_ocl_u_sub_sat(uchar16 x, uchar16 y) {
+  uchar16 temp;
+  temp.s0 = __spirv_ocl_u_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_u_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_u_sub_sat(x.s2, y.s2);
+  temp.s3 = __spirv_ocl_u_sub_sat(x.s3, y.s3);
+  temp.s4 = __spirv_ocl_u_sub_sat(x.s4, y.s4);
+  temp.s5 = __spirv_ocl_u_sub_sat(x.s5, y.s5);
+  temp.s6 = __spirv_ocl_u_sub_sat(x.s6, y.s6);
+  temp.s7 = __spirv_ocl_u_sub_sat(x.s7, y.s7);
+  temp.s8 = __spirv_ocl_u_sub_sat(x.s8, y.s8);
+  temp.s9 = __spirv_ocl_u_sub_sat(x.s9, y.s9);
+  temp.sa = __spirv_ocl_u_sub_sat(x.sa, y.sa);
+  temp.sb = __spirv_ocl_u_sub_sat(x.sb, y.sb);
+  temp.sc = __spirv_ocl_u_sub_sat(x.sc, y.sc);
+  temp.sd = __spirv_ocl_u_sub_sat(x.sd, y.sd);
+  temp.se = __spirv_ocl_u_sub_sat(x.se, y.se);
+  temp.sf = __spirv_ocl_u_sub_sat(x.sf, y.sf);
+  return temp;
 }
 
 INLINE
-short4 __builtin_spirv_OpenCL_s_sub_sat_v4i16_v4i16( short4 x,
-                                              short4 y )
-{
-    short4 temp;
-    temp.s0 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s2, y.s2);
-    temp.s3 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s3, y.s3);
-    return temp;
+short2 __attribute__((overloadable)) __spirv_ocl_s_sub_sat(short2 x, short2 y) {
+  short2 temp;
+  temp.s0 = __spirv_ocl_s_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_s_sub_sat(x.s1, y.s1);
+  return temp;
 }
 
 INLINE
-short8 __builtin_spirv_OpenCL_s_sub_sat_v8i16_v8i16( short8 x,
-                                              short8 y )
-{
-    short8 temp;
-    temp.s0 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s2, y.s2);
-    temp.s3 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s3, y.s3);
-    temp.s4 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s4, y.s4);
-    temp.s5 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s5, y.s5);
-    temp.s6 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s6, y.s6);
-    temp.s7 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s7, y.s7);
-    return temp;
+short3 __attribute__((overloadable)) __spirv_ocl_s_sub_sat(short3 x, short3 y) {
+  short3 temp;
+  temp.s0 = __spirv_ocl_s_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_s_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_s_sub_sat(x.s2, y.s2);
+  return temp;
 }
 
 INLINE
-short16 __builtin_spirv_OpenCL_s_sub_sat_v16i16_v16i16( short16 x,
-                                                 short16 y )
-{
-    short16 temp;
-    temp.s0 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s2, y.s2);
-    temp.s3 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s3, y.s3);
-    temp.s4 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s4, y.s4);
-    temp.s5 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s5, y.s5);
-    temp.s6 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s6, y.s6);
-    temp.s7 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s7, y.s7);
-    temp.s8 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s8, y.s8);
-    temp.s9 = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.s9, y.s9);
-    temp.sa = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.sa, y.sa);
-    temp.sb = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.sb, y.sb);
-    temp.sc = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.sc, y.sc);
-    temp.sd = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.sd, y.sd);
-    temp.se = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.se, y.se);
-    temp.sf = __builtin_spirv_OpenCL_s_sub_sat_i16_i16(x.sf, y.sf);
-    return temp;
-}
-
-
-INLINE
-ushort2 __builtin_spirv_OpenCL_u_sub_sat_v2i16_v2i16( ushort2 x,
-                                               ushort2 y )
-{
-    ushort2 temp;
-    temp.s0 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s1, y.s1);
-    return temp;
+short4 __attribute__((overloadable)) __spirv_ocl_s_sub_sat(short4 x, short4 y) {
+  short4 temp;
+  temp.s0 = __spirv_ocl_s_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_s_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_s_sub_sat(x.s2, y.s2);
+  temp.s3 = __spirv_ocl_s_sub_sat(x.s3, y.s3);
+  return temp;
 }
 
 INLINE
-ushort3 __builtin_spirv_OpenCL_u_sub_sat_v3i16_v3i16( ushort3 x,
-                                               ushort3 y )
-{
-    ushort3 temp;
-    temp.s0 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s2, y.s2);
-    return temp;
+short8 __attribute__((overloadable)) __spirv_ocl_s_sub_sat(short8 x, short8 y) {
+  short8 temp;
+  temp.s0 = __spirv_ocl_s_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_s_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_s_sub_sat(x.s2, y.s2);
+  temp.s3 = __spirv_ocl_s_sub_sat(x.s3, y.s3);
+  temp.s4 = __spirv_ocl_s_sub_sat(x.s4, y.s4);
+  temp.s5 = __spirv_ocl_s_sub_sat(x.s5, y.s5);
+  temp.s6 = __spirv_ocl_s_sub_sat(x.s6, y.s6);
+  temp.s7 = __spirv_ocl_s_sub_sat(x.s7, y.s7);
+  return temp;
 }
 
 INLINE
-ushort4 __builtin_spirv_OpenCL_u_sub_sat_v4i16_v4i16( ushort4 x,
-                                               ushort4 y )
-{
-    ushort4 temp;
-    temp.s0 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s2, y.s2);
-    temp.s3 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s3, y.s3);
-    return temp;
+short16 __attribute__((overloadable)) __spirv_ocl_s_sub_sat(short16 x, short16 y) {
+  short16 temp;
+  temp.s0 = __spirv_ocl_s_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_s_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_s_sub_sat(x.s2, y.s2);
+  temp.s3 = __spirv_ocl_s_sub_sat(x.s3, y.s3);
+  temp.s4 = __spirv_ocl_s_sub_sat(x.s4, y.s4);
+  temp.s5 = __spirv_ocl_s_sub_sat(x.s5, y.s5);
+  temp.s6 = __spirv_ocl_s_sub_sat(x.s6, y.s6);
+  temp.s7 = __spirv_ocl_s_sub_sat(x.s7, y.s7);
+  temp.s8 = __spirv_ocl_s_sub_sat(x.s8, y.s8);
+  temp.s9 = __spirv_ocl_s_sub_sat(x.s9, y.s9);
+  temp.sa = __spirv_ocl_s_sub_sat(x.sa, y.sa);
+  temp.sb = __spirv_ocl_s_sub_sat(x.sb, y.sb);
+  temp.sc = __spirv_ocl_s_sub_sat(x.sc, y.sc);
+  temp.sd = __spirv_ocl_s_sub_sat(x.sd, y.sd);
+  temp.se = __spirv_ocl_s_sub_sat(x.se, y.se);
+  temp.sf = __spirv_ocl_s_sub_sat(x.sf, y.sf);
+  return temp;
 }
 
 INLINE
-ushort8 __builtin_spirv_OpenCL_u_sub_sat_v8i16_v8i16( ushort8 x,
-                                               ushort8 y )
-{
-    ushort8 temp;
-    temp.s0 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s2, y.s2);
-    temp.s3 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s3, y.s3);
-    temp.s4 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s4, y.s4);
-    temp.s5 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s5, y.s5);
-    temp.s6 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s6, y.s6);
-    temp.s7 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s7, y.s7);
-    return temp;
+ushort2 __attribute__((overloadable)) __spirv_ocl_u_sub_sat(ushort2 x, ushort2 y) {
+  ushort2 temp;
+  temp.s0 = __spirv_ocl_u_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_u_sub_sat(x.s1, y.s1);
+  return temp;
 }
 
 INLINE
-ushort16 __builtin_spirv_OpenCL_u_sub_sat_v16i16_v16i16( ushort16 x,
-                                                  ushort16 y )
-{
-    ushort16 temp;
-    temp.s0 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s2, y.s2);
-    temp.s3 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s3, y.s3);
-    temp.s4 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s4, y.s4);
-    temp.s5 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s5, y.s5);
-    temp.s6 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s6, y.s6);
-    temp.s7 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s7, y.s7);
-    temp.s8 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s8, y.s8);
-    temp.s9 = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.s9, y.s9);
-    temp.sa = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.sa, y.sa);
-    temp.sb = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.sb, y.sb);
-    temp.sc = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.sc, y.sc);
-    temp.sd = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.sd, y.sd);
-    temp.se = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.se, y.se);
-    temp.sf = __builtin_spirv_OpenCL_u_sub_sat_i16_i16(x.sf, y.sf);
-    return temp;
-}
-
-
-
-INLINE
-int2 __builtin_spirv_OpenCL_s_sub_sat_v2i32_v2i32( int2 x,
-                                            int2 y )
-{
-    int2 temp;
-    temp.s0 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s1, y.s1);
-    return temp;
+ushort3 __attribute__((overloadable)) __spirv_ocl_u_sub_sat(ushort3 x, ushort3 y) {
+  ushort3 temp;
+  temp.s0 = __spirv_ocl_u_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_u_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_u_sub_sat(x.s2, y.s2);
+  return temp;
 }
 
 INLINE
-int3 __builtin_spirv_OpenCL_s_sub_sat_v3i32_v3i32( int3 x,
-                                            int3 y )
-{
-    int3 temp;
-    temp.s0 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s2, y.s2);
-    return temp;
+ushort4 __attribute__((overloadable)) __spirv_ocl_u_sub_sat(ushort4 x, ushort4 y) {
+  ushort4 temp;
+  temp.s0 = __spirv_ocl_u_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_u_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_u_sub_sat(x.s2, y.s2);
+  temp.s3 = __spirv_ocl_u_sub_sat(x.s3, y.s3);
+  return temp;
 }
 
 INLINE
-int4 __builtin_spirv_OpenCL_s_sub_sat_v4i32_v4i32( int4 x,
-                                            int4 y )
-{
-    int4 temp;
-    temp.s0 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s2, y.s2);
-    temp.s3 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s3, y.s3);
-    return temp;
+ushort8 __attribute__((overloadable)) __spirv_ocl_u_sub_sat(ushort8 x, ushort8 y) {
+  ushort8 temp;
+  temp.s0 = __spirv_ocl_u_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_u_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_u_sub_sat(x.s2, y.s2);
+  temp.s3 = __spirv_ocl_u_sub_sat(x.s3, y.s3);
+  temp.s4 = __spirv_ocl_u_sub_sat(x.s4, y.s4);
+  temp.s5 = __spirv_ocl_u_sub_sat(x.s5, y.s5);
+  temp.s6 = __spirv_ocl_u_sub_sat(x.s6, y.s6);
+  temp.s7 = __spirv_ocl_u_sub_sat(x.s7, y.s7);
+  return temp;
 }
 
 INLINE
-int8 __builtin_spirv_OpenCL_s_sub_sat_v8i32_v8i32( int8 x,
-                                            int8 y )
-{
-    int8 temp;
-    temp.s0 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s2, y.s2);
-    temp.s3 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s3, y.s3);
-    temp.s4 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s4, y.s4);
-    temp.s5 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s5, y.s5);
-    temp.s6 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s6, y.s6);
-    temp.s7 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s7, y.s7);
-    return temp;
+ushort16 __attribute__((overloadable)) __spirv_ocl_u_sub_sat(ushort16 x, ushort16 y) {
+  ushort16 temp;
+  temp.s0 = __spirv_ocl_u_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_u_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_u_sub_sat(x.s2, y.s2);
+  temp.s3 = __spirv_ocl_u_sub_sat(x.s3, y.s3);
+  temp.s4 = __spirv_ocl_u_sub_sat(x.s4, y.s4);
+  temp.s5 = __spirv_ocl_u_sub_sat(x.s5, y.s5);
+  temp.s6 = __spirv_ocl_u_sub_sat(x.s6, y.s6);
+  temp.s7 = __spirv_ocl_u_sub_sat(x.s7, y.s7);
+  temp.s8 = __spirv_ocl_u_sub_sat(x.s8, y.s8);
+  temp.s9 = __spirv_ocl_u_sub_sat(x.s9, y.s9);
+  temp.sa = __spirv_ocl_u_sub_sat(x.sa, y.sa);
+  temp.sb = __spirv_ocl_u_sub_sat(x.sb, y.sb);
+  temp.sc = __spirv_ocl_u_sub_sat(x.sc, y.sc);
+  temp.sd = __spirv_ocl_u_sub_sat(x.sd, y.sd);
+  temp.se = __spirv_ocl_u_sub_sat(x.se, y.se);
+  temp.sf = __spirv_ocl_u_sub_sat(x.sf, y.sf);
+  return temp;
 }
 
 INLINE
-int16 __builtin_spirv_OpenCL_s_sub_sat_v16i32_v16i32( int16 x,
-                                               int16 y )
-{
-    int16 temp;
-    temp.s0 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s2, y.s2);
-    temp.s3 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s3, y.s3);
-    temp.s4 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s4, y.s4);
-    temp.s5 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s5, y.s5);
-    temp.s6 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s6, y.s6);
-    temp.s7 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s7, y.s7);
-    temp.s8 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s8, y.s8);
-    temp.s9 = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.s9, y.s9);
-    temp.sa = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.sa, y.sa);
-    temp.sb = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.sb, y.sb);
-    temp.sc = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.sc, y.sc);
-    temp.sd = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.sd, y.sd);
-    temp.se = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.se, y.se);
-    temp.sf = __builtin_spirv_OpenCL_s_sub_sat_i32_i32(x.sf, y.sf);
-    return temp;
-}
-
-
-
-INLINE
-uint2 __builtin_spirv_OpenCL_u_sub_sat_v2i32_v2i32( uint2 x,
-                                             uint2 y )
-{
-    uint2 temp;
-    temp.s0 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s1, y.s1);
-    return temp;
+int2 __attribute__((overloadable)) __spirv_ocl_s_sub_sat(int2 x, int2 y) {
+  int2 temp;
+  temp.s0 = __spirv_ocl_s_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_s_sub_sat(x.s1, y.s1);
+  return temp;
 }
 
 INLINE
-uint3 __builtin_spirv_OpenCL_u_sub_sat_v3i32_v3i32( uint3 x,
-                                             uint3 y )
-{
-    uint3 temp;
-    temp.s0 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s2, y.s2);
-    return temp;
+int3 __attribute__((overloadable)) __spirv_ocl_s_sub_sat(int3 x, int3 y) {
+  int3 temp;
+  temp.s0 = __spirv_ocl_s_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_s_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_s_sub_sat(x.s2, y.s2);
+  return temp;
 }
 
 INLINE
-uint4 __builtin_spirv_OpenCL_u_sub_sat_v4i32_v4i32( uint4 x,
-                                             uint4 y )
-{
-    uint4 temp;
-    temp.s0 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s2, y.s2);
-    temp.s3 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s3, y.s3);
-    return temp;
+int4 __attribute__((overloadable)) __spirv_ocl_s_sub_sat(int4 x, int4 y) {
+  int4 temp;
+  temp.s0 = __spirv_ocl_s_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_s_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_s_sub_sat(x.s2, y.s2);
+  temp.s3 = __spirv_ocl_s_sub_sat(x.s3, y.s3);
+  return temp;
 }
 
 INLINE
-uint8 __builtin_spirv_OpenCL_u_sub_sat_v8i32_v8i32( uint8 x,
-                                             uint8 y )
-{
-    uint8 temp;
-    temp.s0 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s2, y.s2);
-    temp.s3 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s3, y.s3);
-    temp.s4 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s4, y.s4);
-    temp.s5 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s5, y.s5);
-    temp.s6 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s6, y.s6);
-    temp.s7 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s7, y.s7);
-    return temp;
+int8 __attribute__((overloadable)) __spirv_ocl_s_sub_sat(int8 x, int8 y) {
+  int8 temp;
+  temp.s0 = __spirv_ocl_s_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_s_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_s_sub_sat(x.s2, y.s2);
+  temp.s3 = __spirv_ocl_s_sub_sat(x.s3, y.s3);
+  temp.s4 = __spirv_ocl_s_sub_sat(x.s4, y.s4);
+  temp.s5 = __spirv_ocl_s_sub_sat(x.s5, y.s5);
+  temp.s6 = __spirv_ocl_s_sub_sat(x.s6, y.s6);
+  temp.s7 = __spirv_ocl_s_sub_sat(x.s7, y.s7);
+  return temp;
 }
 
 INLINE
-uint16 __builtin_spirv_OpenCL_u_sub_sat_v16i32_v16i32( uint16 x,
-                                                uint16 y )
-{
-    uint16 temp;
-    temp.s0 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s2, y.s2);
-    temp.s3 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s3, y.s3);
-    temp.s4 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s4, y.s4);
-    temp.s5 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s5, y.s5);
-    temp.s6 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s6, y.s6);
-    temp.s7 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s7, y.s7);
-    temp.s8 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s8, y.s8);
-    temp.s9 = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.s9, y.s9);
-    temp.sa = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.sa, y.sa);
-    temp.sb = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.sb, y.sb);
-    temp.sc = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.sc, y.sc);
-    temp.sd = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.sd, y.sd);
-    temp.se = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.se, y.se);
-    temp.sf = __builtin_spirv_OpenCL_u_sub_sat_i32_i32(x.sf, y.sf);
-    return temp;
+int16 __attribute__((overloadable)) __spirv_ocl_s_sub_sat(int16 x, int16 y) {
+  int16 temp;
+  temp.s0 = __spirv_ocl_s_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_s_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_s_sub_sat(x.s2, y.s2);
+  temp.s3 = __spirv_ocl_s_sub_sat(x.s3, y.s3);
+  temp.s4 = __spirv_ocl_s_sub_sat(x.s4, y.s4);
+  temp.s5 = __spirv_ocl_s_sub_sat(x.s5, y.s5);
+  temp.s6 = __spirv_ocl_s_sub_sat(x.s6, y.s6);
+  temp.s7 = __spirv_ocl_s_sub_sat(x.s7, y.s7);
+  temp.s8 = __spirv_ocl_s_sub_sat(x.s8, y.s8);
+  temp.s9 = __spirv_ocl_s_sub_sat(x.s9, y.s9);
+  temp.sa = __spirv_ocl_s_sub_sat(x.sa, y.sa);
+  temp.sb = __spirv_ocl_s_sub_sat(x.sb, y.sb);
+  temp.sc = __spirv_ocl_s_sub_sat(x.sc, y.sc);
+  temp.sd = __spirv_ocl_s_sub_sat(x.sd, y.sd);
+  temp.se = __spirv_ocl_s_sub_sat(x.se, y.se);
+  temp.sf = __spirv_ocl_s_sub_sat(x.sf, y.sf);
+  return temp;
 }
 
 INLINE
-long __builtin_spirv_OpenCL_s_sub_sat_i64_i64( long x,
-                                        long y )
-{
-    long temp = x - y;
-    return ((x ^ ~y | ~(x ^ temp)) >> 63) ? temp     :
-           (temp > 0)                     ? LONG_MIN :
-                                            LONG_MAX ;
+uint2 __attribute__((overloadable)) __spirv_ocl_u_sub_sat(uint2 x, uint2 y) {
+  uint2 temp;
+  temp.s0 = __spirv_ocl_u_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_u_sub_sat(x.s1, y.s1);
+  return temp;
 }
 
 INLINE
-long2 __builtin_spirv_OpenCL_s_sub_sat_v2i64_v2i64( long2 x,
-                                             long2 y )
-{
-    long2 temp;
-    temp.s0 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s1, y.s1);
-    return temp;
+uint3 __attribute__((overloadable)) __spirv_ocl_u_sub_sat(uint3 x, uint3 y) {
+  uint3 temp;
+  temp.s0 = __spirv_ocl_u_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_u_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_u_sub_sat(x.s2, y.s2);
+  return temp;
 }
 
 INLINE
-long3 __builtin_spirv_OpenCL_s_sub_sat_v3i64_v3i64( long3 x,
-                                             long3 y )
-{
-    long3 temp;
-    temp.s0 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s2, y.s2);
-    return temp;
+uint4 __attribute__((overloadable)) __spirv_ocl_u_sub_sat(uint4 x, uint4 y) {
+  uint4 temp;
+  temp.s0 = __spirv_ocl_u_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_u_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_u_sub_sat(x.s2, y.s2);
+  temp.s3 = __spirv_ocl_u_sub_sat(x.s3, y.s3);
+  return temp;
 }
 
 INLINE
-long4 __builtin_spirv_OpenCL_s_sub_sat_v4i64_v4i64( long4 x,
-                                             long4 y )
-{
-    long4 temp;
-    temp.s0 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s2, y.s2);
-    temp.s3 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s3, y.s3);
-    return temp;
+uint8 __attribute__((overloadable)) __spirv_ocl_u_sub_sat(uint8 x, uint8 y) {
+  uint8 temp;
+  temp.s0 = __spirv_ocl_u_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_u_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_u_sub_sat(x.s2, y.s2);
+  temp.s3 = __spirv_ocl_u_sub_sat(x.s3, y.s3);
+  temp.s4 = __spirv_ocl_u_sub_sat(x.s4, y.s4);
+  temp.s5 = __spirv_ocl_u_sub_sat(x.s5, y.s5);
+  temp.s6 = __spirv_ocl_u_sub_sat(x.s6, y.s6);
+  temp.s7 = __spirv_ocl_u_sub_sat(x.s7, y.s7);
+  return temp;
 }
 
 INLINE
-long8 __builtin_spirv_OpenCL_s_sub_sat_v8i64_v8i64( long8 x,
-                                             long8 y )
-{
-    long8 temp;
-    temp.s0 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s2, y.s2);
-    temp.s3 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s3, y.s3);
-    temp.s4 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s4, y.s4);
-    temp.s5 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s5, y.s5);
-    temp.s6 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s6, y.s6);
-    temp.s7 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s7, y.s7);
-    return temp;
+uint16 __attribute__((overloadable)) __spirv_ocl_u_sub_sat(uint16 x, uint16 y) {
+  uint16 temp;
+  temp.s0 = __spirv_ocl_u_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_u_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_u_sub_sat(x.s2, y.s2);
+  temp.s3 = __spirv_ocl_u_sub_sat(x.s3, y.s3);
+  temp.s4 = __spirv_ocl_u_sub_sat(x.s4, y.s4);
+  temp.s5 = __spirv_ocl_u_sub_sat(x.s5, y.s5);
+  temp.s6 = __spirv_ocl_u_sub_sat(x.s6, y.s6);
+  temp.s7 = __spirv_ocl_u_sub_sat(x.s7, y.s7);
+  temp.s8 = __spirv_ocl_u_sub_sat(x.s8, y.s8);
+  temp.s9 = __spirv_ocl_u_sub_sat(x.s9, y.s9);
+  temp.sa = __spirv_ocl_u_sub_sat(x.sa, y.sa);
+  temp.sb = __spirv_ocl_u_sub_sat(x.sb, y.sb);
+  temp.sc = __spirv_ocl_u_sub_sat(x.sc, y.sc);
+  temp.sd = __spirv_ocl_u_sub_sat(x.sd, y.sd);
+  temp.se = __spirv_ocl_u_sub_sat(x.se, y.se);
+  temp.sf = __spirv_ocl_u_sub_sat(x.sf, y.sf);
+  return temp;
 }
 
 INLINE
-long16 __builtin_spirv_OpenCL_s_sub_sat_v16i64_v16i64( long16 x,
-                                                long16 y )
-{
-    long16 temp;
-    temp.s0 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s2, y.s2);
-    temp.s3 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s3, y.s3);
-    temp.s4 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s4, y.s4);
-    temp.s5 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s5, y.s5);
-    temp.s6 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s6, y.s6);
-    temp.s7 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s7, y.s7);
-    temp.s8 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s8, y.s8);
-    temp.s9 = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.s9, y.s9);
-    temp.sa = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.sa, y.sa);
-    temp.sb = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.sb, y.sb);
-    temp.sc = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.sc, y.sc);
-    temp.sd = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.sd, y.sd);
-    temp.se = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.se, y.se);
-    temp.sf = __builtin_spirv_OpenCL_s_sub_sat_i64_i64(x.sf, y.sf);
-    return temp;
+long __attribute__((overloadable)) __spirv_ocl_s_sub_sat(long x, long y) {
+  // Resolved to llvm.ssub.sat.i64 and expanded by Legalization, like the narrower overloads,
+  // whose widen-and-clamp pattern the compiler already turns into llvm.ssub.sat.
+  return __builtin_IB_ssub_sat_i64(x, y);
 }
 
 INLINE
-ulong __builtin_spirv_OpenCL_u_sub_sat_i64_i64( ulong x,
-                                         ulong y )
-{
-    ulong temp = x - y;
-    return ((temp <= x)) ? temp : 0;
+long2 __attribute__((overloadable)) __spirv_ocl_s_sub_sat(long2 x, long2 y) {
+  long2 temp;
+  temp.s0 = __spirv_ocl_s_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_s_sub_sat(x.s1, y.s1);
+  return temp;
 }
 
 INLINE
-ulong2 __builtin_spirv_OpenCL_u_sub_sat_v2i64_v2i64( ulong2 x,
-                                              ulong2 y )
-{
-    ulong2 temp;
-    temp.s0 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s1, y.s1);
-    return temp;
+long3 __attribute__((overloadable)) __spirv_ocl_s_sub_sat(long3 x, long3 y) {
+  long3 temp;
+  temp.s0 = __spirv_ocl_s_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_s_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_s_sub_sat(x.s2, y.s2);
+  return temp;
 }
 
 INLINE
-ulong3 __builtin_spirv_OpenCL_u_sub_sat_v3i64_v3i64( ulong3 x,
-                                              ulong3 y )
-{
-    ulong3 temp;
-    temp.s0 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s2, y.s2);
-    return temp;
+long4 __attribute__((overloadable)) __spirv_ocl_s_sub_sat(long4 x, long4 y) {
+  long4 temp;
+  temp.s0 = __spirv_ocl_s_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_s_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_s_sub_sat(x.s2, y.s2);
+  temp.s3 = __spirv_ocl_s_sub_sat(x.s3, y.s3);
+  return temp;
 }
 
 INLINE
-ulong4 __builtin_spirv_OpenCL_u_sub_sat_v4i64_v4i64( ulong4 x,
-                                              ulong4 y )
-{
-    ulong4 temp;
-    temp.s0 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s2, y.s2);
-    temp.s3 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s3, y.s3);
-    return temp;
+long8 __attribute__((overloadable)) __spirv_ocl_s_sub_sat(long8 x, long8 y) {
+  long8 temp;
+  temp.s0 = __spirv_ocl_s_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_s_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_s_sub_sat(x.s2, y.s2);
+  temp.s3 = __spirv_ocl_s_sub_sat(x.s3, y.s3);
+  temp.s4 = __spirv_ocl_s_sub_sat(x.s4, y.s4);
+  temp.s5 = __spirv_ocl_s_sub_sat(x.s5, y.s5);
+  temp.s6 = __spirv_ocl_s_sub_sat(x.s6, y.s6);
+  temp.s7 = __spirv_ocl_s_sub_sat(x.s7, y.s7);
+  return temp;
 }
 
 INLINE
-ulong8 __builtin_spirv_OpenCL_u_sub_sat_v8i64_v8i64( ulong8 x,
-                                              ulong8 y )
-{
-    ulong8 temp;
-    temp.s0 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s2, y.s2);
-    temp.s3 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s3, y.s3);
-    temp.s4 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s4, y.s4);
-    temp.s5 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s5, y.s5);
-    temp.s6 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s6, y.s6);
-    temp.s7 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s7, y.s7);
-    return temp;
+long16 __attribute__((overloadable)) __spirv_ocl_s_sub_sat(long16 x, long16 y) {
+  long16 temp;
+  temp.s0 = __spirv_ocl_s_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_s_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_s_sub_sat(x.s2, y.s2);
+  temp.s3 = __spirv_ocl_s_sub_sat(x.s3, y.s3);
+  temp.s4 = __spirv_ocl_s_sub_sat(x.s4, y.s4);
+  temp.s5 = __spirv_ocl_s_sub_sat(x.s5, y.s5);
+  temp.s6 = __spirv_ocl_s_sub_sat(x.s6, y.s6);
+  temp.s7 = __spirv_ocl_s_sub_sat(x.s7, y.s7);
+  temp.s8 = __spirv_ocl_s_sub_sat(x.s8, y.s8);
+  temp.s9 = __spirv_ocl_s_sub_sat(x.s9, y.s9);
+  temp.sa = __spirv_ocl_s_sub_sat(x.sa, y.sa);
+  temp.sb = __spirv_ocl_s_sub_sat(x.sb, y.sb);
+  temp.sc = __spirv_ocl_s_sub_sat(x.sc, y.sc);
+  temp.sd = __spirv_ocl_s_sub_sat(x.sd, y.sd);
+  temp.se = __spirv_ocl_s_sub_sat(x.se, y.se);
+  temp.sf = __spirv_ocl_s_sub_sat(x.sf, y.sf);
+  return temp;
 }
 
 INLINE
-ulong16 __builtin_spirv_OpenCL_u_sub_sat_v16i64_v16i64( ulong16 x,
-                                                 ulong16 y )
-{
-    ulong16 temp;
-    temp.s0 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s0, y.s0);
-    temp.s1 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s1, y.s1);
-    temp.s2 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s2, y.s2);
-    temp.s3 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s3, y.s3);
-    temp.s4 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s4, y.s4);
-    temp.s5 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s5, y.s5);
-    temp.s6 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s6, y.s6);
-    temp.s7 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s7, y.s7);
-    temp.s8 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s8, y.s8);
-    temp.s9 = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.s9, y.s9);
-    temp.sa = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.sa, y.sa);
-    temp.sb = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.sb, y.sb);
-    temp.sc = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.sc, y.sc);
-    temp.sd = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.sd, y.sd);
-    temp.se = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.se, y.se);
-    temp.sf = __builtin_spirv_OpenCL_u_sub_sat_i64_i64(x.sf, y.sf);
-    return temp;
+ulong __attribute__((overloadable)) __spirv_ocl_u_sub_sat(ulong x, ulong y) {
+  ulong temp = x - y;
+  return ((temp <= x)) ? temp : 0;
 }
 
+INLINE
+ulong2 __attribute__((overloadable)) __spirv_ocl_u_sub_sat(ulong2 x, ulong2 y) {
+  ulong2 temp;
+  temp.s0 = __spirv_ocl_u_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_u_sub_sat(x.s1, y.s1);
+  return temp;
+}
+
+INLINE
+ulong3 __attribute__((overloadable)) __spirv_ocl_u_sub_sat(ulong3 x, ulong3 y) {
+  ulong3 temp;
+  temp.s0 = __spirv_ocl_u_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_u_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_u_sub_sat(x.s2, y.s2);
+  return temp;
+}
+
+INLINE
+ulong4 __attribute__((overloadable)) __spirv_ocl_u_sub_sat(ulong4 x, ulong4 y) {
+  ulong4 temp;
+  temp.s0 = __spirv_ocl_u_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_u_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_u_sub_sat(x.s2, y.s2);
+  temp.s3 = __spirv_ocl_u_sub_sat(x.s3, y.s3);
+  return temp;
+}
+
+INLINE
+ulong8 __attribute__((overloadable)) __spirv_ocl_u_sub_sat(ulong8 x, ulong8 y) {
+  ulong8 temp;
+  temp.s0 = __spirv_ocl_u_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_u_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_u_sub_sat(x.s2, y.s2);
+  temp.s3 = __spirv_ocl_u_sub_sat(x.s3, y.s3);
+  temp.s4 = __spirv_ocl_u_sub_sat(x.s4, y.s4);
+  temp.s5 = __spirv_ocl_u_sub_sat(x.s5, y.s5);
+  temp.s6 = __spirv_ocl_u_sub_sat(x.s6, y.s6);
+  temp.s7 = __spirv_ocl_u_sub_sat(x.s7, y.s7);
+  return temp;
+}
+
+INLINE
+ulong16 __attribute__((overloadable)) __spirv_ocl_u_sub_sat(ulong16 x, ulong16 y) {
+  ulong16 temp;
+  temp.s0 = __spirv_ocl_u_sub_sat(x.s0, y.s0);
+  temp.s1 = __spirv_ocl_u_sub_sat(x.s1, y.s1);
+  temp.s2 = __spirv_ocl_u_sub_sat(x.s2, y.s2);
+  temp.s3 = __spirv_ocl_u_sub_sat(x.s3, y.s3);
+  temp.s4 = __spirv_ocl_u_sub_sat(x.s4, y.s4);
+  temp.s5 = __spirv_ocl_u_sub_sat(x.s5, y.s5);
+  temp.s6 = __spirv_ocl_u_sub_sat(x.s6, y.s6);
+  temp.s7 = __spirv_ocl_u_sub_sat(x.s7, y.s7);
+  temp.s8 = __spirv_ocl_u_sub_sat(x.s8, y.s8);
+  temp.s9 = __spirv_ocl_u_sub_sat(x.s9, y.s9);
+  temp.sa = __spirv_ocl_u_sub_sat(x.sa, y.sa);
+  temp.sb = __spirv_ocl_u_sub_sat(x.sb, y.sb);
+  temp.sc = __spirv_ocl_u_sub_sat(x.sc, y.sc);
+  temp.sd = __spirv_ocl_u_sub_sat(x.sd, y.sd);
+  temp.se = __spirv_ocl_u_sub_sat(x.se, y.se);
+  temp.sf = __spirv_ocl_u_sub_sat(x.sf, y.sf);
+  return temp;
+}
+
+INLINE
+char __attribute__((overloadable)) __spirv_ocl_s_sub_sat(char x, char y) {
+  short tmp = (short)x - (short)y;
+  return (char)__spirv_ocl_s_clamp(tmp, (short)CHAR_MIN, (short)CHAR_MAX);
+}
+
+INLINE
+uchar __attribute__((overloadable)) __spirv_ocl_u_sub_sat(uchar x, uchar y) { return (x <= y) ? 0 : x - y; }
+
+INLINE
+short __attribute__((overloadable)) __spirv_ocl_s_sub_sat(short x, short y) {
+  int tmp = (int)x - (int)y;
+  return (short)__spirv_ocl_s_clamp(tmp, (int)SHRT_MIN, (int)SHRT_MAX);
+}
+
+INLINE
+ushort __attribute__((overloadable)) __spirv_ocl_u_sub_sat(ushort x, ushort y) { return (x <= y) ? 0 : x - y; }
+
+INLINE
+int __attribute__((overloadable)) __spirv_ocl_s_sub_sat(int x, int y) {
+  long tmp = (long)x - (long)y;
+  return (int)__spirv_ocl_s_clamp(tmp, (long)INT_MIN, (long)INT_MAX);
+}
+
+INLINE
+uint __attribute__((overloadable)) __spirv_ocl_u_sub_sat(uint x, uint y) { return (x <= y) ? 0 : x - y; }

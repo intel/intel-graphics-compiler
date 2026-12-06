@@ -1,28 +1,10 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2023 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+============================= end_copyright_notice ===========================*/
 
 //===----------------------------------------------------------------------===//
 //
@@ -36,41 +18,28 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "Compiler/CodeGenPublic.h"
 #include "Compiler/CISACodeGen/Platform.hpp"
 #include "Compiler/CISACodeGen/helper.h"
-
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/IR/Function.h>
 #include <llvm/IR/Instruction.h>
 #include <llvm/IR/Instructions.h>
-#include <llvm/IR/IntrinsicInst.h>
-#include <llvm/IR/BasicBlock.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "Probe/Assertion.h"
 
 using namespace llvm;
 using namespace IGC;
 
 ///
-const Instruction* PayloadMapping::GetSupremumOfNonHomogeneousPart(
-    const Instruction* inst1,
-    const Instruction* inst2)
-{
-    const GenIntrinsicInst* intrinsicInst1 = dyn_cast<GenIntrinsicInst>(inst1);
-    const GenIntrinsicInst* intrinsicInst2 = dyn_cast<GenIntrinsicInst>(inst2);
+const Instruction *PayloadMapping::GetSupremumOfNonHomogeneousPart(const Instruction *inst1, const Instruction *inst2) {
+  const RTWriteIntrinsic *rtwi1 = cast_or_null<RTWriteIntrinsic>(inst1);
+  const RTWriteIntrinsic *rtwi2 = cast_or_null<RTWriteIntrinsic>(inst2);
 
-    assert(intrinsicInst1);
-    assert(intrinsicInst2);
-    assert(intrinsicInst1->getIntrinsicID() == GenISAIntrinsic::GenISA_RTWrite);
-    assert(intrinsicInst2->getIntrinsicID() == GenISAIntrinsic::GenISA_RTWrite);
+  if (rtwi1 && rtwi2) {
+    return GetSupremumOfNonHomogeneousPart_RTWrite(rtwi1, rtwi2);
+  }
 
-    switch (intrinsicInst1->getIntrinsicID())
-    {
-    case GenISAIntrinsic::GenISA_RTWrite:
-        return GetSupremumOfNonHomogeneousPart_RTWrite(inst1, inst2);
-    default:
-        assert(0); //should not be called at all for other intrinsics
-        return nullptr;
-    }
+  IGC_ASSERT(0);
+  return nullptr;
 }
-
 
 /// Helper method.
 /// compare rtwi1 and rtwi2 w.r.t. oMask
@@ -79,440 +48,417 @@ const Instruction* PayloadMapping::GetSupremumOfNonHomogeneousPart(
 /// X 2 -> return rtwi2
 /// 1 X -> return rtwi1
 /// 1 2 -> return rtwi1
-static const Instruction* CompareOnMask(
-    const RTWritIntrinsic* rtwi1,
-    const RTWritIntrinsic* rtwi2)
-{
-    if (rtwi1->hasMask() && rtwi2->hasMask())
-    {
-        return rtwi1;
-    }
-    /// rtwi1 S0 < rtwi2 S0
-    else if (!rtwi1->hasMask() && rtwi2->hasMask())
-    {
-        return rtwi2;
-    }
-    /// rtwi1 S0 > rtwi2 S0
-    else if (rtwi1->hasMask() && !rtwi2->hasMask())
-    {
-        return rtwi1;
-    }
-
+static const Instruction *CompareOnMask(const RTWriteIntrinsic *rtwi1, const RTWriteIntrinsic *rtwi2) {
+  if (rtwi1->hasMask() && rtwi2->hasMask()) {
     return rtwi1;
+  }
+  /// rtwi1 S0 < rtwi2 S0
+  else if (!rtwi1->hasMask() && rtwi2->hasMask()) {
+    return rtwi2;
+  }
+  /// rtwi1 S0 > rtwi2 S0
+  else if (rtwi1->hasMask() && !rtwi2->hasMask()) {
+    return rtwi1;
+  }
+
+  return rtwi1;
 }
 
 ///
-const Instruction* PayloadMapping::GetSupremumOfNonHomogeneousPart_RTWrite(
-    const Instruction* inst1,
-    const Instruction* inst2)
-{
-    assert(llvm::isa<llvm::RTWritIntrinsic>(inst1));
-    assert(llvm::isa<llvm::RTWritIntrinsic>(inst2));
-    ModuleMetaData* modMD = m_CodeGenContext->getModuleMetaData();
-    const RTWritIntrinsic* rtwi1 = cast<RTWritIntrinsic>(inst1);
-    const RTWritIntrinsic* rtwi2 = cast<RTWritIntrinsic>(inst2);
+const Instruction *PayloadMapping::GetSupremumOfNonHomogeneousPart_RTWrite(const RTWriteIntrinsic *rtwi1,
+                                                                           const RTWriteIntrinsic *rtwi2) {
+  ModuleMetaData *modMD = m_CodeGenContext->getModuleMetaData();
 
-    /// rtwi1 S0 == rtwi2 S0
-    if (RTWriteHasSource0Alpha(rtwi1, modMD) && RTWriteHasSource0Alpha(rtwi2, modMD))
-    {
-        return CompareOnMask(rtwi1, rtwi2);
-    }
-    /// rtwi1 X < rtwi2 S0
-    else if (!RTWriteHasSource0Alpha(rtwi1, modMD) && RTWriteHasSource0Alpha(rtwi2, modMD))
-    {
-        return CompareOnMask(rtwi2, rtwi1) == rtwi2 ? rtwi2 : nullptr;
-    }
-    /// rtwi1 S0 > rtwi2 S0
-    else if (RTWriteHasSource0Alpha(rtwi1, m_CodeGenContext->getModuleMetaData()) && !RTWriteHasSource0Alpha(rtwi2, modMD))
-    {
-        return CompareOnMask(rtwi1, rtwi2) == rtwi1 ? rtwi1 : nullptr;
-    }
+  /// rtwi1 S0 == rtwi2 S0
+  if (RTWriteHasSource0Alpha(rtwi1, modMD) && RTWriteHasSource0Alpha(rtwi2, modMD)) {
+    return CompareOnMask(rtwi1, rtwi2);
+  }
+  /// rtwi1 X < rtwi2 S0
+  else if (!RTWriteHasSource0Alpha(rtwi1, modMD) && RTWriteHasSource0Alpha(rtwi2, modMD)) {
+    return CompareOnMask(rtwi2, rtwi1) == rtwi2 ? rtwi2 : nullptr;
+  }
+  /// rtwi1 S0 > rtwi2 S0
+  else if (RTWriteHasSource0Alpha(rtwi1, m_CodeGenContext->getModuleMetaData()) &&
+           !RTWriteHasSource0Alpha(rtwi2, modMD)) {
+    return CompareOnMask(rtwi1, rtwi2) == rtwi1 ? rtwi1 : nullptr;
+  }
 
-    return nullptr;
+  return nullptr;
 }
-
 
 /// Return the 'reserved' left offset of modeled payload (in bytes).
 /// By default, homogeneous payload messages returns 0, but if one
 /// wants to model the 'reserved' part of the payload (which cannot
 /// be coalesced due to non-homogeneous) this method should handle
 /// that intrinsic and return the offset (in units of bytes).
-int PayloadMapping::GetLeftReservedOffset(const Instruction* inst, SIMDMode simdMode)
-{
-    const GenIntrinsicInst* intrinsicInst = dyn_cast<GenIntrinsicInst>(inst);
-    assert(intrinsicInst);
+int PayloadMapping::GetLeftReservedOffset(const Instruction *inst, SIMDMode simdMode) {
+  const GenIntrinsicInst *intrinsicInst = dyn_cast<GenIntrinsicInst>(inst);
+  IGC_ASSERT(intrinsicInst);
 
-    switch (intrinsicInst->getIntrinsicID())
-    {
-    case GenISAIntrinsic::GenISA_RTWrite:
-        return GetLeftReservedOffset_RTWrite(intrinsicInst, simdMode);
-    default:
-        return 0;
-    }
+  if (llvm::isa<llvm::RTWriteIntrinsic>(intrinsicInst)) {
+    return GetLeftReservedOffset_RTWrite(cast<RTWriteIntrinsic>(inst), simdMode);
+  } else if (llvm::isa<llvm::RTDualBlendSourceIntrinsic>(intrinsicInst)) {
+    return GetLeftReservedOffset_RTWrite(cast<RTDualBlendSourceIntrinsic>(inst), simdMode);
+  }
+
+  return 0;
 }
 
 ///
-int PayloadMapping::GetLeftReservedOffset_RTWrite(const Instruction* inst, SIMDMode simdMode)
-{
-    assert(llvm::isa<llvm::RTWritIntrinsic>(inst));
-    const RTWritIntrinsic* rtwi = cast<RTWritIntrinsic>(inst);
+template <typename T> int PayloadMapping::GetLeftReservedOffset_RTWrite(const T *inst, SIMDMode simdMode) {
+  int offset = 0;
 
-    int offset = 0;
+  if (inst->hasMask()) {
+    // Output mask is always fixed size regardless of SIMD mode.
+    offset += m_CodeGenContext->platform.getGRFSize();
+  }
 
-    if (rtwi->hasMask())
-    {
-        //Output mask is always fixed size (32 bytes, UW)
-        offset += 32; //256bits=1grf
+  if (RTWriteHasSource0Alpha(inst, m_CodeGenContext->getModuleMetaData())) {
+    if (m_CodeGenContext->platform.getMinDispatchMode() == SIMDMode::SIMD16) {
+      int multiplier = simdMode == SIMDMode::SIMD16 ? 1 : 2;
+      offset += m_CodeGenContext->platform.getGRFSize() * multiplier;
+      return offset;
     }
 
-    if (RTWriteHasSource0Alpha(rtwi, m_CodeGenContext->getModuleMetaData()))
-    {
-        assert(simdMode == SIMDMode::SIMD8 || simdMode == SIMDMode::SIMD16);
-        int multiplier = rtwi->getSource0Alpha()->getType()->isHalfTy() ? 1 : 2;
-        if (simdMode == SIMDMode::SIMD8)
-        {
-            offset += 32; //always 1GRF, regardless of HF
-        }
-        else if (simdMode == SIMDMode::SIMD16)
-        {
-            offset += 32 * multiplier; // 2GRFs normal precision, 1GRF HF precision
-        }
+    IGC_ASSERT(simdMode == SIMDMode::SIMD8 || simdMode == SIMDMode::SIMD16);
+    int multiplier = inst->getSource0Alpha()->getType()->isHalfTy() ? 1 : 2;
+    if (simdMode == SIMDMode::SIMD8) {
+      offset += m_CodeGenContext->platform.getGRFSize(); // always 1GRF, regardless of HF
+    } else if (simdMode == SIMDMode::SIMD16) {
+      offset += m_CodeGenContext->platform.getGRFSize() * multiplier; // 2GRFs normal precision, 1GRF HF precision
     }
+  }
 
-    return offset;
+  return offset;
 }
 
 ///
-int PayloadMapping::GetRightReservedOffset(const Instruction* inst, SIMDMode simdMode)
-{
-    const GenIntrinsicInst* intrinsicInst = dyn_cast<GenIntrinsicInst>(inst);
-    assert(intrinsicInst);
+int PayloadMapping::GetRightReservedOffset(const Instruction *inst, SIMDMode simdMode) {
+  const GenIntrinsicInst *intrinsicInst = dyn_cast<GenIntrinsicInst>(inst);
+  IGC_ASSERT(intrinsicInst);
 
-    switch (intrinsicInst->getIntrinsicID())
-    {
-    case GenISAIntrinsic::GenISA_RTWrite:
-        return GetRightReservedOffset_RTWrite(intrinsicInst, simdMode);
-    default:
-        return 0;
-    }
+  if (llvm::isa<llvm::RTWriteIntrinsic>(intrinsicInst)) {
+    return GetRightReservedOffset_RTWrite(cast<RTWriteIntrinsic>(inst), simdMode);
+  } else if (llvm::isa<llvm::RTDualBlendSourceIntrinsic>(intrinsicInst)) {
+    return GetRightReservedOffset_RTWrite(cast<RTDualBlendSourceIntrinsic>(inst), simdMode);
+  }
+
+  return 0;
 }
 
-int PayloadMapping::GetRightReservedOffset_RTWrite(const Instruction* inst, SIMDMode simdMode)
-{
-    assert(llvm::isa<llvm::RTWritIntrinsic>(inst));
-    const RTWritIntrinsic* rtwi = cast<RTWritIntrinsic>(inst);
+template <typename T> int PayloadMapping::GetRightReservedOffset_RTWrite(const T *inst, SIMDMode simdMode) {
+  int offset = 0;
 
-    int offset = 0;
+  if (inst->hasStencil()) {
+    IGC_ASSERT(m_CodeGenContext->platform.supportsStencil(simdMode));
+    offset += m_CodeGenContext->platform.getGRFSize();
+  }
 
-    if (rtwi->hasStencil())
-    {
-        //Must not be set in simd16 mode.
-        assert(simdMode == SIMDMode::SIMD8);
-        offset += 32; //256bits=1grf
+  if (inst->hasDepth()) {
+    if (m_CodeGenContext->platform.getMinDispatchMode() == SIMDMode::SIMD16) {
+      int multiplier = simdMode == SIMDMode::SIMD16 ? 1 : 2;
+      offset += m_CodeGenContext->platform.getGRFSize() * multiplier;
+      return offset;
     }
 
-    if (rtwi->hasDepth())
-    {
-        assert(simdMode == SIMDMode::SIMD8 || simdMode == SIMDMode::SIMD16);
+    IGC_ASSERT(simdMode == SIMDMode::SIMD8 || simdMode == SIMDMode::SIMD16);
 
-        //Depth always has normal precision, regardless of the rest of the fields.
-        if (simdMode == SIMDMode::SIMD8)
-        {
-            offset += 32; //always 1GRF, 256 bytes
-        }
-        else if (simdMode == SIMDMode::SIMD16)
-        {
-            offset += 64; // 2GRFs normal precision
-        }
+    // Depth always has normal precision, regardless of the rest of the fields.
+    if (simdMode == SIMDMode::SIMD8) {
+      offset += m_CodeGenContext->platform.getGRFSize(); // always 1GRF, 32 bytes
+    } else if (simdMode == SIMDMode::SIMD16) {
+      offset += m_CodeGenContext->platform.getGRFSize() * 2; // 2GRFs normal precision, 64 bytes
     }
+  }
 
-    return offset;
+  return offset;
 }
 
 /// Returns true if a given intrinsic (and its specific configuration) will produce
 /// non-homogeneous payload (the one in which some elements are not 'expanded' with simd mode)
 /// e.g. RT writes with oMask
-bool PayloadMapping::HasNonHomogeneousPayloadElements(const Instruction* inst)
-{
-    const GenIntrinsicInst* intrinsicInst = dyn_cast<GenIntrinsicInst>(inst);
-    assert(intrinsicInst);
+bool PayloadMapping::HasNonHomogeneousPayloadElements(const Instruction *inst) {
+  const GenIntrinsicInst *intrinsicInst = dyn_cast<GenIntrinsicInst>(inst);
+  IGC_ASSERT(intrinsicInst);
 
-    switch (intrinsicInst->getIntrinsicID())
-    {
-    case GenISAIntrinsic::GenISA_RTWrite:
-        return HasNonHomogeneousPayloadElements_RTWrite(intrinsicInst);
-    default:
-        return false;
-    }
+  if (llvm::isa<llvm::RTWriteIntrinsic>(intrinsicInst)) {
+    return HasNonHomogeneousPayloadElements_RTWrite(cast<RTWriteIntrinsic>(inst));
+  } else if (llvm::isa<llvm::RTDualBlendSourceIntrinsic>(intrinsicInst)) {
+    return HasNonHomogeneousPayloadElements_RTWrite(cast<RTDualBlendSourceIntrinsic>(inst));
+  }
 
+  return false;
 }
 
 ///
-bool PayloadMapping::HasNonHomogeneousPayloadElements_RTWrite(const Instruction* inst)
-{
-    assert(llvm::isa<llvm::RTWritIntrinsic>(inst));
-    const RTWritIntrinsic* rtwi = cast<RTWritIntrinsic>(inst);
+template <typename T> bool PayloadMapping::HasNonHomogeneousPayloadElements_RTWrite(const T *inst) {
+  if (inst->hasMask()) {
+    return true;
+  }
+  if (RTWriteHasSource0Alpha(inst, m_CodeGenContext->getModuleMetaData())) {
+    return true;
+  }
+  if (inst->hasDepth()) {
+    return true;
+  }
+  if (inst->hasStencil()) {
+    return true;
+  }
 
-    if (rtwi->hasMask())
-    {
-        return true;
-    }
-    if (RTWriteHasSource0Alpha(rtwi, m_CodeGenContext->getModuleMetaData()))
-    {
-        return true;
-    }
-    if (rtwi->hasDepth())
-    {
-        return true;
-    }
-    if (rtwi->hasStencil())
-    {
-        return true;
-    }
-
-    return false;
+  return false;
 }
 
 /// \brief
-bool PayloadMapping::IsUndefOrZeroImmediate(const Value* value)
-{
-    if (llvm::isa<llvm::UndefValue>(value))
-    {
-        return true;
-    }
+bool PayloadMapping::IsUndefOrZeroImmediate(const Value *value) {
+  if (llvm::isa<llvm::UndefValue>(value)) {
+    return true;
+  }
 
-    if (const llvm::ConstantInt * CInt = llvm::dyn_cast<llvm::ConstantInt>(value)) {
-        if (CInt->getZExtValue() == 0) {
-            return true;
-        }
+  if (const llvm::ConstantInt *CInt = llvm::dyn_cast<llvm::ConstantInt>(value)) {
+    if (CInt->getZExtValue() == 0) {
+      return true;
     }
+  }
 
-    if (const llvm::ConstantFP * CFP = llvm::dyn_cast<llvm::ConstantFP>(value))
-    {
-        APInt api = CFP->getValueAPF().bitcastToAPInt();
-        if (api.getZExtValue() == 0)
-        {
-            return true;
-        }
+  if (const llvm::ConstantFP *CFP = llvm::dyn_cast<llvm::ConstantFP>(value)) {
+    APInt api = CFP->getValueAPF().bitcastToAPInt();
+    if (api.getZExtValue() == 0) {
+      return true;
     }
-    return false;
+  }
+  return false;
 }
 
 /// Return the number of payload elements that this instruction will
 /// generate.
-uint PayloadMapping::GetNumPayloadElements(const Instruction* inst)
-{
-    const GenIntrinsicInst* intrinsicInst = dyn_cast<GenIntrinsicInst>(inst);
-    assert(intrinsicInst);
-    if (const SampleIntrinsic * sampleInst = dyn_cast<SampleIntrinsic>(inst))
-    {
-        return GetNumPayloadElements_Sample(sampleInst);
-    }
-    else if (const SamplerLoadIntrinsic * sampleInst = dyn_cast<SamplerLoadIntrinsic>(inst))
-    {
-        return GetNumPayloadElements_LDMS(sampleInst);
-    }
+uint PayloadMapping::GetNumPayloadElements(const Instruction *inst) {
+  const GenIntrinsicInst *intrinsicInst = dyn_cast<GenIntrinsicInst>(inst);
+  IGC_ASSERT(intrinsicInst);
+  if (const SampleIntrinsic *sampleInst = dyn_cast<SampleIntrinsic>(inst)) {
+    return GetNumPayloadElements_Sample(sampleInst);
+  } else if (const SamplerLoadIntrinsic *sampleInst = dyn_cast<SamplerLoadIntrinsic>(inst)) {
+    return GetNumPayloadElements_LDMS(sampleInst);
+  }
 
-    switch (intrinsicInst->getIntrinsicID())
-    {
-    case GenISAIntrinsic::GenISA_URBWrite:
-        return GetNumPayloadElements_URBWrite(intrinsicInst);
-    case GenISAIntrinsic::GenISA_RTWrite:
-        return GetNumPayloadElements_RTWrite(intrinsicInst);
-    default:
-        break;
-    }
+  if (llvm::isa<llvm::AtomicTypedIntrinsic>(intrinsicInst)) {
+    return GetNumPayloadElements_AtomicTyped(intrinsicInst);
+  }
 
-    assert(0);
-    return 0;
+  if (isURBWriteIntrinsic(intrinsicInst)) {
+    return GetNumPayloadElements_URBWrite(intrinsicInst);
+  } else if (llvm::isa<llvm::RTWriteIntrinsic>(intrinsicInst)) {
+    return GetNumPayloadElements_RTWrite(intrinsicInst);
+  } else if (llvm::isa<llvm::RTDualBlendSourceIntrinsic>(intrinsicInst)) {
+    return GetNumPayloadElements_DSRTWrite(intrinsicInst);
+  }
+
+  IGC_ASSERT(0);
+  return 0;
 }
 
 /// \brief
-uint PayloadMapping::GetNumPayloadElements_LDMS(const GenIntrinsicInst* inst)
-{
-    const uint numOperands = inst->getNumOperands();
+uint PayloadMapping::GetNumPayloadElements_LDMS(const GenIntrinsicInst *inst) {
+  const uint numOperands = inst->getNumOperands();
 
-    //Subtract the offsets, and texture resource, lod to get
-    //the number of texture coordinates and index to texture source
-    uint numSources = numOperands - 5;
+  // Subtract the offsets, and texture resource, lod to get
+  // the number of texture coordinates and index to texture source
+  uint numSources = numOperands - 6;
 
-    for (uint i = numSources - 1; i > 0; i--)
-    {
-        if (IsUndefOrZeroImmediate(inst->getOperand(i)))
-        {
-            numSources--;
-        }
-        else
-        {
-            break;
-        }
+  for (uint i = numSources - 1; i > 0; i--) {
+    if (IsUndefOrZeroImmediate(inst->getOperand(i))) {
+      numSources--;
+    } else {
+      break;
     }
+  }
 
-    return numSources;
+  return numSources;
 }
 
 /// \brief Adjusts the number of sources for a sampler, based on a sampler type.
-void PayloadMapping::ValidateNumberofSources(EOPCODE opCode, uint& numberofSrcs)
-{
-    switch (opCode)
-    {
-    case llvm_sample_dptr:
-    {
-        switch (numberofSrcs)
-        {
-        case 1:
-            numberofSrcs++;
-        case 2:
-            numberofSrcs++;
-            break;
-        case 5:
-            numberofSrcs++;
-            break;
-        case 8:
-            numberofSrcs++;
-            break;
-        }
+void PayloadMapping::ValidateNumberofSources(EOPCODE opCode, bool isCube, uint &numberofSrcs) {
+  switch (opCode) {
+  case llvm_sampleptr:
+  case llvm_sample_killpix:
+  case llvm_lodptr: {
+    if (m_CodeGenContext->platform.getWATable().Wa_14012688258 && isCube) {
+      numberofSrcs = numberofSrcs >= 3 ? numberofSrcs : 3;
     }
-    break;
-    case llvm_sample_dcptr:
-    {
-        switch (numberofSrcs)
-        {
-        case 2:
-            numberofSrcs++;
-        case 3:
-            numberofSrcs++;
-            break;
-        case 5:
-            numberofSrcs++;
-        case 6:
-            numberofSrcs++;
-            break;
-        case 8:
-            numberofSrcs++;
-        case 9:
-            numberofSrcs++;
-            break;
-        }
-    }
-    break;
-    case llvm_sample_bptr:
-    case llvm_sample_cptr:
-    case llvm_sample_lptr:
-    {
-        switch (numberofSrcs)
-        {
-        case 1:
-            numberofSrcs++;
-            break;
-        }
-    }
-    break;
-    case llvm_sample_lcptr:
-    case llvm_sample_bcptr:
-    {
-        switch (numberofSrcs)
-        {
-        case 1:
-            numberofSrcs++;
-        case 2:
-            numberofSrcs++;
-            break;
-        }
-    }
-    break;
-    default:
-        break;
+  } break;
+
+  case llvm_sample_bptr:
+  case llvm_sample_cptr:
+  case llvm_sample_lptr: {
+    if (m_CodeGenContext->platform.getWATable().Wa_14012688258 && isCube) {
+      numberofSrcs = numberofSrcs >= 4 ? numberofSrcs : 4;
     }
 
+    switch (numberofSrcs) {
+    case 1:
+      numberofSrcs++;
+      break;
+    }
+  } break;
+
+  case llvm_sample_dptr: {
+    if (m_CodeGenContext->platform.getWATable().Wa_14012688258 && isCube) {
+      numberofSrcs = numberofSrcs >= 7 ? numberofSrcs : 7;
+    }
+
+    switch (numberofSrcs) {
+    case 1:
+      numberofSrcs++;
+      [[fallthrough]];
+    case 2:
+      numberofSrcs++;
+      break;
+    case 5:
+      numberofSrcs++;
+      break;
+    case 8:
+      if (!m_CodeGenContext->platform.supports3DAndCubeSampleD()) {
+        break;
+      }
+      numberofSrcs++;
+      break;
+    }
+  } break;
+  case llvm_sample_dcptr: {
+    if (m_CodeGenContext->platform.getWATable().Wa_14012688258 && isCube) {
+      numberofSrcs = numberofSrcs >= 8 ? numberofSrcs : 8;
+    }
+
+    switch (numberofSrcs) {
+    case 2:
+      numberofSrcs++;
+      [[fallthrough]];
+    case 3:
+      numberofSrcs++;
+      break;
+    case 5:
+      numberofSrcs++;
+      [[fallthrough]];
+    case 6:
+      numberofSrcs++;
+      break;
+    case 8:
+      numberofSrcs++;
+      [[fallthrough]];
+    case 9:
+      numberofSrcs++;
+      break;
+    }
+  } break;
+
+  case llvm_sample_lcptr:
+  case llvm_sample_bcptr: {
+    if (m_CodeGenContext->platform.getWATable().Wa_14012688258 && isCube) {
+      numberofSrcs = numberofSrcs >= 5 ? numberofSrcs : 5;
+    }
+
+    switch (numberofSrcs) {
+    case 1:
+      numberofSrcs++;
+      [[fallthrough]];
+    case 2:
+      numberofSrcs++;
+      break;
+    }
+  } break;
+  default:
+    break;
+  }
 }
 
 /// \brief Provides the total number of payload elements for a sample.
 ///
 /// Does not consider 'peeling' of the first element for split-send.
 /// The peeling itself is supposed to be done by a wrapper method.
-uint PayloadMapping::GetNonAdjustedNumPayloadElements_Sample(const SampleIntrinsic* inst)
-{
-    const unsigned int  numOperands = inst->getNumOperands();
-    unsigned int numSources = numOperands - 6;
+uint PayloadMapping::GetNonAdjustedNumPayloadElements_Sample(const SampleIntrinsic *inst) {
+  const unsigned int numOperands = inst->getNumOperands();
+  unsigned int numSources = numOperands - 7;
 
-    if (inst->IsLODInst())
-    {
-        //Subtract resource and sampler sources to get
-        //the number of texture coordinates and index to texture source
-        numSources = numOperands - 3;
+  if (inst->IsLODInst()) {
+    // Subtract resource and sampler sources to get
+    // the number of texture coordinates and index to texture source
+    numSources = numOperands - 4;
+  }
+
+  // Check for valid number of sources from the end of the list
+  for (uint i = (numSources - 1); i >= 1; i--) {
+    if (IsUndefOrZeroImmediate(inst->getOperand(i))) {
+      numSources--;
+    } else {
+      break;
     }
+  }
 
-    //Check for valid number of sources from the end of the list
-    for (uint i = (numSources - 1); i >= 1; i--)
-    {
-        if (IsUndefOrZeroImmediate(inst->getOperand(i)))
-        {
-            numSources--;
-        }
-        else
-        {
-            break;
-        }
-    }
+  // temp solution to send valid sources but having 0 as their values.
+  EOPCODE opCode = GetOpCode(inst);
+  // TODO: Remove the following shader type check once all adapters support
+  // opaque pointers.
+  RESOURCE_DIMENSION_TYPE textureType = inst->getTextureDimType();
+  bool isCube = (textureType == RESOURCE_DIMENSION_TYPE::DIM_CUBE_TYPE ||
+                 textureType == RESOURCE_DIMENSION_TYPE::DIM_CUBE_ARRAY_TYPE);
+  ValidateNumberofSources(opCode, isCube, numSources);
 
-    //temp solution to send valid sources but having 0 as their values.
-    EOPCODE opCode = GetOpCode(inst);
-    ValidateNumberofSources(opCode, numSources);
+  if (IsZeroLOD(inst)) {
+    numSources--;
+  }
 
-    if (IsZeroLOD(inst))
-    {
-        numSources--;
-    }
-
-    return numSources;
+  return numSources;
 }
 
 /// \brief Gets the adjusted number of payload elements for sampler.
 ///
 /// Whether to peel is determined by the target GEN architecture.
-uint PayloadMapping::GetNumPayloadElements_Sample(const SampleIntrinsic* inst)
-{
-    unsigned int numSources = GetNonAdjustedNumPayloadElements_Sample(inst);
-    return numSources;
+uint PayloadMapping::GetNumPayloadElements_Sample(const SampleIntrinsic *inst) {
+  unsigned int numSources = GetNonAdjustedNumPayloadElements_Sample(inst);
+  return numSources;
 }
 
 /// \brief Determines whether sample instruction has LOD of zero
-bool PayloadMapping::IsZeroLOD(const SampleIntrinsic* inst)
-{
-    const CPlatform& platform = m_CodeGenContext->platform;
+bool PayloadMapping::IsZeroLOD(const SampleIntrinsic *inst) {
+  const CPlatform &platform = m_CodeGenContext->platform;
 
-    if (platform.supportSampleAndLd_lz())
-    {
-        if (const SampleIntrinsic * sampleInst = dyn_cast<SampleIntrinsic>(inst))
-        {
-            return sampleInst->ZeroLOD();
-        }
+  if (!platform.WaDisableSampleLz()) {
+    if (const SampleIntrinsic *sampleInst = dyn_cast<SampleIntrinsic>(inst)) {
+      return sampleInst->ZeroLOD();
     }
-    return false;
+  }
+  return false;
 }
 
 ///
-uint PayloadMapping::GetNumPayloadElements_URBWrite(const GenIntrinsicInst* inst)
-{
+uint PayloadMapping::GetNumPayloadElements_URBWrite(const GenIntrinsicInst *inst) {
 
-    //FIXME: this was copied from EmitPass::emitURBWrite.
-    //find a way to unify this, so not to cause sudden troubles if it is
-    //modified there
+  // FIXME: this was copied from EmitPass::emitURBWrite.
+  // find a way to unify this, so not to cause sudden troubles if it is
+  // modified there
 
-    uint size = 0;
-    if (llvm::isa<llvm::ConstantInt>(inst->getOperand(1)))
-    {
-        uint mask = (uint)llvm::cast<llvm::ConstantInt>(inst->getOperand(1))->getZExtValue();
-        size = iSTD::bsr(mask) + 1;
+  auto GetSize = [](auto inst) -> uint {
+    uint size = 0u;
+    llvm::Value *maskVal = inst->getMask();
+    if (llvm::isa<llvm::ConstantInt>(maskVal)) {
+      uint mask = static_cast<uint>(llvm::cast<llvm::ConstantInt>(maskVal)->getZExtValue());
+      size = iSTD::bsr(mask) + 1u;
+    } else {
+      // All defined elements will be send - we don't know which are masked out.
+      constexpr uint numVals = std::remove_pointer_t<decltype(inst)>::scNumVals;
+      for (uint i = 0; i < numVals; i++) {
+        if (llvm::isa<llvm::UndefValue>(inst->getValue(i))) {
+          continue;
+        }
+        size = i + 1u;
+      }
     }
-    else
-    {
-        // All 4 elements will be send - we don't know which are masked out.
-        size = 4;
-    }
-
     return size;
+  };
+
+  uint size = llvm::isa<UrbWriteIntrinsic>(inst) ? GetSize(llvm::cast<UrbWriteIntrinsic>(inst)) :
+                                                   0u;
+
+  return size;
 }
 
 /// \brief Returns the number of homogeneous slots in payload.
@@ -521,138 +467,185 @@ uint PayloadMapping::GetNumPayloadElements_URBWrite(const GenIntrinsicInst* inst
 /// Only [R G B A] part forms the homogeneous sequence. (Though one can
 /// also include s0Alpha in the homogeneous part if oM is not present, but that
 /// seemed not to give good results in terms of coalescing efficiency).
-uint PayloadMapping::GetNumPayloadElements_RTWrite(const GenIntrinsicInst* inst)
-{
-    const int numElements = 4; //4 colors, always form homogeneous 'part'.
-    return numElements;
+uint PayloadMapping::GetNumPayloadElements_RTWrite(const GenIntrinsicInst *inst) {
+  const int numElements = 4; // 4 colors, always form homogeneous 'part'.
+  return numElements;
+}
+
+uint PayloadMapping::GetNumPayloadElements_AtomicTyped(const GenIntrinsicInst *inst) {
+  const int numElements = 3; // xyz coordinate.
+  return numElements;
 }
 
 ///
-Value* PayloadMapping::GetPayloadElementToValueMapping_URBWrite(const GenIntrinsicInst* inst, uint index)
-{
-    //First 3 operands are immediates with specific meaning (not part of payload)
-    return inst->getOperand(index + 2);
+Value *PayloadMapping::GetPayloadElementToValueMapping_URBWrite(const GenIntrinsicInst *inst, uint index) {
+  // First 3 operands are immediates with specific meaning (not part of payload)
+  return inst->getOperand(index + 2);
 }
 
 /// \brief Gets non-adjusted mapping from the payload element index to intrinsic value(argument) index.
 ///
 /// Peeling is not applied here.
-uint PayloadMapping::GetNonAdjustedPayloadElementIndexToValueIndexMapping_sample(
-    const SampleIntrinsic* inst, uint index)
-{
-    const bool zeroLOD = IsZeroLOD(inst);
-    uint startIndex = zeroLOD ? 1 : 0;
+uint PayloadMapping::GetNonAdjustedPayloadElementIndexToValueIndexMapping_sample(const SampleIntrinsic *inst,
+                                                                                 uint index) {
+  const bool zeroLOD = IsZeroLOD(inst);
+  uint startIndex = zeroLOD ? 1 : 0;
 
-    GenISAIntrinsic::ID IID = inst->getIntrinsicID();
-    //Here we want to get 'C', but to skip 'L'.
-    // C L ...
-    if (!(zeroLOD &&
-        index == 0 &&
-        IID == GenISAIntrinsic::GenISA_sampleLCptr))
-    {
-        index = index + startIndex;
-    }
+  GenISAIntrinsic::ID IID = inst->getIntrinsicID();
+  // Here we want to get 'C', but to skip 'L'.
+  //  C L ...
+  if (!(zeroLOD && index == 0 && IID == GenISAIntrinsic::GenISA_sampleLCptr)) {
+    index = index + startIndex;
+  }
 
-    return index;
+  return index;
 }
 
 /// \brief Gets payload element index to value mapping, adjusted with splitting decision(peeling).
-Value* PayloadMapping::GetPayloadElementToValueMapping_sample(const SampleIntrinsic* inst, const uint index)
-{
-    uint valueIndex = GetNonAdjustedPayloadElementIndexToValueIndexMapping_sample(inst, index);
-    return inst->getOperand(valueIndex);
+Value *PayloadMapping::GetPayloadElementToValueMapping_sample(const SampleIntrinsic *inst, const uint index) {
+  uint valueIndex = GetNonAdjustedPayloadElementIndexToValueIndexMapping_sample(inst, index);
+  return inst->getOperand(valueIndex);
+}
+
+/// \brief Gets payload element index to value mapping, adjusted with splitting decision(peeling).
+Value *PayloadMapping::GetPayloadElementToValueMapping_AtomicTyped(const AtomicTypedIntrinsic *inst, const uint index) {
+  return inst->getOperand(index + 1);
 }
 
 /// \brief Gets payload element index to value mapping for RT writes.
-Value* PayloadMapping::GetPayloadElementToValueMapping_RTWrite(const GenIntrinsicInst* inst, const uint index)
-{
-    //s0Alpha oM[R G B A] sZ oS
-    assert(index < GetNumPayloadElements(inst));
-    assert(llvm::isa<llvm::RTWritIntrinsic>(inst));
-    const RTWritIntrinsic* rtwi = cast<RTWritIntrinsic>(inst);
-
-    if (index < 4)
-    {
-        switch (index)
-        {
-        case 0: return rtwi->getRed();
-        case 1: return rtwi->getGreen();
-        case 2: return rtwi->getBlue();
-        case 3: return rtwi->getAlpha();
-        }
+Value *PayloadMapping::GetPayloadElementToValueMapping_RTWrite(const GenIntrinsicInst *inst, const uint index) {
+  // s0Alpha oM[R G B A] sZ oS
+  IGC_ASSERT(index < GetNumPayloadElements(inst));
+  const RTWriteIntrinsic *rtwi = cast_or_null<RTWriteIntrinsic>(inst);
+  IGC_ASSERT(rtwi);
+  if (index < 4) {
+    switch (index) {
+    case 0:
+      return rtwi->getRed();
+    case 1:
+      return rtwi->getGreen();
+    case 2:
+      return rtwi->getBlue();
+    case 3:
+      return rtwi->getAlpha();
     }
+  }
 
-    return nullptr;
+  return nullptr;
 }
 
-Value* PayloadMapping::GetPayloadElementToValueMapping_LDMS(const SamplerLoadIntrinsic* inst, const uint index)
-{
-    uint valueIndex = index;
+Value *PayloadMapping::GetPayloadElementToValueMapping_LDMS(const SamplerLoadIntrinsic *inst, const uint index) {
+  uint valueIndex = index;
 
-    return inst->getOperand(valueIndex);
+  return inst->getOperand(valueIndex);
 }
 
+Value *PayloadMapping::GetPayloadElementToValueMapping(const Instruction *inst, uint index) {
+  IGC_ASSERT(index < GetNumPayloadElements(inst));
 
-Value* PayloadMapping::GetPayloadElementToValueMapping(const Instruction* inst, uint index)
-{
-    assert(index < GetNumPayloadElements(inst));
+  const llvm::GenIntrinsicInst *intrinsicInst = dyn_cast<GenIntrinsicInst>(inst);
+  IGC_ASSERT(intrinsicInst);
 
-    const llvm::GenIntrinsicInst* intrinsicInst = dyn_cast<GenIntrinsicInst>(inst);
-    assert(intrinsicInst);
+  std::pair<const llvm::Instruction *, uint> instIndexPair(inst, index);
 
-    std::pair<const llvm::Instruction*, uint> instIndexPair(inst, index);
+  PayloadMappingCache::iterator cachedValue = m_PayloadMappingCache.find(instIndexPair);
+  if (cachedValue != m_PayloadMappingCache.end()) {
+    return cachedValue->second;
+  }
 
-    PayloadMappingCache::iterator cachedValue = m_PayloadMappingCache.find(instIndexPair);
-    if (cachedValue != m_PayloadMappingCache.end())
-    {
-        return cachedValue->second;
-    }
+  Value *payloadValue = nullptr;
 
-    Value* payloadValue = nullptr;
+  if (const SampleIntrinsic *sampleInst = dyn_cast<SampleIntrinsic>(inst)) {
+    payloadValue = GetPayloadElementToValueMapping_sample(sampleInst, index);
+    IGC_ASSERT(payloadValue != nullptr);
+    m_PayloadMappingCache.insert(
+        std::pair<std::pair<const llvm::Instruction *, uint>, Value *>(instIndexPair, payloadValue));
+    return payloadValue;
+  } else if (const SamplerLoadIntrinsic *sampleInst = dyn_cast<SamplerLoadIntrinsic>(inst)) {
+    payloadValue = GetPayloadElementToValueMapping_LDMS(sampleInst, index);
+    IGC_ASSERT(payloadValue != nullptr);
+    m_PayloadMappingCache.insert(
+        std::pair<std::pair<const llvm::Instruction *, uint>, Value *>(instIndexPair, payloadValue));
+    return payloadValue;
+  }
 
-    if (const SampleIntrinsic * sampleInst = dyn_cast<SampleIntrinsic>(inst))
-    {
-        payloadValue = GetPayloadElementToValueMapping_sample(sampleInst, index);
-        assert(payloadValue != nullptr);
-        m_PayloadMappingCache.insert(std::pair<std::pair<const llvm::Instruction*, uint>, Value*>(instIndexPair, payloadValue));
-        return payloadValue;
-    }
-    else if (const SamplerLoadIntrinsic * sampleInst = dyn_cast<SamplerLoadIntrinsic>(inst))
-    {
-        payloadValue = GetPayloadElementToValueMapping_LDMS(sampleInst, index);
-        assert(payloadValue != nullptr);
-        m_PayloadMappingCache.insert(std::pair<std::pair<const llvm::Instruction*, uint>, Value*>(instIndexPair, payloadValue));
-        return payloadValue;
-    }
+  if (const AtomicTypedIntrinsic *atomicInst = dyn_cast<AtomicTypedIntrinsic>(inst)) {
+    payloadValue = GetPayloadElementToValueMapping_AtomicTyped(atomicInst, index);
+    IGC_ASSERT(payloadValue != nullptr);
+    m_PayloadMappingCache.insert(
+        std::pair<std::pair<const llvm::Instruction *, uint>, Value *>(instIndexPair, payloadValue));
+    return payloadValue;
+  }
 
+  if (isURBWriteIntrinsic(intrinsicInst)) {
+    payloadValue = GetPayloadElementToValueMapping_URBWrite(intrinsicInst, index);
+    IGC_ASSERT(payloadValue != nullptr);
+    m_PayloadMappingCache.insert(
+        std::pair<std::pair<const llvm::Instruction *, uint>, Value *>(instIndexPair, payloadValue));
+    return payloadValue;
+  } else if (llvm::isa<llvm::RTWriteIntrinsic>(intrinsicInst)) {
+    payloadValue = GetPayloadElementToValueMapping_RTWrite(intrinsicInst, index);
+    IGC_ASSERT(payloadValue != nullptr);
+    m_PayloadMappingCache.insert(
+        std::pair<std::pair<const llvm::Instruction *, uint>, Value *>(instIndexPair, payloadValue));
+    return payloadValue;
+  } else if (llvm::isa<llvm::RTDualBlendSourceIntrinsic>(intrinsicInst)) {
+    payloadValue = GetPayloadElementToValueMapping_DSRTWrite(intrinsicInst, index);
+    IGC_ASSERT(payloadValue != nullptr);
+    m_PayloadMappingCache.insert(
+        std::pair<std::pair<const llvm::Instruction *, uint>, Value *>(instIndexPair, payloadValue));
+    return payloadValue;
+  }
 
-    switch (intrinsicInst->getIntrinsicID())
-    {
-    case GenISAIntrinsic::GenISA_URBWrite:
-        payloadValue = GetPayloadElementToValueMapping_URBWrite(intrinsicInst, index);
-        assert(payloadValue != nullptr);
-        m_PayloadMappingCache.insert(std::pair<std::pair<const llvm::Instruction*, uint>, Value*>(instIndexPair, payloadValue));
-        return payloadValue;
-    case GenISAIntrinsic::GenISA_RTWrite:
-        payloadValue = GetPayloadElementToValueMapping_RTWrite(intrinsicInst, index);
-        assert(payloadValue != nullptr);
-        m_PayloadMappingCache.insert(std::pair<std::pair<const llvm::Instruction*, uint>, Value*>(instIndexPair, payloadValue));
-        return payloadValue;
-    default:
-        break;
-    }
-
-    assert(0);
-    return NULL;
+  IGC_ASSERT(0);
+  return NULL;
 }
 
 /// \brief Determines whether the payload is being split by peeling the first element.
-bool PayloadMapping::DoPeelFirstElement(const Instruction* inst)
-{
-    if (dyn_cast<SamplerLoadIntrinsic>(inst))
-    {
-        return true;
-    }
+bool PayloadMapping::DoPeelFirstElement(const Instruction *inst) {
+  if (dyn_cast<SamplerLoadIntrinsic>(inst)) {
+    return true;
+  }
 
-    return false;
+  return false;
+}
+
+/// \brief Returns the number of homogeneous slots in dual-source payload.
+///
+/// dual-source RT write complete format: oM [R0 G0 B0 A0 R1 G1 B1 A1] sZ oS
+/// Only [R0 G0 B0 A0 R1 G1 B1 A1] part forms the homogeneous sequence.
+uint PayloadMapping::GetNumPayloadElements_DSRTWrite(const GenIntrinsicInst *inst) {
+  IGC_ASSERT(llvm::isa<llvm::RTDualBlendSourceIntrinsic>(inst));
+  return 8; // 8 colors, always form homogeneous 'part'.
+}
+
+/// \brief Gets payload element index to value mapping for dual-source RT writes.
+Value *PayloadMapping::GetPayloadElementToValueMapping_DSRTWrite(const GenIntrinsicInst *inst, const uint index) {
+  // oM [R0 G0 B0 A0 R1 G1 B1 A1] sZ oS
+  IGC_ASSERT(index < GetNumPayloadElements(inst));
+  const RTDualBlendSourceIntrinsic *dsrtwi = cast_or_null<RTDualBlendSourceIntrinsic>(inst);
+  IGC_ASSERT(dsrtwi);
+
+  if (index < 8) {
+    switch (index) {
+    case 0:
+      return dsrtwi->getRed0();
+    case 1:
+      return dsrtwi->getGreen0();
+    case 2:
+      return dsrtwi->getBlue0();
+    case 3:
+      return dsrtwi->getAlpha0();
+    case 4:
+      return dsrtwi->getRed1();
+    case 5:
+      return dsrtwi->getGreen1();
+    case 6:
+      return dsrtwi->getBlue1();
+    case 7:
+      return dsrtwi->getAlpha1();
+    }
+  }
+
+  return nullptr;
 }

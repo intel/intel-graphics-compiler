@@ -1,28 +1,10 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+============================= end_copyright_notice ===========================*/
 
 #pragma once
 
@@ -30,17 +12,16 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "cif/common/id.h"
 
 #include "ocl_igc_interface/platform.h"
+#include "OCLAPI/oclapi.h"
 
-#define COPY_VAL(INTEFACE_VAL_NAME, SRC_VAL_NAME)                              \
-  dst.Set##INTEFACE_VAL_NAME(src.SRC_VAL_NAME)
+#define COPY_VAL(INTEFACE_VAL_NAME, SRC_VAL_NAME) dst.Set##INTEFACE_VAL_NAME(src.SRC_VAL_NAME)
 #define COPY_VAL_E(VAL_NAME) dst.Set##VAL_NAME(src.e##VAL_NAME)
 #define COPY_VAL_EXACT(VAL_NAME) dst.Set##VAL_NAME(src.VAL_NAME)
 
 namespace IGC {
 namespace PlatformHelper {
 template <CIF::Version_t Ver, typename SrcStructT>
-inline void PopulateInterfaceWith(IGC::Platform<Ver> &dst,
-                                   const SrcStructT &src) {
+OCL_API_CALL inline void PopulateInterfaceWith(IGC::Platform<Ver> &dst, const SrcStructT &src) {
   COPY_VAL_E(ProductFamily);
   COPY_VAL_E(PCHProductFamily);
   COPY_VAL_E(DisplayCoreFamily);
@@ -52,12 +33,21 @@ inline void PopulateInterfaceWith(IGC::Platform<Ver> &dst,
   COPY_VAL(RevId_PCH, usRevId_PCH);
   COPY_VAL_E(GTType);
 }
+
+template <typename SrcStructT>
+OCL_API_CALL inline void PopulateInterfaceWith(IGC::Platform<2> &dst, const SrcStructT &src) {
+  PopulateInterfaceWith<1>(dst, src);
+  // Below COPY_VALs are not valid. NEO will populate *BlockID values
+  // by calling the setters directly
+  // COPY_VAL(RenderBlockID, sRenderBlockID.Value);
+  // COPY_VAL(MediaBlockID, sMediaBlockID.Value);
+  // COPY_VAL(DisplayBlockID, sDisplayBlockID.Value);
 }
+} // namespace PlatformHelper
 
 namespace GtSysInfoHelper {
 template <CIF::Version_t Ver, typename SrcStructT>
-inline void PopulateInterfaceWith(IGC::GTSystemInfo<Ver> &dst,
-                                  const SrcStructT &src) {
+OCL_API_CALL inline void PopulateInterfaceWith(IGC::GTSystemInfo<Ver> &dst, const SrcStructT &src) {
   COPY_VAL_EXACT(EUCount);
   COPY_VAL_EXACT(ThreadCount);
   COPY_VAL_EXACT(SliceCount);
@@ -88,17 +78,28 @@ inline void PopulateInterfaceWith(IGC::GTSystemInfo<Ver> &dst,
 }
 
 template <typename SrcStructT>
-inline void PopulateInterfaceWith(IGC::GTSystemInfo<2>& dst,
-                                  const SrcStructT& src) {
+OCL_API_CALL inline void PopulateInterfaceWith(IGC::GTSystemInfo<3> &dst, const SrcStructT &src) {
   PopulateInterfaceWith<1>(dst, src);
+  COPY_VAL_EXACT(MaxDualSubSlicesSupported);
+  COPY_VAL_EXACT(DualSubSliceCount);
 }
 
+template <typename SrcStructT>
+OCL_API_CALL inline void PopulateInterfaceWith(IGC::GTSystemInfo<4> &dst, const SrcStructT &src) {
+  PopulateInterfaceWith<SrcStructT>(static_cast<IGC::GTSystemInfo<3> &>(dst), src);
+  COPY_VAL_EXACT(SLMSizeInKb);
 }
+
+template <typename SrcStructT>
+OCL_API_CALL inline void PopulateInterfaceWith(IGC::GTSystemInfo<5> &dst, const SrcStructT &src) {
+  PopulateInterfaceWith<SrcStructT>(static_cast<IGC::GTSystemInfo<4> &>(dst), src);
+}
+
+} // namespace GtSysInfoHelper
 
 namespace IgcPlatformFeaturesHelper {
 template <CIF::Version_t Ver, typename SrcStructT>
-inline void PopulateInterfaceWith(IGC::IgcFeaturesAndWorkarounds<Ver> &dst,
-                                  const SrcStructT &src) {
+OCL_API_CALL inline void PopulateInterfaceWith(IGC::IgcFeaturesAndWorkarounds<Ver> &dst, const SrcStructT &src) {
   COPY_VAL_EXACT(FtrDesktop);
   COPY_VAL_EXACT(FtrChannelSwizzlingXOREnabled);
 
@@ -128,9 +129,10 @@ inline void PopulateInterfaceWith(IGC::IgcFeaturesAndWorkarounds<Ver> &dst,
   COPY_VAL_EXACT(FtrPooledEuEnabled);
 
   COPY_VAL_EXACT(FtrResourceStreamer);
+  COPY_VAL_EXACT(FtrEfficient64BitAddressing);
 }
-}
-}
+} // namespace IgcPlatformFeaturesHelper
+} // namespace IGC
 
 #undef COPY_VAL_EXACT
 #undef COPY_VAL_E

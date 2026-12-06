@@ -1,34 +1,16 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+============================= end_copyright_notice ===========================*/
 
 #include "Compiler/Optimizer/OpenCLPasses/ImageFuncs/ImageFuncsAnalysis.hpp"
 #include "Compiler/Optimizer/OCLBIUtils.h"
 #include "Compiler/IGCPassSupport.h"
-
 #include <set>
+#include "Probe/Assertion.h"
 
 using namespace llvm;
 using namespace IGC;
@@ -38,15 +20,15 @@ using namespace IGC;
 #define PASS_DESCRIPTION "Analyzes image height, width, depth functions"
 #define PASS_CFG_ONLY false
 #define PASS_ANALYSIS false
-IGC_INITIALIZE_PASS_BEGIN(ImageFuncsAnalysis, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
+IGC_INITIALIZE_PASS_BEGIN(ImageFuncsAnalysisLPM, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
 IGC_INITIALIZE_PASS_DEPENDENCY(MetaDataUtilsWrapper)
-IGC_INITIALIZE_PASS_END(ImageFuncsAnalysis, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
+IGC_INITIALIZE_PASS_DEPENDENCY(CodeGenContextWrapper)
+IGC_INITIALIZE_PASS_END(ImageFuncsAnalysisLPM, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
 
-char ImageFuncsAnalysis::ID = 0;
+char ImageFuncsAnalysisLPM::ID = 0;
 
-ImageFuncsAnalysis::ImageFuncsAnalysis() : ModulePass(ID)
-{
-    initializeImageFuncsAnalysisPass(*PassRegistry::getPassRegistry());
+ImageFuncsAnalysisLPM::ImageFuncsAnalysisLPM() : ModulePass(ID) {
+  initializeImageFuncsAnalysisLPMPass(*PassRegistry::getPassRegistry());
 }
 
 // All image functions needed resolved by implicit arguments
@@ -56,127 +38,165 @@ const llvm::StringRef ImageFuncsAnalysis::GET_IMAGE_DEPTH = "__builtin_IB_get_im
 const llvm::StringRef ImageFuncsAnalysis::GET_IMAGE_NUM_MIP_LEVELS = "__builtin_IB_get_image_num_mip_levels";
 const llvm::StringRef ImageFuncsAnalysis::GET_IMAGE_CHANNEL_DATA_TYPE = "__builtin_IB_get_image_channel_data_type";
 const llvm::StringRef ImageFuncsAnalysis::GET_IMAGE_CHANNEL_ORDER = "__builtin_IB_get_image_channel_order";
-const llvm::StringRef ImageFuncsAnalysis::GET_IMAGE_SRGB_CHANNEL_ORDER = "__builtin_IB_get_image_srgb_channel_order";
-const llvm::StringRef ImageFuncsAnalysis::GET_IMAGE_ARRAY_SIZE = "__builtin_IB_get_image_array_size";
+const llvm::StringRef ImageFuncsAnalysis::GET_IMAGE1D_ARRAY_SIZE = "__builtin_IB_get_image1d_array_size";
+const llvm::StringRef ImageFuncsAnalysis::GET_IMAGE2D_ARRAY_SIZE = "__builtin_IB_get_image2d_array_size";
 const llvm::StringRef ImageFuncsAnalysis::GET_IMAGE_NUM_SAMPLES = "__builtin_IB_get_image_num_samples";
 const llvm::StringRef ImageFuncsAnalysis::GET_SAMPLER_ADDRESS_MODE = "__builtin_IB_get_address_mode";
 const llvm::StringRef ImageFuncsAnalysis::GET_SAMPLER_NORMALIZED_COORDS = "__builtin_IB_is_normalized_coords";
 const llvm::StringRef ImageFuncsAnalysis::GET_SAMPLER_SNAP_WA_REQUIRED = "__builtin_IB_get_snap_wa_reqd";
 
-bool ImageFuncsAnalysis::runOnModule(Module& M) {
-    bool changed = false;
-    // Run on all functions defined in this module
-    for (Module::iterator I = M.begin(), E = M.end(); I != E; ++I) {
-        Function* pFunc = &(*I);
-        if (pFunc->isDeclaration()) continue;
-        if (runOnFunction(*pFunc))
-        {
-            changed = true;
-        }
+bool ImageFuncsAnalysis::run(Module &M, IGCMD::MetaDataUtils *pMdUtils, IGC::CodeGenContext *pCtx) {
+  bool changed = false;
+  m_pMDUtils = pMdUtils;
+  CodeGenContext *ctx = pCtx;
+  m_pCtx = pCtx;
+  m_modMD = ctx->getModuleMetaData();
+
+  m_useAdvancedBindlessMode = m_modMD->UseBindlessImage;
+
+  m_useBindlessImageWithSamplerTracking = m_modMD->UseBindlessImageWithSamplerTracking;
+
+  m_useSPVINTELBindlessImages = m_modMD->extensions.spvINTELBindlessImages;
+
+  // Run on all functions defined in this module
+  for (Module::iterator I = M.begin(), E = M.end(); I != E; ++I) {
+    Function *pFunc = &(*I);
+    if (pFunc->isDeclaration())
+      continue;
+    if (runOnFunction(*pFunc)) {
+      changed = true;
     }
+  }
 
-    return changed;
+  // Update LLVM metadata based on IGC MetadataUtils
+  if (changed)
+    m_pMDUtils->save(M.getContext());
+
+  return changed;
 }
 
-bool ImageFuncsAnalysis::runOnFunction(Function& F) {
+bool ImageFuncsAnalysis::runOnFunction(Function &F) {
 
-    // Visit the function
-    visit(F);
+  // Visit the function
+  visit(F);
 
-    ImplicitArgs::addImageArgs(F, m_argMap, getAnalysis<MetaDataUtilsWrapper>().getMetaDataUtils());
+  ImplicitArgs::addImageArgs(F, m_argMap, m_pMDUtils, m_modMD);
 
-    m_argMap.clear();
+  m_argMap.clear();
 
-    return true;
+  return true;
 }
 
-void ImageFuncsAnalysis::visitCallInst(CallInst& CI)
-{
-    if (!CI.getCalledFunction())
-    {
+void ImageFuncsAnalysis::visitCallInst(CallInst &CI) {
+  if (!CI.getCalledFunction()) {
+    return;
+  }
+
+  StringRef funcName = CI.getCalledFunction()->getName();
+
+  // Check for OpenCL image dimension function calls
+  std::set<int> *imageFunc = nullptr;
+
+  if (funcName == GET_IMAGE_HEIGHT && !m_useAdvancedBindlessMode) {
+    imageFunc = &m_argMap[ImplicitArg::IMAGE_HEIGHT];
+  } else if (funcName == GET_IMAGE_WIDTH && !m_useAdvancedBindlessMode) {
+    imageFunc = &m_argMap[ImplicitArg::IMAGE_WIDTH];
+  } else if (funcName == GET_IMAGE_DEPTH && !m_useAdvancedBindlessMode) {
+    imageFunc = &m_argMap[ImplicitArg::IMAGE_DEPTH];
+  } else if (funcName == GET_IMAGE_NUM_MIP_LEVELS) {
+    imageFunc = &m_argMap[ImplicitArg::IMAGE_NUM_MIP_LEVELS];
+  } else if (funcName == GET_IMAGE_CHANNEL_DATA_TYPE) {
+    imageFunc = &m_argMap[ImplicitArg::IMAGE_CHANNEL_DATA_TYPE];
+  } else if (funcName == GET_IMAGE_CHANNEL_ORDER) {
+    imageFunc = &m_argMap[ImplicitArg::IMAGE_CHANNEL_ORDER];
+  } else if ((funcName == GET_IMAGE1D_ARRAY_SIZE || funcName == GET_IMAGE2D_ARRAY_SIZE) && !m_useAdvancedBindlessMode) {
+    imageFunc = &m_argMap[ImplicitArg::IMAGE_ARRAY_SIZE];
+  } else if (funcName == GET_IMAGE_NUM_SAMPLES) {
+    imageFunc = &m_argMap[ImplicitArg::IMAGE_NUM_SAMPLES];
+  } else if (funcName == GET_SAMPLER_ADDRESS_MODE) {
+    imageFunc = &m_argMap[ImplicitArg::SAMPLER_ADDRESS];
+  } else if (funcName == GET_SAMPLER_NORMALIZED_COORDS) {
+    imageFunc = &m_argMap[ImplicitArg::SAMPLER_NORMALIZED];
+  }
+  // The SNAP_WA is disabled for SPV_INTEL_bindless_images extension.
+  // For further information, refer to the ImageFuncResolution.cpp file.
+  else if (funcName == GET_SAMPLER_SNAP_WA_REQUIRED && !m_useSPVINTELBindlessImages) {
+    imageFunc = &m_argMap[ImplicitArg::SAMPLER_SNAP_WA];
+  } else {
+    if (IGCLLVM::ends_with(funcName, "sample_l") && m_useBindlessImageWithSamplerTracking) {
+      Value *callArg = ValueTracker::track(&CI, 1, m_pMDUtils, m_modMD);
+      if (!callArg)
         return;
-    }
-
-    StringRef funcName = CI.getCalledFunction()->getName();
-
-    // Check for OpenCL image dimension function calls
-    std::set<int>* imageFunc = nullptr;
-
-    if (funcName == GET_IMAGE_HEIGHT)
-    {
-        imageFunc = &m_argMap[ImplicitArg::IMAGE_HEIGHT];
-    }
-    else if (funcName == GET_IMAGE_WIDTH)
-    {
-        imageFunc = &m_argMap[ImplicitArg::IMAGE_WIDTH];
-    }
-    else if (funcName == GET_IMAGE_DEPTH)
-    {
-        imageFunc = &m_argMap[ImplicitArg::IMAGE_DEPTH];
-    }
-    else if (funcName == GET_IMAGE_NUM_MIP_LEVELS)
-    {
-        imageFunc = &m_argMap[ImplicitArg::IMAGE_NUM_MIP_LEVELS];
-    }
-    else if (funcName == GET_IMAGE_CHANNEL_DATA_TYPE)
-    {
-        imageFunc = &m_argMap[ImplicitArg::IMAGE_CHANNEL_DATA_TYPE];
-    }
-    else if (funcName == GET_IMAGE_CHANNEL_ORDER)
-    {
-        imageFunc = &m_argMap[ImplicitArg::IMAGE_CHANNEL_ORDER];
-    }
-    else if (funcName == GET_IMAGE_SRGB_CHANNEL_ORDER)
-    {
-        imageFunc = &m_argMap[ImplicitArg::IMAGE_SRGB_CHANNEL_ORDER];
-    }
-    else if (funcName == GET_IMAGE_ARRAY_SIZE)
-    {
-        imageFunc = &m_argMap[ImplicitArg::IMAGE_ARRAY_SIZE];
-    }
-    else if (funcName == GET_IMAGE_NUM_SAMPLES)
-    {
-        imageFunc = &m_argMap[ImplicitArg::IMAGE_NUM_SAMPLES];
-    }
-    else if (funcName == GET_SAMPLER_ADDRESS_MODE)
-    {
-        imageFunc = &m_argMap[ImplicitArg::SAMPLER_ADDRESS];
-    }
-    else if (funcName == GET_SAMPLER_NORMALIZED_COORDS)
-    {
-        imageFunc = &m_argMap[ImplicitArg::SAMPLER_NORMALIZED];
-    }
-    else if (funcName == GET_SAMPLER_SNAP_WA_REQUIRED)
-    {
-        imageFunc = &m_argMap[ImplicitArg::SAMPLER_SNAP_WA];
-    }
-    else
-    {
-        // Non image function, do nothing
-        return;
-    }
-
-    // Extract the arg num and add it to the appropriate data structure
-    assert(CI.getNumArgOperands() == 1 && "Supported image/sampler functions are expected\
-                                           to have only one argument");
-
-    // We only care about image and sampler arguments here, inline samplers
-    // don't require extra kernel parameters.
-    Value* callArg = CImagesBI::CImagesUtils::traceImageOrSamplerArgument(&CI, 0, getAnalysis<MetaDataUtilsWrapper>().getMetaDataUtils(), getAnalysis<MetaDataUtilsWrapper>().getModuleMetaData());
-
-    // TODO: For now assume that we may not trace a sampler/texture for indirect access.
-    // In this case we provide no WA support for indirect case and all WAs will return 0.
-    // These WAs need to be reworked to support indirect case in the future.
-    if (callArg)
-    {
-        if (Argument * arg = dyn_cast<Argument>(callArg))
-        {
-            imageFunc->insert(arg->getArgNo());
+      if (ConstantInt *ConstInt = dyn_cast<ConstantInt>(callArg)) {
+        // Inline sampler doesn't associate with an explicit argument.
+        // To avoid adding a new metadata entry, inline sampler value is stored as
+        // explicit argument number.
+        uint64_t InlineSamplerInitValue = ConstInt->getZExtValue();
+        auto [_, IsNew] = m_argMap[ImplicitArg::INLINE_SAMPLER].insert(int_cast<int>(InlineSamplerInitValue));
+        if (!IsNew) {
+          // Sampler initialized by this specific value was already processed.
+          // No new sampler will be created. Skip creating inline sampler metadata.
+          return;
         }
+
+        // Add metadata for the inline sampler.
+        ModuleMetaData *ModMD = m_modMD;
+        FunctionMetaData &FuncMD = ModMD->FuncMD[CI.getFunction()];
+        ResourceAllocMD &ResAllocMD = FuncMD.resAllocMD;
+        InlineSamplersMD InlineSamplerMD;
+
+        CImagesBI::CreateInlineSamplerAnnotations(CI.getFunction()->getParent(), InlineSamplerMD,
+                                                  InlineSamplerInitValue);
+        InlineSamplerMD.index = m_inlineSamplerIndex++;
+        ResAllocMD.inlineSamplersMD.push_back(InlineSamplerMD);
+      }
     }
-    else
-    {
-        // Only these args should be hit by the indirect case
-        assert(funcName == GET_SAMPLER_NORMALIZED_COORDS || funcName == GET_SAMPLER_SNAP_WA_REQUIRED);
+    // Non image function, do nothing
+    return;
+  }
+
+  // Extract the arg num and add it to the appropriate data structure
+  IGC_ASSERT_MESSAGE(IGCLLVM::getNumArgOperands(&CI) == 1,
+                     "Supported image/sampler functions are expected to have only one argument");
+
+  // We only care about image and sampler arguments here, inline samplers
+  // don't require extra kernel parameters.
+  ModuleMetaData *modMD = m_modMD;
+  Value *callArg = ValueTracker::track(&CI, 0, m_pMDUtils, modMD);
+
+  // Return false when sampler track back to a SYCL bindless image argment,
+  // since in this case we don't need implicit args.
+  auto isImageOrSamplerArgument = [modMD](Argument *arg) {
+    FunctionMetaData funcMD = modMD->FuncMD.find(arg->getParent())->second;
+    std::string typeName = funcMD.m_OpenCLArgBaseTypes[arg->getArgNo()];
+    return typeName.rfind("sampler_t", 0) != std::string::npos || typeName.rfind("image", 0) != std::string::npos;
+  };
+
+  // TODO: For now assume that we may not trace a sampler/texture for indirect access.
+  // In this case we provide no WA support for indirect case and all WAs will return 0.
+  // These WAs need to be reworked to support indirect case in the future.
+  if (callArg) {
+    if (Argument *arg = dyn_cast<Argument>(callArg)) {
+      if (isImageOrSamplerArgument(arg)) {
+        imageFunc->insert(arg->getArgNo());
+        return;
+      }
     }
+  }
+
+  if (funcName != GET_SAMPLER_ADDRESS_MODE && funcName != GET_SAMPLER_NORMALIZED_COORDS &&
+      funcName != GET_SAMPLER_SNAP_WA_REQUIRED) {
+    m_pCtx->EmitError("Incorrect use of an image/sampler __builtin_IB_* function: the argument does "
+                      "not reference an image or sampler.",
+                      &CI);
+    return;
+  }
 }
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses ImageFuncsAnalysisNPM::run(Module &M, ModuleAnalysisManager &AM) {
+  auto &MDU = AM.getResult<MetaDataUtilsAnalysis>(M);
+  bool changed = ImageFuncsAnalysis().run(M, MDU.MdUtils, AM.getResult<CodeGenContextAnalysis>(M).Ctx);
+  return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+}
+#endif // LLVM_VERSION_MAJOR >= 16

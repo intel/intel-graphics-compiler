@@ -1,28 +1,10 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+============================= end_copyright_notice ===========================*/
 
 #include "AdaptorCommon/ImplicitArgs.hpp"
 #include "Compiler/Optimizer/OpenCLPasses/OpenCLPrintf/OpenCLPrintfAnalysis.hpp"
@@ -43,54 +25,79 @@ using namespace IGC::IGCMD;
 #define PASS_DESCRIPTION "Analyzes OpenCL printf calls"
 #define PASS_CFG_ONLY false
 #define PASS_ANALYSIS false
-IGC_INITIALIZE_PASS_BEGIN(OpenCLPrintfAnalysis, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
+IGC_INITIALIZE_PASS_BEGIN(OpenCLPrintfAnalysisLPM, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
 IGC_INITIALIZE_PASS_DEPENDENCY(MetaDataUtilsWrapper)
-IGC_INITIALIZE_PASS_END(OpenCLPrintfAnalysis, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
+IGC_INITIALIZE_PASS_END(OpenCLPrintfAnalysisLPM, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
 
-char OpenCLPrintfAnalysis::ID = 0;
+char OpenCLPrintfAnalysisLPM::ID = 0;
 
-OpenCLPrintfAnalysis::OpenCLPrintfAnalysis() : ModulePass(ID)
-{
-    initializeOpenCLPrintfAnalysisPass(*PassRegistry::getPassRegistry());
+OpenCLPrintfAnalysisLPM::OpenCLPrintfAnalysisLPM() : ModulePass(ID) {
+  initializeOpenCLPrintfAnalysisLPMPass(*PassRegistry::getPassRegistry());
 }
 
+// TODO: move to a common place
 const StringRef OpenCLPrintfAnalysis::OPENCL_PRINTF_FUNCTION_NAME = "printf";
+const StringRef OpenCLPrintfAnalysis::BUILTIN_PRINTF_FUNCTION_NAME = "__builtin_IB_printf_to_buffer";
 
-bool OpenCLPrintfAnalysis::runOnModule(Module& M)
-{
-    m_hasPrintf = false;
+bool OpenCLPrintfAnalysis::isOpenCLPrintf(const llvm::Function *F) {
+  return F->getName() == OPENCL_PRINTF_FUNCTION_NAME;
+}
 
-    visit(M);
+bool OpenCLPrintfAnalysis::isBuiltinPrintf(const llvm::Function *F) {
+  return F->getName() == BUILTIN_PRINTF_FUNCTION_NAME;
+}
 
-    if (m_hasPrintf)
-    {
-        for (Function& func : M.getFunctionList())
-        {
-            if (!func.isDeclaration())
-            {
-                addPrintfBufferArgs(func);
-            }
-        }
+bool OpenCLPrintfAnalysis::run(Module &M, IGCMD::MetaDataUtils *pMdUtils, ModuleMetaData *pModMD) {
+  m_pMDUtils = pMdUtils;
+  m_modMD = pModMD;
+
+  visit(M);
+  bool changed = false;
+  if (m_hasPrintfs.size()) {
+    for (Function &func : M.getFunctionList()) {
+      if (!func.isDeclaration() && m_hasPrintfs.find(&func) != m_hasPrintfs.end()) {
+        addPrintfBufferArgs(func);
+        changed = true;
+
+        m_modMD->FuncMD[&func].hasPrintfCalls = true;
+      }
     }
+  }
 
-    return m_hasPrintf;
+  // Update LLVM metadata based on IGC MetadataUtils
+  if (changed)
+    m_pMDUtils->save(M.getContext());
+
+  return m_hasPrintfs.size();
 }
 
-void OpenCLPrintfAnalysis::visitCallInst(llvm::CallInst& callInst)
-{
-    if (!callInst.getCalledFunction())
-    {
-        return;
+void OpenCLPrintfAnalysis::visitCallInst(CallInst &callInst) {
+  Function *pF = callInst.getParent()->getParent();
+  if (!callInst.getCalledFunction() || m_hasPrintfs.find(pF) != m_hasPrintfs.end()) {
+
+    if (callInst.isIndirectCall()) {
+      m_modMD->FuncMD[pF].hasIndirectCalls = true;
     }
+    return;
+  }
 
-    StringRef  funcName = callInst.getCalledFunction()->getName();
-    m_hasPrintf |= (funcName == OpenCLPrintfAnalysis::OPENCL_PRINTF_FUNCTION_NAME);
+  StringRef funcName = callInst.getCalledFunction()->getName();
+  bool hasPrintf = (funcName == OpenCLPrintfAnalysis::OPENCL_PRINTF_FUNCTION_NAME);
+  if (hasPrintf) {
+    m_hasPrintfs.insert(pF);
+  }
 }
 
-void OpenCLPrintfAnalysis::addPrintfBufferArgs(Function& F)
-{
-    SmallVector<ImplicitArg::ArgType, 1> implicitArgs;
-    MetaDataUtils* pMdUtils = getAnalysis<MetaDataUtilsWrapper>().getMetaDataUtils();
-    implicitArgs.push_back(ImplicitArg::PRINTF_BUFFER);
-    ImplicitArgs::addImplicitArgs(F, implicitArgs, pMdUtils);
+void OpenCLPrintfAnalysis::addPrintfBufferArgs(Function &F) {
+  SmallVector<ImplicitArg::ArgType, 1> implicitArgs;
+  implicitArgs.push_back(ImplicitArg::PRINTF_BUFFER);
+  ImplicitArgs::addImplicitArgs(F, implicitArgs, m_pMDUtils, m_modMD);
 }
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses OpenCLPrintfAnalysisNPM::run(Module &M, ModuleAnalysisManager &AM) {
+  auto &MDU = AM.getResult<MetaDataUtilsAnalysis>(M);
+  bool changed = OpenCLPrintfAnalysis().run(M, MDU.MdUtils, MDU.ModMD);
+  return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+}
+#endif // LLVM_VERSION_MAJOR >= 16

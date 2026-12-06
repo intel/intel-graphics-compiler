@@ -1,33 +1,17 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
 #pragma once
 
 #include "Compiler/MetaDataUtilsWrapper.h"
 #include "Compiler/CodeGenContextWrapper.hpp"
 #include "GenISAIntrinsics/GenIntrinsicInst.h"
+#include "LLVM3DBuilder/BuiltinsFrontend.hpp"
 
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/Pass.h>
@@ -37,67 +21,58 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "common/LLVMWarningsPop.hpp"
 #include "common/IGCIRBuilder.h"
 
-namespace IGC
-{
-    class WorkaroundAnalysis : public llvm::FunctionPass,
-        public llvm::InstVisitor<WorkaroundAnalysis>
-    {
-        llvm::IGCIRBuilder<>* m_builder;
-    public:
-        static char ID;
+namespace IGC {
+class WorkaroundAnalysis : public llvm::FunctionPass, public llvm::InstVisitor<WorkaroundAnalysis> {
+  LLVM3DBuilder<> *m_builder = nullptr;
 
-        WorkaroundAnalysis();
+public:
+  static char ID;
 
-        ~WorkaroundAnalysis() {}
+  WorkaroundAnalysis();
 
-        virtual bool runOnFunction(llvm::Function& F) override;
+  ~WorkaroundAnalysis() {}
 
-        virtual llvm::StringRef getPassName() const override
-        {
-            return "WorkaroundAnalysis Pass";
-        }
+  virtual bool runOnFunction(llvm::Function &F) override;
 
-        virtual void getAnalysisUsage(llvm::AnalysisUsage& AU) const override
-        {
-            AU.addRequired<MetaDataUtilsWrapper>();
-            AU.addRequired<CodeGenContextWrapper>();
-        }
+  virtual llvm::StringRef getPassName() const override { return "WorkaroundAnalysis Pass"; }
 
-        void visitCallInst(llvm::CallInst& I);
+  virtual void getAnalysisUsage(llvm::AnalysisUsage &AU) const override {
+    AU.addRequired<MetaDataUtilsWrapper>();
+    AU.addRequired<CodeGenContextWrapper>();
+  }
 
-    private:
-        void GatherOffsetWorkaround(llvm::SamplerGatherIntrinsic* gatherpo);
-        void ldmsOffsetWorkaournd(llvm::LdMSIntrinsic* ldms);
-        const llvm::DataLayout* m_pDataLayout;
-        llvm::Module* m_pModule;
-        CodeGenContextWrapper* m_pCtxWrapper;
-    };
+  void visitCallInst(llvm::CallInst &I);
 
-    class WAFMinFMax : public llvm::FunctionPass,
-        public llvm::InstVisitor<WAFMinFMax>
-    {
-    public:
-        static char ID;
-        WAFMinFMax();
-        virtual ~WAFMinFMax() { }
+private:
+  void processDeferredInstruction(llvm::Instruction *I);
+  void GatherOffsetWorkaround(llvm::SamplerGatherIntrinsic *gatherpo);
+  void ldmsOffsetWorkaournd(llvm::LdMSIntrinsic *ldms);
+  void convertReadSurfaceTypeAndFormatToA64(llvm::CallInst &I, CodeGenContext *pCodeGenCtx);
+  const llvm::DataLayout *m_pDataLayout = nullptr;
+  llvm::Module *m_pModule = nullptr;
+  CodeGenContextWrapper *m_pCtxWrapper = nullptr;
+  llvm::SmallVector<llvm::Instruction *, 4> m_DeferredInstructions;
+};
 
-        bool runOnFunction(llvm::Function& F) override;
+class WAFMinFMax : public llvm::FunctionPass, public llvm::InstVisitor<WAFMinFMax> {
+public:
+  static char ID;
+  WAFMinFMax();
+  virtual ~WAFMinFMax() {}
 
-        llvm::StringRef getPassName() const override
-        {
-            return "WAFMinFMax";
-        }
-        void getAnalysisUsage(llvm::AnalysisUsage& AU) const override
-        {
-            AU.addRequired<MetaDataUtilsWrapper>();
-            AU.addRequired<CodeGenContextWrapper>();
-        }
+  bool runOnFunction(llvm::Function &F) override;
 
-        void visitCallInst(llvm::CallInst& I);
+  llvm::StringRef getPassName() const override { return "WAFMinFMax"; }
+  void getAnalysisUsage(llvm::AnalysisUsage &AU) const override {
+    AU.addRequired<MetaDataUtilsWrapper>();
+    AU.addRequired<CodeGenContextWrapper>();
+  }
 
-    private:
-        llvm::IGCIRBuilder<>* m_builder;
-        CodeGenContext* m_ctx;
-    };
+  void visitCallInst(llvm::CallInst &I);
+
+private:
+  llvm::IGCIRBuilder<> *m_builder = nullptr;
+  CodeGenContext *m_ctx = nullptr;
+};
 
 } // namespace IGC

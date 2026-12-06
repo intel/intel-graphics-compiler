@@ -1,1395 +1,692 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2025 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
-
-#include <vector>
-#include <limits.h>
-#include "Mem_Manager.h"
-#include "FlowGraph.h"
 #include "RegAlloc.h"
-#include <bitset>
-#include "GraphColor.h"
-#include "Timer.h"
-#include <fstream>
-#include <math.h>
+#include "Assertions.h"
 #include "DebugInfo.h"
+#include "FlowGraph.h"
+#include "GraphColor.h"
+#include "PointsToAnalysis.h"
+#include "Timer.h"
+#include "VarSplit.h"
 
-using namespace std;
+#include <bitset>
+#include <climits>
+#include <cmath>
+#include <fstream>
+#include <optional>
+#include <vector>
+
 using namespace vISA;
 
 #define GRAPH_COLOR
 
-PointsToAnalysis::PointsToAnalysis( DECLARE_LIST &declares, unsigned int numBB ) :
-numBBs(numBB), numAddrs(0), indirectUses(NULL), pointsToSets(NULL), addrPointsToSetIndex(NULL)
-{
-    for (auto decl : declares)
-    {
-        //add alias check, For Alias Dcl
-        if( ( decl->getRegFile() == G4_ADDRESS ) &&
-            decl->getAliasDeclare() == NULL )  // It is a base declaration, not alias
-        {
-            // participate liveness analysis
-            decl->getRegVar()->setId(numAddrs++);
+#if defined (_DEBUG) || defined(_INTERNAL)
+bool vISA::RATraceFlag = false;
+bool vISA::VRTFillCostDumpFlag = false;
+#endif
+
+bool LivenessAnalysis::isLocalVar(G4_Declare *decl) const {
+  if ((decl->isInput() == true &&
+       !(fg.builder->getFCPatchInfo()->getFCComposableKernel() &&
+         !decl->isLiveIn())) &&
+      !(fg.builder->isPreDefArg(decl) &&
+        (fg.builder->getIsKernel() ||
+         (fg.getIsStackCallFunc() && fg.builder->getArgSize() == 0))))
+    return false;
+
+  // FIXME: Why special check? Why can't we compute this correctly?
+  if (!fg.builder->canReadR0() && decl == fg.builder->getBuiltinR0())
+    return false;
+
+  if (decl->isOutput() == true &&
+      !(fg.builder->isPreDefRet(decl) &&
+        (fg.builder->getIsKernel() ||
+         (fg.getIsStackCallFunc() && fg.builder->getRetVarSize() == 0))))
+    return false;
+
+  LocalLiveRange *dclLR = gra.getLocalLR(decl);
+  if (dclLR && dclLR->isLiveRangeLocal() &&
+      decl->getRegFile() != G4_INPUT) {
+    return true;
+  }
+
+  // Since variable split is done only for local variables, there is no need to
+  // analysis for global variables.
+  if (decl->getIsSplittedDcl() || decl->getIsPartialDcl()) {
+    return true;
+  }
+
+  return false;
+}
+
+bool LivenessAnalysis::setVarIDs(bool verifyRA, bool areAllPhyRegAssigned) {
+  bool phyRegAssigned = areAllPhyRegAssigned;
+  bool hasStackCall = fg.getHasStackCalls() || fg.getIsStackCallFunc();
+  bool flag = (selectedRF & G4_GRF) &&
+              !fg.builder->getOption(vISA_GlobalSendVarSplit) && !hasStackCall;
+
+  auto handleSplitId = [&](G4_Declare *decl) {
+    if (decl->getIsSplittedDcl()) {
+      decl->setSplitVarStartID(0);
+    }
+    if (decl->getIsPartialDcl()) {
+      auto declSplitDcl = gra.getSplittedDeclare(decl);
+      if (declSplitDcl && declSplitDcl->getIsSplittedDcl()) {
+        if (numSplitStartID == 0) {
+          numSplitStartID = numVarId;
+        }
+
+        if (declSplitDcl->getSplitVarStartID() == 0) {
+          declSplitDcl->setSplitVarStartID(numVarId);
+        }
+        numSplitVar++;
+      } else {
+        vISA_ASSERT_UNREACHABLE("Found child declare without parent");
+      }
+    }
+  };
+
+  bool incRAVerify = false;
+  auto incRACheck = gra.incRA.isEnabled();
+  if (incRACheck) {
+    // New variables get id assignment from numVarId whereas old
+    // variables reuse their ids.
+    numVarId = gra.incRA.getNextVarId(selectedRF);
+    incRAVerify = gra.incRA.isEnabledWithVerification();
+    gra.incRA.unassignedVars.clear();
+  }
+  for (G4_Declare *decl : gra.kernel.Declares) {
+    if (livenessCandidate(decl, verifyRA) && decl->getAliasDeclare() == NULL) {
+      // Flag that indicates whether old id was assigned to current decl or
+      // a fresh id is assigned in current iteration.
+      bool useOldId = false;
+      unsigned int varId = numVarId;
+      if (incRACheck) {
+        // If incremental RA is enabled then:
+        // 1. First, check whether dcl had an id assigned from earlier iteration.
+        //    If it did, then reuse the id.
+        // 2. If dcl wasn't seen in earlier iteration then assign a fresh id to
+        //    it beginning from numVarId.
+        auto prevIterId = gra.incRA.getIdFromPrevIter(decl);
+        if (prevIterId.first) {
+          varId = prevIterId.second;
+          useOldId = true;
         }
         else
-        {
-            decl->getRegVar()->setId(UNDEFINED_VAL);
-        }
-    }
-
-    // assign all addr aliases the same ID as its root
-    for (auto decl : declares)
-    {
-        if( ( decl->getRegFile() == G4_ADDRESS ) &&
-            decl->getAliasDeclare() != NULL )
-        {
-            // participate liveness analysis
-            decl->getRegVar()->setId(decl->getRegVar()->getId());
-        }
-    }
-    indirectUses = new REGVAR_VECTOR[numBBs];
-
-    if( numAddrs > 0 )
-    {
-        for( unsigned int i = 0; i < numAddrs; i++ )
-            regVars.push_back(NULL);
-
-        for (auto decl : declares)
-        {
-            if( ( decl->getRegFile() == G4_ADDRESS ) &&
-                decl->getAliasDeclare() == NULL &&
-                decl->getRegVar()->getId() != UNDEFINED_VAL)
-            {
-                regVars[decl->getRegVar()->getId()] = decl->getRegVar();
-            }
-        }
-
-        pointsToSets = new REGVAR_VECTOR[numAddrs];
-        addrPointsToSetIndex = new unsigned[numAddrs];
-        // initially each address variable has its own points-to set
-        for( unsigned i = 0; i < numAddrs; i++ )
-        {
-            addrPointsToSetIndex[i] = i;
-        }
-    }
-}
-
-PointsToAnalysis::~PointsToAnalysis()
-{
-    delete[] pointsToSets;
-    delete[] addrPointsToSetIndex;
-    delete[] indirectUses;
-}
-
-//
-//  A flow-insensitive algroithm to compute the register usage for indirect accesses.
-//  The algorithm is divided into two parts:
-//  1. We go through every basic block computing the points-to set for each adddress
-//     variable.  This happens when we see an instruction like
-//     mov (8) A0 &R0
-//
-//  2. We go through each basic block again, and for each r[A0] expression
-//     we mark variables in A0's points-to set as used in the block
-//
-//  The algorithm is conservative but should work well for our inputs since
-//  the front end pretty much always uses a fresh address variable when taking
-//  the address of a GRF variable, wtih the exception of call-by-reference parameters
-//  It's performed only once at the beginning of RA, at the point where all variables
-//  are virtual and no spill code (either for address or GRF) has been inserted.
-//
-void PointsToAnalysis::doPointsToAnalysis(FlowGraph & fg)
-{
-
-    if( numAddrs == 0 )
-    {
-        return;
-    }
-
-    // keep a list of address taken variables
-    std::vector<G4_RegVar*> addrTakenVariables;
-    for (BB_LIST_ITER it = fg.begin(), itend = fg.end(); it != itend; ++it)
-    {
-        G4_BB* bb = (*it);
-        for (INST_LIST_ITER iter = bb->begin(), iterEnd = bb->end(); iter != iterEnd; ++iter)
-        {
-            G4_INST* inst = (*iter);
-            for (int i = 0; i < G4_MAX_SRCS; i++)
-            {
-                G4_Operand* src = inst->getSrc(i);
-                if (src != NULL && src->isAddrExp())
-                {
-                    addrTakenVariables.push_back(src->asAddrExp()->getRegVar());
-                }
-            }
-        }
-    }
-
-    // first compute the points-to set for each address variable
-    for (BB_LIST_ITER it = fg.begin(), itend = fg.end(); it != itend; ++it)
-    {
-        G4_BB* bb = (*it);
-        for (INST_LIST_ITER iter = bb->begin(), iterEnd = bb->end(); iter != iterEnd; ++iter)
-        {
-            G4_INST* inst = (*iter);
-
-            if(inst->isPseudoKill() || inst->isLifeTimeEnd())
-            {
-                // No need to consider these lifetime placeholders for points2analysis
-                continue;
-            }
-
-            G4_DstRegRegion* dst = inst->getDst();
-            if (dst != NULL && dst->getRegAccess() == Direct && dst->getType() != Type_UD)
-            {
-                G4_VarBase* ptr = dst->getBase();
-                if (ptr->isRegVar() && ptr->asRegVar()->getDeclare()->getRegFile() == G4_ADDRESS &&
-                    !ptr->asRegVar()->getDeclare()->isMsgDesc())
-                {
-
-                    // dst is an address variable.  ExDesc A0 may be ignored since they are never used in indirect access
-                    if( inst->isMov() )
-                    {
-                        G4_Operand* src = inst->getSrc(0);
-                        if( src->isAddrExp() )
-                        {
-                             // case 1:  mov A0 &GRF
-                            G4_RegVar* addrTaken = src->asAddrExp()->getRegVar();
-                            if (addrTaken != NULL)
-                            {
-                                addToPointsToSet( ptr->asRegVar(), addrTaken );
-                            }
-                        }
-                        else
-                        {
-                            //G4_Operand* srcPtr = src->isSrcRegRegion() ? src->asSrcRegRegion()->getBase() : src;
-                            G4_VarBase* srcPtr = src->isSrcRegRegion() ? src->asSrcRegRegion()->getBase() : nullptr;
-
-                            if (srcPtr && srcPtr->isRegVar() && srcPtr->asRegVar()->getDeclare()->getRegFile() == G4_ADDRESS)
-                            {
-                                // case 2:  mov A0 A1
-                                // merge the two addr's points-to set together
-                                if( ptr->asRegVar()->getId() != srcPtr->asRegVar()->getId() )
-                                {
-                                    mergePointsToSet( srcPtr->asRegVar(), ptr->asRegVar() );
-                                }
-                            }
-                            else
-                            {
-                                // case 3:  mov A0 V2
-                                // conservatively assume address can point to anything
-                                DEBUG_MSG("unexpected addr move for pointer analysis:\n");
-                                DEBUG_EMIT(inst);
-                                DEBUG_MSG("\n")
-                                for (int i = 0, size = (int)addrTakenVariables.size(); i < size; i++)
-                                {
-                                    addToPointsToSet( ptr->asRegVar(), addrTakenVariables[i] );
-                                }
-                            }
-                        }
-                    }
-                    else if( inst->isArithmetic() )
-                    {
-                        G4_Operand* src0 = inst->getSrc(0);
-                        G4_Operand* src1 = inst->getSrc(1);
-                        bool src0addr = false;
-                        if( src0->isAddrExp() )
-                        {
-                            src0addr = true;
-                        }
-                        else if( src0->isSrcRegRegion() && src0->getRegAccess() == Direct )
-                        {
-                            if( src0->isAddress() )
-                            {
-                                src0addr = true;
-                            }
-                        }
-
-                        bool src1addr = false;
-                        if( src1->isAddrExp() )
-                        {
-                            src1addr = true;
-                        }
-                        else if( src1->isSrcRegRegion() && src1->getRegAccess() == Direct )
-                        {
-                            if( src1->isAddress() )
-                            {
-                                src1addr = true;
-                            }
-                        }
-
-                        if (src0addr ^ src1addr)
-                        {
-                            G4_Operand* src = src0addr ? src0 : src1;
-
-                            if( src->isAddrExp() )
-                            {
-                                // case 4:  add/mul A0 &GRF src1
-                                G4_RegVar* addrTaken = src->asAddrExp()->getRegVar();
-                                addToPointsToSet( ptr->asRegVar(), addrTaken );
-                            }
-                            else
-                            {
-                                G4_VarBase* srcPtr = src->isSrcRegRegion() ? src->asSrcRegRegion()->getBase() : nullptr;
-                                // case 5:  add/mul A0 A1 src1
-                                // merge the two addr's points-to set together
-                                if (srcPtr && (ptr->asRegVar()->getId() != srcPtr->asRegVar()->getId()) )
-                                {
-                                    mergePointsToSet( srcPtr->asRegVar(), ptr->asRegVar() );
-                                }
-                            }
-                        }
-                        else if (ptr->isRegVar() && ptr->asRegVar()->isPhyRegAssigned())
-                        {
-                           // OK, using builtin a0 or a0.2 directly.
-                        }
-                        else
-                        {
-                            // case 6:  add/mul A0 V1 V2
-                            DEBUG_MSG("unexpected addr add/mul for pointer analysis:\n");
-                            DEBUG_EMIT(inst);
-                            DEBUG_MSG("\n")
-                            for (int i = 0, size = (int)addrTakenVariables.size(); i < size; i++)
-                            {
-                                addToPointsToSet( ptr->asRegVar(), addrTakenVariables[i] );
-                            }
-                        }
-                    }
-                    else
-                    {
-                        // case 7: A0 = ???
-                        DEBUG_MSG("unexpected instruction with address destination:\n");
-                        DEBUG_EMIT(inst);
-                        DEBUG_MSG("\n");
-                        for (int i = 0, size = (int)addrTakenVariables.size(); i < size; i++)
-                        {
-                            addToPointsToSet( ptr->asRegVar(), addrTakenVariables[i] );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-#ifdef DEBUG_VERBOSE_ON
-    DEBUG_VERBOSE("Results of points-to analysis:\n");
-    for( unsigned int i = 0; i < numAddrs; i++ )
-    {
-        DEBUG_VERBOSE("Addr " << i);
-        REGVAR_VECTOR grfVec = pointsToSets[addrPointsToSetIndex[i]];
-        for( unsigned int j = 0; j < grfVec.size(); j++ )
-        {
-            DEBUG_EMIT(grfVec[j]);
-            DEBUG_VERBOSE("\t");
-        }
-        DEBUG_VERBOSE("\n");
-    }
-#endif
-
-    // mark GRF that may be used indirect access as live in the block
-    // This includes all GRFs in the address's points-to set
-    for (auto bb : fg)
-    {
-        for (INST_LIST_ITER iter = bb->begin(), end = bb->end(); iter != end; ++iter)
-        {
-            G4_INST* inst = (*iter);
-            G4_DstRegRegion* dst = inst->getDst();
-
-            if( dst != NULL &&
-                dst->getRegAccess() == IndirGRF )
-            {
-                G4_VarBase* dstptr = dst->getBase();
-                MUST_BE_TRUE( dstptr->isRegVar() && dstptr->asRegVar()->getDeclare()->getRegFile() == G4_ADDRESS,
-                    "base must be address" );
-                addPointsToSetToBB( bb->getId(), dstptr->asRegVar() );
-            }
-
-            for( unsigned j = 0; j < G4_MAX_SRCS; j++ )
-            {
-                //
-                // look for indirect reg access r[ptr] which refers addrTaken reg var
-                //
-                if (inst->getSrc(j) == NULL || !inst->getSrc(j)->isSrcRegRegion()) {
-                    continue;
-                }
-
-                G4_SrcRegRegion* src = inst->getSrc(j)->asSrcRegRegion();
-
-                if( src->getRegAccess() == IndirGRF )
-                {
-                    G4_VarBase* srcptr = src->getBase();
-                    MUST_BE_TRUE( srcptr->isRegVar() && srcptr->asRegVar()->getDeclare()->getRegFile() == G4_ADDRESS,
-                        "base must be address" );
-                    addPointsToSetToBB( bb->getId(), srcptr->asRegVar() );
-                }
-            }
-        }
-    }
-
-#ifdef DEBUG_VERBOSE_ON
-    for( unsigned int i = 0; i < numBBs; i++ )
-    {
-        DEBUG_VERBOSE("Indirect uses for BB" << i << "\t");
-        REGVAR_VECTOR grfVec = getIndrUseVectorForBB( i );
-        for( unsigned int j = 0; j < grfVec.size(); j++ )
-        {
-            DEBUG_EMIT( grfVec[j] );
-            DEBUG_VERBOSE("\t");
-        }
-        DEBUG_VERBOSE("\n");
-    }
-#endif
-
-}
-
-LivenessAnalysis::LivenessAnalysis(
-    GlobalRA& g,
-    uint8_t kind) : LivenessAnalysis(g, kind, false)
-{
-}
-
-LivenessAnalysis::LivenessAnalysis(
-        GlobalRA& g,
-        unsigned char kind,
-        bool verifyRA,
-        bool forceRun) :
-        numVarId(0), numSplitVar(0), numSplitStartID(0), numUnassignedVarId(0), numAddrId(0), selectedRF(kind),
-        pointsToAnalysis(g.pointsToAnalysis), m(4096), gra(g), fg(g.kernel.fg)
-{
-    //
-    // NOTE:
-    // The maydef sets are simply aliases to the mayuse sets, since their uses are
-    // mutually exclusive.
-    //
-    // Go over each reg var if it's a liveness candidate, assign id for bitset.
-    //
-    bool areAllPhyRegAssigned = !forceRun;
-
-    DECLARE_LIST_ITER di = gra.kernel.Declares.begin();
-    while (di != gra.kernel.Declares.end())
-    {
-        G4_Declare* decl = *di;
-        if (livenessCandidate(decl, verifyRA) && decl->getAliasDeclare() == NULL )
-        {
-            if (decl->getIsSplittedDcl())
-            {
-                decl->setSplitVarStartID(0);
-            }
-            if (decl->getIsPartialDcl())
-            {
-                auto declSplitDcl = gra.getSplittedDeclare(decl);
-                if (declSplitDcl->getIsSplittedDcl())
-                {
-                    if (numSplitStartID == 0)
-                    {
-                        numSplitStartID = numVarId;
-                    }
-
-                    if (declSplitDcl->getSplitVarStartID() == 0)
-                    {
-                        declSplitDcl->setSplitVarStartID(numVarId);
-                    }
-                    numSplitVar ++;
-                }
-                else
-                {
-                    assert(0 && "Found child declare without parent");
-                }
-            }
-
-            // participate liveness analysis
-            decl->getRegVar()->setId(numVarId++);
-
-            if (decl->getRegVar()->getPhyReg() == NULL && !decl->getIsPartialDcl())
-                numUnassignedVarId++;
-
-            //
-            // dump Reg Var info for debugging
-            //
-
-            if( decl->getRegVar()->isPhyRegAssigned() == false )
-            {
-                areAllPhyRegAssigned = false;
-            }
-#ifdef DEBUG_VERBOSE_ON
-            DEBUG_EMIT(decl->getRegVar());
-            DEBUG_VERBOSE(" id = " << decl->getRegVar()->getId() << std::endl);
-#endif
-        }
-        //
-        // those reg vars that are not candidates, set their id to
-        // undefined value
-        //
+          gra.incRA.recordVarId(decl, varId);
+      }
+      if (flag) {
+        bool isLocal = isLocalVar(decl);
+        if (isLocal)
+          handleSplitId(decl);
         else
-        {
-            decl->getRegVar()->setId(UNDEFINED_VAL);
+          globalVars.set(varId);
+      } else {
+        handleSplitId(decl);
+        // All variables are treated as global in stack call
+        globalVars.set(varId);
+      }
+
+      if(incRACheck && !gra.incRA.getLRs().empty()) {
+        // Incremental RA requires that variables preserve their
+        // RA id. So this sanity check is crucial for incremental
+        // RA correctness.
+        auto id = decl->getRegVar()->getId();
+        vISA_ASSERT(id == varId || id == UNDEFINED_VAL,
+                    "different id assigned to G4_RegVar");
+        if (gra.incRA.getLRs().size() > id) {
+          vISA_ASSERT(gra.incRA.getLRs()[id]->getDcl() == decl,
+                      "some other decl found for same id");
         }
-        di++;
-    }
+      }
 
-    // For Alias Dcl
-    for (auto decl : gra.kernel.Declares)
-    {
-        if (livenessCandidate(decl, verifyRA) && (decl)->getAliasDeclare() != NULL)
-        {
-            // It is an alias declaration. Set its id = base declaration id
-            (decl)->getRegVar()->setId((decl)->getAliasDeclare()->getRegVar()->getId());
+      if (!useOldId) {
+        // Actual id assignment to G4_Declare::G4_RegVar is done
+        // only for new variables. It's assumed that older variables
+        // preserve their ids.
+        decl->getRegVar()->setId(varId);
+      }
+
+      // If new id was assigned then increment numVarId for next fresh variable
+      if (!useOldId)
+        numVarId++;
+      if (!decl->getRegVar()->getPhyReg() && !decl->getIsPartialDcl()) {
+        numUnassignedVarId++;
+
+        if (incRAVerify) {
+          // Store list of unassigned variables. This list is pruned later in
+          // determineColorOrdering() to verify that all unallocated ranges
+          // are coloring candidates. Note this is only to aid debugging and
+          // verification of incremental RA.
+          gra.incRA.unassignedVars.insert(decl);
         }
-#ifdef DEBUG_VERBOSE_ON
-        DEBUG_EMIT((decl)->getRegVar());
-        DEBUG_VERBOSE(" id = " << (decl)->getRegVar()->getId() << std::endl);
-#endif
+
+      }
+      if (decl->getRegVar()->isPhyRegAssigned() == false) {
+        phyRegAssigned = false;
+      }
+    } else {
+      decl->getRegVar()->setId(UNDEFINED_VAL);
     }
+  }
 
-    //
-    // if no chosen candidate for reg allocation return
-    //
-    if (numVarId == 0 ||
-        (verifyRA == false &&
-         areAllPhyRegAssigned == true))
-    {
-        // If all variables have physical register assignments
-        // there are no candidates for allocation
-        numVarId = 0;
-        return;
-    }
-
-    //
-    // put selected reg vars into vars[]
-    //
-    vars.resize(numVarId);
-    for (auto dcl : gra.kernel.Declares)
-    {
-        if (livenessCandidate(dcl, verifyRA) &&
-            dcl->getAliasDeclare() == NULL)
-        {
-            G4_RegVar* var = dcl->getRegVar();
-            vars[var->getId()] = var;
-        }
-    }
-
-    addr_taken = BitSet(numVarId, false);
-
-    numBBId = (unsigned) fg.size();
-
-    def_in.resize(numBBId);
-    def_out.resize(numBBId);
-    use_in.resize(numBBId);
-    use_out.resize(numBBId);
-    use_gen.resize(numBBId);
-    use_kill.resize(numBBId);
-    indr_use.resize(numBBId);
-
-    for (unsigned i = 0; i < numBBId; i++)
-    {
-        def_in[i]  = BitSet(numVarId, false);
-        def_out[i] = BitSet(numVarId, false);
-        use_in[i]  = BitSet(numVarId, false);
-        use_out[i] = BitSet(numVarId, false);
-        use_gen[i] = BitSet(numVarId, false);
-        use_kill[i]= BitSet(numVarId, false);
-        indr_use[i]= BitSet(numVarId, false);
-    }
-
-    numFnId = (unsigned) fg.funcInfoTable.size();
-    maydef.resize(numFnId);
+  return phyRegAssigned;
 }
 
-LivenessAnalysis::~LivenessAnalysis()
-{
-    //
-    // if no chosen candidate for reg allocation return
-    //
-    if (numVarId == 0)
-    {
-        return;
-    }
+LivenessAnalysis::LivenessAnalysis(GlobalRA &g, unsigned char kind,
+                                   bool verifyRA, bool forceRun)
+    : selectedRF(kind), pointsToAnalysis(g.pointsToAnalysis), gra(g),
+      fg(g.kernel.fg) {
+  //
+  // NOTE:
+  // The maydef sets are simply aliases to the mayuse sets, since their uses are
+  // mutually exclusive.
+  //
+  // Go over each reg var if it's a liveness candidate, assign id for bitset.
+  //
+  bool areAllPhyRegAssigned = !forceRun;
 
-    for (auto it : neverDefinedRows)
-    {
-        it.second->~BitSet();
-    }
+  areAllPhyRegAssigned = setVarIDs(verifyRA, areAllPhyRegAssigned);
 
-    // Remove liveness inserted pseudo kills
-    for (auto bbIt = fg.begin(); bbIt != fg.end(); ++bbIt)
-    {
-        auto bb = (*bbIt);
-        for (auto instIt = bb->begin(); instIt != bb->end();)
-        {
-            auto inst = (*instIt);
-            if (!inst->isPseudoKill())
-            {
-                ++instIt;
-                continue;
-            }
-            auto src0 = inst->getSrc(0);
-            MUST_BE_TRUE(src0 && src0->isImm(), "expecting src0 immediate for pseudo kill");
-            if (src0->asImm()->getImm() == PseudoKillType::FromLiveness)
-            {
-                instIt = bb->erase(instIt);
-                continue;
-            }
-            ++instIt;
-        }
+  // For Alias Dcl
+  for (auto decl : gra.kernel.Declares) {
+    if (livenessCandidate(decl, verifyRA) && decl->getAliasDeclare() != NULL) {
+      // It is an alias declaration. Set its id = base declaration id
+      decl->getRegVar()->setId(decl->getAliasDeclare()->getRegVar()->getId());
     }
+    VISA_DEBUG_VERBOSE({
+      decl->getRegVar()->emit(std::cout);
+      std::cout << " id = " << decl->getRegVar()->getId() << "\n";
+    });
+  }
+
+  //
+  // if no chosen candidate for reg allocation return
+  //
+  if (numVarId == 0 || (verifyRA == false && areAllPhyRegAssigned == true)) {
+    // If all variables have physical register assignments
+    // there are no candidates for allocation
+    numVarId = 0;
+    return;
+  }
+
+  //
+  // put selected reg vars into vars[]
+  //
+  vars.resize(numVarId);
+  for (auto dcl : gra.kernel.Declares) {
+    if (livenessCandidate(dcl, verifyRA) && dcl->getAliasDeclare() == NULL) {
+      G4_RegVar *var = dcl->getRegVar();
+      vars[var->getId()] = var;
+    }
+  }
+
+  addr_taken = BitSet(numVarId, false);
+
+  numBBId = (unsigned)fg.size();
+
+  def_in.resize(numBBId);
+  def_out.resize(numBBId);
+  use_in.resize(numBBId);
+  use_out.resize(numBBId);
+  use_gen.resize(numBBId);
+  use_kill.resize(numBBId);
+  indr_use.resize(numBBId);
 }
 
-bool LivenessAnalysis::livenessCandidate(G4_Declare* decl, bool verifyRA)
-{
-    LocalLiveRange* declLR = nullptr;
-    if (verifyRA == false && (declLR = gra.getLocalLR(decl)) && declLR->getAssigned() && !declLR->isEOT())
-    {
+LivenessAnalysis::~LivenessAnalysis() {
+  //
+  // if no chosen candidate for reg allocation return
+  //
+  if (numVarId == 0) {
+    return;
+  }
+
+  // Remove liveness inserted pseudo kills
+  for (auto bb : fg) {
+    for (auto instIt = bb->begin(); instIt != bb->end();) {
+      auto inst = (*instIt);
+      if (inst->isPseudoKill()) {
+        auto src0 = inst->getSrc(0);
+        vISA_ASSERT(src0 && src0->isImm(),
+                    "expecting src0 immediate for pseudo kill");
+        if (src0->asImm()->getImm() ==
+            static_cast<int64_t>(PseudoKillType::FromLiveness)) {
+          instIt = bb->erase(instIt);
+          continue;
+        }
+      }
+      ++instIt;
+    }
+  }
+}
+
+bool LivenessAnalysis::livenessCandidate(const G4_Declare *decl,
+                                         bool verifyRA) const {
+  const LocalLiveRange *declLR = nullptr;
+  if (verifyRA == false && (declLR = gra.getLocalLR(decl)) &&
+      declLR->getAssigned() && !declLR->isEOT()) {
+    return false;
+  } else if ((selectedRF & decl->getRegFile())) {
+    if (selectedRF & G4_GRF) {
+      if ((decl->getRegFile() & G4_INPUT) &&
+          decl->getRegVar()->isPhyRegAssigned() &&
+          !decl->getRegVar()->isGreg()) {
         return false;
-    }
-    else if ((selectedRF & decl->getRegFile()))
-    {
-        if ((selectedRF & G4_GRF) && (decl->getRegFile() & G4_INPUT))
-        {
-            if (decl->getRegVar()->isPhyRegAssigned() && !decl->getRegVar()->isGreg())
-            {
-                return false;
-            }
-            if (decl->getByteSize() == 0)
-            {
-                // regrettably, this can happen for arg/retval pre-defined variable
-                return false;
-            }
-        }
-        return true;
-    }
-    else
-    {
+      }
+      if (decl->getByteSize() == 0) {
+        // regrettably, this can happen for arg/retval pre-defined variable
         return false;
+      }
     }
+    return true;
+  } else {
+    return false;
+  }
 }
 
-void LivenessAnalysis::updateKillSetForDcl(G4_Declare* dcl, BitSet* curBBGen, BitSet* curBBKill, G4_BB* curBB, BitSet* entryBBGen, BitSet* entryBBKill, G4_BB* entryBB, unsigned scopeID)
-{
-    if (scopeID != 0 &&
-        scopeID != UINT_MAX &&
-        dcl->getScopeID() == scopeID)
-    {
-        entryBBKill->set(dcl->getRegVar()->getId(), true);
-        entryBBGen->set(dcl->getRegVar()->getId(), false);
-#ifdef DEBUG_VERBOSE_ON
-        DEBUG_VERBOSE("Killed sub-routine scope " << dcl->getName() << " at bb with id = " << entryBB->getId() << std::endl);
-#endif
-    }
+void LivenessAnalysis::updateKillSetForDcl(
+    G4_Declare *dcl, SparseBitVector *curBBGen, SparseBitVector *curBBKill,
+    G4_BB *curBB, SparseBitVector *entryBBGen, SparseBitVector *entryBBKill,
+    G4_BB *entryBB, unsigned scopeID) {
+  if (scopeID != 0 && scopeID != UINT_MAX && dcl->getScopeID() == scopeID) {
+    entryBBKill->set(dcl->getRegVar()->getId());
+    entryBBGen->reset(dcl->getRegVar()->getId());
+    VISA_DEBUG_VERBOSE(std::cout
+                       << "Killed sub-routine scope " << dcl->getName()
+                       << " at bb with id = " << entryBB->getId() << "\n");
+  }
 }
 
-// Scoping info is stored per decl. A variable can be either global scope (default),
-// sub-routine scope, or basic block scope. This function iterates over all
-// instructions and their operands in curBB and if scoping for it is set in symbol
-// table then it marks kills accordingly. A bb scope variable is killed in the bb it appears
-// and a sub-routine local variable is killed in entry block of the sub-routine. No
-// error check is performed currently so if variable scoping information is incorrect
-// then generated code will be so too.
-void LivenessAnalysis::performScoping(BitSet* curBBGen, BitSet* curBBKill, G4_BB* curBB, BitSet* entryBBGen, BitSet* entryBBKill, G4_BB* entryBB)
-{
-    unsigned scopeID = curBB->getScopeID();
-    for( INST_LIST_ITER it = curBB->begin();
-        it != curBB->end();
-        it++ )
-    {
-        G4_INST* inst = (*it);
+// Scoping info is stored per decl. A variable can be either global scope
+// (default), sub-routine scope, or basic block scope. This function iterates
+// over all instructions and their operands in curBB and if scoping for it is
+// set in symbol table then it marks kills accordingly. A bb scope variable is
+// killed in the bb it appears and a sub-routine local variable is killed in
+// entry block of the sub-routine. No error check is performed currently so if
+// variable scoping information is incorrect then generated code will be so too.
+void LivenessAnalysis::performScoping(SparseBitVector *curBBGen,
+                                      SparseBitVector *curBBKill, G4_BB *curBB,
+                                      SparseBitVector *entryBBGen,
+                                      SparseBitVector *entryBBKill,
+                                      G4_BB *entryBB) {
+  unsigned scopeID = curBB->getScopeID();
+  for (G4_INST *inst : *curBB) {
+    G4_DstRegRegion *dst = inst->getDst();
 
-        G4_DstRegRegion* dst = inst->getDst();
-
-        if( dst &&
-            dst->getBase()->isRegAllocPartaker() )
-        {
-            G4_Declare* dcl = GetTopDclFromRegRegion( dst );
-            updateKillSetForDcl( dcl, curBBGen, curBBKill, curBB, entryBBGen, entryBBKill, entryBB, scopeID );
-        }
-
-        for( int i = 0; i < G4_MAX_SRCS; i++ )
-        {
-            G4_Operand* src = inst->getSrc(i);
-
-            if( src )
-            {
-                if( src->isSrcRegRegion() &&
-                    src->asSrcRegRegion()->getBase()->isRegAllocPartaker() )
-                {
-                    G4_Declare* dcl = GetTopDclFromRegRegion( src );
-                    updateKillSetForDcl( dcl, curBBGen, curBBKill, curBB, entryBBGen, entryBBKill, entryBB, scopeID );
-                }
-                else if( src->isAddrExp() &&
-                    src->asAddrExp()->getRegVar()->isRegAllocPartaker() )
-                {
-                    G4_Declare* dcl = src->asAddrExp()->getRegVar()->getDeclare();
-
-                    while( dcl->getAliasDeclare() != NULL )
-                    {
-                        dcl = dcl->getAliasDeclare();
-                    }
-
-                    updateKillSetForDcl( dcl, curBBGen, curBBKill, curBB, entryBBGen, entryBBKill, entryBB, scopeID );
-                }
-            }
-        }
+    if (dst && dst->getBase()->isRegAllocPartaker()) {
+      G4_Declare *dcl = GetTopDclFromRegRegion(dst);
+      updateKillSetForDcl(dcl, curBBGen, curBBKill, curBB, entryBBGen,
+                          entryBBKill, entryBB, scopeID);
     }
+
+    for (int i = 0, numSrc = inst->getNumSrc(); i < numSrc; i++) {
+      G4_Operand *src = inst->getSrc(i);
+      if (src) {
+        if (src->isSrcRegRegion() &&
+            src->asSrcRegRegion()->getBase()->isRegAllocPartaker()) {
+          G4_Declare *dcl = GetTopDclFromRegRegion(src);
+          updateKillSetForDcl(dcl, curBBGen, curBBKill, curBB, entryBBGen,
+                              entryBBKill, entryBB, scopeID);
+        } else if (src->isAddrExp() &&
+                   src->asAddrExp()->getRegVar()->isRegAllocPartaker()) {
+          G4_Declare *dcl =
+              src->asAddrExp()->getRegVar()->getDeclare()->getRootDeclare();
+
+          updateKillSetForDcl(dcl, curBBGen, curBBKill, curBB, entryBBGen,
+                              entryBBKill, entryBB, scopeID);
+        }
+      }
+    }
+  }
 }
 
-void LivenessAnalysis::detectNeverDefinedVarRows()
-{
-    // This function records variables and its rows that are never defined
-    // in the kernel. This information helps detect kills for partial
-    // writes when VISA optimizer optimizes away some rows of a variable.
-    // In interest of compile time we only look for full rows that are
-    // not defined rather than sub-regs.
-    std::map<G4_Declare*, BitSet*> largeDefs;
+void LivenessAnalysis::detectNeverDefinedVarRows() {
+  // This function records variables and its rows that are never defined
+  // in the kernel. This information helps detect kills for partial
+  // writes when VISA optimizer optimizes away some rows of a variable.
+  // In interest of compile time we only look for full rows that are
+  // not defined rather than sub-regs.
+  std::unordered_map<G4_Declare *, BitSet> largeDefs;
 
-    // Populate largeDefs map with dcls > 1 GRF size
-    for (auto dcl : gra.kernel.Declares)
-    {
-        if (dcl->getAliasDeclare() || dcl->getIsPartialDcl() || dcl->getAddressed())
-            continue;
+  // Populate largeDefs map with dcls > 1 GRF size
+  for (auto dcl : gra.kernel.Declares) {
+    if (dcl->getAliasDeclare() || dcl->getIsPartialDcl() || dcl->getAddressed())
+      continue;
 
-        if (dcl->getRegFile() != G4_GRF)
-            continue;
+    if (dcl->getRegFile() != G4_GRF)
+      continue;
 
-        unsigned int dclNumRows = dcl->getNumRows();
+    unsigned int dclNumRows = dcl->getNumRows();
 
-        if (dclNumRows < 2)
-            continue;
+    if (dclNumRows < 2)
+      continue;
 
-        BitSet* bitset = new (m) BitSet(dclNumRows, false);
+    BitSet bitset(dclNumRows, false);
 
-        largeDefs.insert(std::make_pair(dcl, bitset));
-    }
+    largeDefs.insert(std::make_pair(dcl, std::move(bitset)));
+  }
 
-    if (largeDefs.size() == 0)
-        return;
+  if (largeDefs.empty())
+    return;
 
-    // Update row usage of each dcl in largeDefs
-    for (auto bb : gra.kernel.fg)
-    {
-        for (auto inst : *bb)
-        {
-            auto dst = inst->getDst();
-            if (!dst)
-                continue;
+  const unsigned bytesPerGRF = fg.builder->numEltPerGRF<Type_UB>();
 
-            auto dstTopDcl = dst->getTopDcl();
+  // Update row usage of each dcl in largeDefs
+  for (auto bb : gra.kernel.fg) {
+    for (auto inst : *bb) {
+      auto dst = inst->getDst();
+      if (!dst)
+        continue;
 
-            if (dstTopDcl)
-            {
-                auto it = largeDefs.find(dstTopDcl);
+      auto dstTopDcl = dst->getTopDcl();
 
-                if (it == largeDefs.end())
-                {
-                    continue;
-                }
+      if (dstTopDcl) {
+        auto it = largeDefs.find(dstTopDcl);
 
-                unsigned int lb = dst->getLeftBound();
-                unsigned int rb = dst->getRightBound();
-
-                unsigned int rowStart = lb / G4_GRF_REG_NBYTES;
-                unsigned int rowEnd = rb / G4_GRF_REG_NBYTES;
-
-                it->second->set(rowStart, rowEnd);
-            }
-        }
-    }
-
-    // Propagate largeDefs to neverDefinedRows bit vector to later bitwise OR it
-    for (auto it : largeDefs)
-    {
-        bool allSet = true;
-        unsigned int numRows = it.first->getNumRows();
-        for (unsigned int i = 0; i < numRows; i++)
-        {
-            if (!it.second->isSet(i))
-            {
-                allSet = false;
-                break;
-            }
+        if (it == largeDefs.end()) {
+          continue;
         }
 
-        if (allSet)
-            continue;
+        unsigned int rowStart = dst->getLeftBound() / bytesPerGRF;
+        unsigned int rowEnd = dst->getRightBound() / bytesPerGRF;
 
-        BitSet* undefinedRows = new (m) BitSet(it.first->getByteSize(), false);
+        it->second.set(rowStart, rowEnd);
+      }
+    }
+  }
 
-        for (unsigned int i = 0; i < numRows; i++)
-        {
-            if (!it.second->isSet(i))
-            {
-                undefinedRows->set((i*G4_GRF_REG_NBYTES), ((i+1)*G4_GRF_REG_NBYTES) - 1);
-            }
+  // Propagate largeDefs to neverDefinedRows bit vector to later bitwise OR it
+  for (const auto &it : largeDefs) {
+    unsigned int numRows = it.first->getNumRows();
+    BitSet *undefinedRows = nullptr;
+    for (unsigned int i = 0; i < numRows; i++) {
+      if (!it.second.isSet(i)) {
+        if (undefinedRows == nullptr) {
+          undefinedRows =
+              &neverDefinedRows
+                   .emplace(it.first, BitSet(it.first->getByteSize(), false))
+                   .first->second;
         }
-
-        neverDefinedRows.insert(std::make_pair(it.first, undefinedRows));
+        undefinedRows->set(i * bytesPerGRF, i * bytesPerGRF + bytesPerGRF - 1);
+      }
     }
+  }
+}
 
-    for (auto it : largeDefs)
-    {
-        it.second->~BitSet();
+// #1 - (P166) sel (M1, 8) V2(0,0)<1> 0x1:d 0x0:d
+// #2 - (W) mov(M1, 8) V1(0,0)<1> 0x0:ud
+// #3 - (W) mov (M1, 1) V3 0x1:ud
+// #4 - add (M1, 8) V1(0,0)<1> V2(0,0)<1;1,0> V3(0,0)<0;1,0>
+//
+// In above 3d program, V1 is written once using WriteEnable and and once without
+// WriteEnable. A var must be treated as KILLED only for widest def. In this case,
+// widest def of V1 is one with WriteEnable set. Although def of V1 in inst# 4
+// writes all enabled channels, it may not be as wide as WriteEnable in inst#1.
+// Marking #4 as KILL allows RA to use same register for V1 and V3 which can be
+// incorrect if all but lowest channel are enabled. Because in this case lowest
+// channel data would be overwritten by V3 def.
+//
+// In this method, we gather all variables written with WriteEnable and refer to
+// this list when computing pseudo_kill. Note that WriteEnable takes effect only
+// in divergent context. In other words, for ESIMD target, all channels are enabled
+// at thread dispatch. Whereas for 3d, even entry BB is considered to be divergent.
+void LivenessAnalysis::collectNoMaskVars() {
+  for (auto bb : gra.kernel.fg) {
+    for (auto inst : *bb) {
+      // pseudo_kill (e.g. from lifetime.start) writes no data, so it is not a
+      // NoMask def that a later default-mask def could fail to cover.
+      if (!inst->isWriteEnableInst() || inst->isPseudoKill())
+        continue;
+
+      auto inDivergentContext = [&]() {
+        // 3d is always in divergent context
+        // ESIMD is divergent only in BBs that are explicitly divergent
+        return fg.getKernel()->getInt32KernelAttr(Attributes::ATTR_Target) ==
+                   VISA_3D ||
+               !bb->isAllLaneActive();
+      };
+
+      G4_Operand *opnd = nullptr;
+      if (livenessClass(G4_GRF))
+        opnd = inst->getDst();
+      else if (livenessClass(G4_FLAG))
+        opnd = inst->getCondMod();
+
+      if (opnd && opnd->getBase() && opnd->getBase()->isRegAllocPartaker() &&
+          inDivergentContext()) {
+        defWriteEnable.insert(opnd->getTopDcl());
+      }
     }
+  }
+}
+
+bool LivenessAnalysis::doesVarNeedNoMaskForKill(const G4_Declare* dcl) const {
+  return defWriteEnable.count(dcl) == 0 ? false : true;
 }
 
 //
 // compute liveness of reg vars
-// Each reg var indicates a region within the register file. As such, the case in which two consecutive defs
-// of a reg region without any use in between does not mean the second def overwrites the first one because the two defs
-// may write different parts of the region. Def vectors are used to track which definitions of reg vars reach
-// the entry and the end of a basic block, which tell us the first definitions of reg vars. Use vectors track which
-// uses of reg vars are anticipated, which tell use the uses of reg vars.Def and Use vectors encapsulate the liveness
-// of reg vars.
+// Each reg var indicates a region within the register file. As such, the case
+// in which two consecutive defs of a reg region without any use in between does
+// not mean the second def overwrites the first one because the two defs may
+// write different parts of the region. Def vectors are used to track which
+// definitions of reg vars reach the entry and the end of a basic block, which
+// tell us the first definitions of reg vars. Use vectors track which uses of
+// reg vars are anticipated, which tell use the uses of reg vars.Def and Use
+// vectors encapsulate the liveness of reg vars.
 //
-void LivenessAnalysis::computeLiveness()
-{
-    //
-    // no reg var is selected, then no need to compute liveness
-    //
-    if (getNumSelectedVar() == 0)
-    {
-        return;
+void LivenessAnalysis::computeLiveness() {
+  //
+  // no reg var is selected, then no need to compute liveness
+  //
+  if (getNumSelectedVar() == 0) {
+    return;
+  }
+
+  startTimer(TimerID::LIVENESS);
+
+  //
+  // mark input arguments live at the entry of kernel
+  // mark output arguments live at the exit of kernel
+  //
+  SparseBitVector inputDefs;
+  SparseBitVector outputUses;
+
+  for (unsigned i = 0; i < numVarId; i++) {
+    bool setLiveIn = false;
+    if (!vars[i])
+      continue;
+
+    G4_Declare *decl = vars[i]->getDeclare();
+
+    if ((decl->isInput() == true &&
+         !(fg.builder->getFCPatchInfo()->getFCComposableKernel() &&
+           !decl->isLiveIn())) &&
+        !(fg.builder->isPreDefArg(decl) &&
+          (fg.builder->getIsKernel() ||
+           (fg.getIsStackCallFunc() && fg.builder->getArgSize() == 0))))
+      setLiveIn = true;
+
+    // FIXME: Why make this liveIn? we are copying RealR0 to BuiltInR0 at kernel
+    // entry, so by definition it's not live-in.
+    if (!fg.builder->canReadR0() && decl == fg.builder->getBuiltinR0())
+      setLiveIn = true;
+
+    if (setLiveIn) {
+      inputDefs.set(i);
+      VISA_DEBUG_VERBOSE(std::cout << "First def input = " << decl->getName()
+                                   << "\n");
     }
 
-    startTimer(TIMER_LIVENESS);
+    bool setLiveOut = false;
+    if (decl->isOutput() == true &&
+        !(fg.builder->isPreDefRet(decl) &&
+          (fg.builder->getIsKernel() ||
+           (fg.getIsStackCallFunc() && fg.builder->getRetVarSize() == 0))))
+      setLiveOut = true;
 
-#ifdef DEBUG_VERBOSE_ON
-    std::vector<FuncInfo*>& fns = fg.funcInfoTable;
-#endif
-    //
-    // mark input arguments live at the entry of kernel
-    // mark output arguments live at the exit of kernel
-    //
-    BitSet inputDefs(numVarId, false);
-    BitSet outputUses(numVarId, false);
+    // FIXME: Why do we need to force builtinR0 to be liveOut?
+    if (!fg.builder->canReadR0() && decl == fg.builder->getBuiltinR0())
+      setLiveOut = true;
 
-    for (unsigned i = 0; i < numVarId; i++)
-    {
-        G4_Declare *decl = vars[i]->getDeclare();
-        if (((decl->isInput() == true &&
-             !(fg.builder->getFCPatchInfo() &&
-               fg.builder->getFCPatchInfo()->getFCComposableKernel() &&
-               !decl->isLiveIn())) &&
-             !(fg.builder->isPreDefArg(decl) &&
-               (fg.builder->getIsKernel() ||
-                (fg.getIsStackCallFunc() &&
-                 fg.builder->getArgSize() == 0)))) ||
-            (fg.builder->getOption(vISA_enablePreemption) &&
-             decl == fg.builder->getBuiltinR0()) )
-        {
-            inputDefs.set( i, true );
-#ifdef DEBUG_VERBOSE_ON
-            DEBUG_VERBOSE("First def input = " << decl->getName() << std::endl);
-#endif
-        }
-        if ((decl->isOutput() == true &&
-            !(fg.builder->isPreDefRet(decl) &&
-               (fg.builder->getIsKernel() ||
-                (fg.getIsStackCallFunc() &&
-                 fg.builder->getRetVarSize() == 0)))) ||
-            (fg.builder->getOption(vISA_enablePreemption) &&
-              decl == fg.builder->getBuiltinR0()))
-        {
-            outputUses.set( i, true );
-#ifdef DEBUG_VERBOSE_ON
-            DEBUG_VERBOSE("First def output    = " << decl->getName() << std::endl);
-#endif
-        }
+    if (setLiveOut) {
+      outputUses.set(i);
+      VISA_DEBUG_VERBOSE(
+          std::cout << "First def output    = " << decl->getName() << "\n");
     }
+  }
+
+  //
+  // clean up def_in & def_out that are used in markFirstDef
+  //
+  for (unsigned i = 0; i < numBBId; i++) {
+    def_in[i].clear();
+    def_out[i].clear();
+  }
+
+  collectNoMaskVars();
+  if (livenessClass(G4_GRF))
+    detectNeverDefinedVarRows();
+
+  //
+  // compute def_out and use_in vectors for each BB
+  //
+  for (G4_BB *bb : fg) {
+    unsigned id = bb->getId();
+
+    computeGenKillandPseudoKill(bb, def_out[id], use_in[id], use_gen[id],
+                                use_kill[id]);
 
     //
-    // clean up def_in & def_out that are used in markFirstDef
+    // exit block: mark output parameters live
     //
-    for (unsigned i = 0; i < numBBId; i++)
-    {
-        def_in[i].clear();
-        def_out[i].clear();
+    if (bb->Succs.empty()) {
+      use_out[id] = outputUses;
     }
+  }
 
-    if (livenessClass(G4_GRF))
-        detectNeverDefinedVarRows();
+  G4_BB *subEntryBB = NULL;
+  SparseBitVector *subEntryKill = NULL;
+  SparseBitVector *subEntryGen = NULL;
 
+  if (fg.getKernel()->getInt32KernelAttr(Attributes::ATTR_Target) == VISA_CM) {
     //
-    // compute def_out and use_in vectors for each BB
+    // Top-down order of BB list iteration guarantees that
+    // entry BB of each sub-routine will be seen before any other
+    // BBs belonging to that sub-routine. This assumes that BBs of
+    // a sub-routine are laid out back to back in bb list.
     //
-    for (BB_LIST_ITER it = fg.begin(); it != fg.end(); ++it)
-    {
-        G4_BB * bb = *it;
-        unsigned id = bb->getId();
+    for (auto bb : fg) {
+      unsigned id = bb->getId();
 
-        computeGenKillandPseudoKill((*it), def_out[id], use_in[id], use_gen[id], use_kill[id]);
+      if (bb->getScopeID() != 0 && bb->getScopeID() != UINT_MAX) {
+        subEntryBB = fg.sortedFuncTable[bb->getScopeID() - 1]->getInitBB();
+        unsigned entryBBID = subEntryBB->getId();
+        subEntryKill = &use_kill[entryBBID];
+        subEntryGen = &use_gen[entryBBID];
+      }
 
-        //
-        // exit block: mark output parameters live
-        //
-        if (bb->Succs.empty())
-        {
-            use_out[id] = outputUses;
-        }
+      //
+      // Mark explicitly scoped variables as kills
+      //
+      performScoping(&use_gen[id], &use_kill[id], bb, subEntryGen, subEntryKill,
+                     subEntryBB);
     }
+  }
 
-    G4_BB* subEntryBB = NULL;
-    BitSet* subEntryKill = NULL;
-    BitSet* subEntryGen = NULL;
-
-    if (fg.builder->getOptions()->getTarget() == VISA_CM)
-    {
-        //
-        // Top-down order of BB list iteration guarantees that
-        // entry BB of each sub-routine will be seen before any other
-        // BBs belonging to that sub-routine. This assumes that BBs of
-        // a sub-routine are laid out back to back in bb list.
-        //
-        for (auto bb : fg)
-        {
-            unsigned id = bb->getId();
-
-            if (bb->getScopeID() != 0 &&
-                bb->getScopeID() != UINT_MAX)
-            {
-                subEntryBB = fg.sortedFuncTable[bb->getScopeID() - 1]->getInitBB();
-                unsigned entryBBID = subEntryBB->getId();
-                subEntryKill = &use_kill[entryBBID];
-                subEntryGen = &use_gen[entryBBID];
-            }
-
-            //
-            // Mark explicitly scoped variables as kills
-            //
-            performScoping(&use_gen[id], &use_kill[id], bb, subEntryGen, subEntryKill, subEntryBB);
-        }
+  //
+  // compute indr accesses
+  //
+  if (selectedRF & G4_GRF) {
+    // only GRF variables can have their address taken
+    for (auto bb : fg) {
+      const REGVAR_VECTOR &grfVec =
+          pointsToAnalysis.getIndrUseVectorForBB(bb->getId());
+      for (const pointInfo addrTaken : grfVec) {
+        indr_use[bb->getId()].set(addrTaken.var->getId());
+        addr_taken.set(addrTaken.var->getId(), true);
+      }
     }
+  }
+  //
+  // Perform inter-procedural context-sensitive flow analysis.
+  // This is required when the CFG involves function calls with multiple calling
+  // contexts for the same function, as peforming just a context-insensitive
+  // analysis results in uses being propgated along paths that are not feasible
+  // in the actual program.
+  //
+  if (performIPA()) {
+    hierarchicalIPA(inputDefs, outputUses);
+    stopTimer(TimerID::LIVENESS);
+    return;
+  }
 
-    //
-    // compute indr accesses
-    //
-    if( selectedRF & G4_GRF )
-    {
-        // only GRF variables can have their address taken
-        for (auto bb : fg)
-        {
-            const REGVAR_VECTOR* grfVecPtr = pointsToAnalysis.getIndrUseVectorPtrForBB( bb->getId() );
-            for( unsigned i = 0; i < grfVecPtr->size(); i++ )
-            {
-                G4_RegVar* addrTaken =(*grfVecPtr)[i];
-                indr_use[bb->getId()].set( addrTaken->getId(), true );
-                addr_taken.set(addrTaken->getId(), true);
-            }
+  if (fg.getKernel()->getInt32KernelAttr(Attributes::ATTR_Target) == VISA_3D &&
+      (selectedRF & G4_GRF || selectedRF & G4_FLAG) && fg.getNumFuncs() > 0) {
+    // compute the maydef for each subroutine
+    maydefAnalysis();
+  }
+
+  auto getPostOrder = [](G4_BB *S, std::vector<G4_BB *> &PO) {
+    std::stack<std::pair<G4_BB *, BB_LIST_ITER>> Stack;
+    std::set<G4_BB *> Visited;
+
+    Stack.push({S, S->Succs.begin()});
+    Visited.insert(S);
+    while (!Stack.empty()) {
+      G4_BB *Curr = Stack.top().first;
+      BB_LIST_ITER It = Stack.top().second;
+
+      if (It != Curr->Succs.end()) {
+        G4_BB *Child = *Stack.top().second++;
+        if (Visited.insert(Child).second) {
+          Stack.push({Child, Child->Succs.begin()});
         }
+        continue;
+      }
+      PO.push_back(Curr);
+      Stack.pop();
     }
-    //
-    // Perform inter-procedural context-sensitive flow analysis.
-    // This is required when the CFG involves function calls with multiple calling
-    // contexts for the same function, as peforming just a context-insensitive
-    // analysis results in uses being propgated along paths that are not feasible
-    // in the actual program.
-    //
+  };
 
-    if (performIPA() && fg.builder->getOption(vISA_hierarchicaIPA))
-    {
-        hierarchicalIPA(inputDefs, outputUses);
-        stopTimer(TIMER_LIVENESS);
-        return;
-    }
+  std::vector<G4_BB *> PO;
+  getPostOrder(fg.getEntryBB(), PO);
 
-    // IPA is currently very slow for large number of call sites, so disable it to save compile time
-    if (performIPA() && fg.getNumCalls() < 1024)
-    {
+  bool change;
 
-        //
-        // Bitsets used to calcuate function summaries for inter-procedural liveness analysis.
-        //
-        std::vector<BitSet> bypass_in(numBBId);
-        std::vector<BitSet> bypass_out(numBBId);
-        std::vector<BitSet> bypass(numFnId);
-        std::vector<BitSet>& mayuse_in(use_in);
-        std::vector<BitSet>& mayuse_out(use_out);
-        std::vector<BitSet> mayuse(numFnId);
+  //
+  // backward flow analysis to propagate uses (locate last uses)
+  //
+  do {
+    change = false;
+    for (auto I = PO.begin(), E = PO.end(); I != E; ++I)
+      change |= contextFreeUseAnalyze(*I, change);
+  } while (change);
 
-        std::vector<BitSet> maydef_in(numBBId);
-        std::vector<BitSet> maydef_out(numBBId);
+  //
+  // initialize entry block with payload input
+  //
+  def_in[fg.getEntryBB()->getId()] = std::move(inputDefs);
 
-        for (unsigned i = 0; i < numBBId; i++)
-        {
-            bypass_in[i]  = use_gen[i];
-            bypass_out[i] = BitSet(numVarId, false);
-            maydef_in[i]  = BitSet(numVarId, false);
-            maydef_out[i] = def_out[i];
-        }
+  //
+  // forward flow analysis to propagate defs (locate first defs)
+  //
+  do {
+    change = false;
+    for (auto I = PO.rbegin(), E = PO.rend(); I != E; ++I)
+      change |= contextFreeDefAnalyze(*I, change);
+  } while (change);
 
-        for (unsigned i = 0; i < numFnId; i++)
-        {
-            unsigned fid = fg.funcInfoTable[i]->getId();
-            unsigned iid = fg.funcInfoTable[i]->getInitBB()->getId();
-            unsigned eid = fg.funcInfoTable[i]->getExitBB()->getId();
-            bypass[fid] = bypass_in[iid];
-            mayuse[fid] = mayuse_in[iid];
-            maydef[fid] = maydef_out[eid];
-        }
-
-        //
-        // Determine use sets.
-        //
-        // Initialize set used for calculating function summaries for functions with multiple
-        // callers.
-        //
-        std::list<G4_BB*>::iterator it = fg.begin();
-
-        for ( ; it != fg.end(); ++it) {
-            FuncInfo* funcInfoBB = (*it)->getCalleeInfo();
-
-            if ((*it)->getBBType() & G4_BB_CALL_TYPE)
-            {
-                MUST_BE_TRUE(funcInfoBB != NULL, ERROR_REGALLOC);
-                MUST_BE_TRUE((*it)->Succs.front()->getBBType() & G4_BB_INIT_TYPE, ERROR_REGALLOC);
-                MUST_BE_TRUE((*it)->Succs.size() == 1, ERROR_REGALLOC);
-            }
-            else if ((*it)->getBBType() & G4_BB_RETURN_TYPE)
-            {
-                MUST_BE_TRUE((*it)->Preds.front()->getBBType() & G4_BB_EXIT_TYPE, ERROR_REGALLOC);
-                MUST_BE_TRUE((*it)->Preds.size() == 1, ERROR_REGALLOC);
-            }
-            else if ((*it)->getBBType() & G4_BB_INIT_TYPE)
-            {
-                std::list<G4_BB*>::iterator jt = (*it)->Preds.begin();
-                for ( ; jt != (*it)->Preds.end(); ++jt)
-                {
-                    MUST_BE_TRUE((*jt)->getBBType() & G4_BB_CALL_TYPE, ERROR_REGALLOC);
-                }
-                if ((*it)->Preds.size() > 1)
-                {
-                    MUST_BE_TRUE(
-                        (*it)->Preds.front()->getCalleeInfo()->doIPA() == true,
-                         ERROR_REGALLOC);
-                }
-                else if ((*it)->Preds.size() > 0)
-                {
-                    MUST_BE_TRUE(
-                        (*it)->Preds.front()->getCalleeInfo()->doIPA() == false,
-                         ERROR_REGALLOC);
-                }
-            }
-            else if ((*it)->getBBType() & G4_BB_EXIT_TYPE)
-            {
-                std::list<G4_BB*>::iterator jt = (*it)->Succs.begin();
-                for ( ; jt != (*it)->Succs.end(); ++jt)
-                {
-                    MUST_BE_TRUE((*jt)->getBBType() & G4_BB_RETURN_TYPE, ERROR_REGALLOC);
-                }
-
-                unsigned int bbid = (*it)->getId();
-                //
-                // Required pessimistic initialization for bypass out set.
-                //
-                bypass_out[bbid].setAll();
-            }
-        }
-        //
-        // Backward flow analysis to calculate use(live) sets.
-        //    We perform three fixed point iterations.
-        //    The first two are required to calculate function summaries.
-        //    The function summaries are represented by two sets - the bypass set and the
-        //    mayuse sets.
-        //    The third one performs the actual liveness analysis considering each function
-        //    call and its related subgraph as a blackbox, using just the calculated function
-        //    summaries for it.
-        //
-        bool change = true;
-        //
-        // Phase (1) - determine bypass sets for each function
-        //    The set of registers which if live at the RETURN NODE will be live at the
-        //    CALL node. Typically these are the variables that are not used at all by
-        //    the called function.
-        //
-        while (change)
-        {
-            change = false;
-            BB_LIST::iterator rit = fg.end();
-            do
-            {
-                //
-                //    bypass_out[n] =
-                //       (if type(n) == cgf_exit_block)
-                //          output_uses[n]
-                //       (if type(n) == call and f == callee[n])
-                //            (bypass[f] and bypass_in[return_node(n)]
-                //       (if type(n) != CALL and  type(n) != EXIT)
-                //            bypass_in[s1] + bypass_in[s2] + ...
-                //             where s1 s2 ... are the successors of n
-                //    bypass_in[n]  = use[n] + (bypass_out - use_kill[n])
-                //
-                --rit;
-                if (contextSensitiveBackwardDataAnalyze(
-                        (*rit), bypass_in, bypass_out, mayuse, bypass, outputUses, &bypass, G4_BB_EXIT_TYPE))
-                {
-                    change = true;
-                }
-            }
-            while(rit != fg.begin());
-        }
-
-        change = true;
-        //
-        // Phase (2) - determine mayuse sets for each function
-        //    The set of registers that may be used by the called function. This describes
-        //    the set of registers which are always live at INIT node independent of the
-        //    calling context. Typically these are the registers that are used to pass
-        //    arguments to the called function.
-        //
-        while (change)
-        {
-            change = false;
-            BB_LIST::iterator rit = fg.end();
-            do
-            {
-                //
-                //    mayuse_out[n] =
-                //       (if type(n) == cgf_exit_block)
-                //          output_uses[n]
-                //       (if type(n) == call and f == callee[n])
-                //            mayuse[f] + (bypass[f] and mayuse_in[return_node(n)]
-                //       (if type(n) != CALL and  type(n) != EXIT)
-                //            mayuse_in[s1] + mayuse_in[s2] + ...
-                //             where s1 s2 ... are the successors of n
-                //    mayuse_in[n]  = use[n] + (mayuse_out - use_kill[n])
-                //
-                --rit;
-                if (contextSensitiveBackwardDataAnalyze(
-                        (*rit), mayuse_in, mayuse_out, mayuse, bypass, outputUses, &mayuse, G4_BB_EXIT_TYPE))
-                {
-                    change = true;
-                }
-
-            }
-            while(rit != fg.begin());
-        }
-
-        if (fg.builder->getOptions()->getTarget() == VISA_CM)
-        {
-            for (unsigned i = 0; i < numFnId; i++)
-            {
-                unsigned funcScopeID = fg.funcInfoTable[i]->getScopeID();
-                for (unsigned j = 0; j < numVarId; j++)
-                {
-                    G4_Declare *decl = vars[j]->getDeclare();
-                    unsigned declScopeID = decl->getScopeID();
-                    if (declScopeID != 0 &&
-                        funcScopeID >= declScopeID)
-                    {
-                        mayuse[i].set(j, false);
-                    }
-                }
-            }
-        }
-
-        //
-        // The use_in/use_out sets will be initialized with the values of mayuse_in/mayuse_out
-        // because the mayuse_in/mayuse_out sets are aliases to the use_in/use_out. This should
-        // speed up the fixed-point iterations for use_in/use_out.
-        //
-        change = true;
-        //
-        // Phase (3) - determine use sets for each block
-        //    Performs the actual liveness analysis considering each function call and its
-        //    related subgraph as a blackbox, by using just the calculated function summaries
-        //    for it.
-        //
-        while (change)
-        {
-            change = false;
-            BB_LIST::iterator rit = fg.end();
-            do
-            {
-                //
-                //    live_out[n] =
-                //       (if type(n) == cgf_exit_block)
-                //          output_uses[n]
-                //       (if type(n) == call and f == callee[n])
-                //            mayuse[f] + (bypass[f] and live_in[return_node(n)]
-                //       (if type(n) != CALL)
-                //            use_in[s1] + use_in[s2] + ...
-                //             where s1 s2 ... are the successors of n
-                //    live_in[n]  = use[n] + (live_out - use_kill[n])
-                //
-                --rit;
-                if (contextSensitiveBackwardDataAnalyze((*rit), use_in, use_out, mayuse, bypass, outputUses, NULL, 0))
-                {
-                    change = true;
-                }
-
-            }
-            while(rit != fg.begin());
-        }
-
-        //
-        // Determine def sets.
-        //
-
-        //
-        // Forward flow analysis to propagate defs.
-        //    We perform two fixed iterations. The first is used to calculate the function
-        //    summary required to propagate def. The function summary is represented by the
-        //    maydef set.
-        //    The second fixed point iteration performs the actual propagation of defs for the
-        //    complete flow graph, considering each function call and its related subgraph as
-        //    a blackbox, using just the calculated function summary for it.
-        //
-        change = true;
-        //
-        // Phase (1) - determine maydef sets for each function
-        //    The maydef set represents the set of def that may be defined and thus propagated
-        //    in the function along some path.
-        //
-        while (change)
-        {
-            change = false;
-            for (BB_LIST::iterator it = fg.begin(); it != fg.end(); it++)
-            {
-                //
-                // maydef_in[n] =
-                //    (if type(n) == cgf_entry_block)
-                //        input_defs[n]
-                //    (if type(n) == return and f == callee[n])
-                //        maydef[f] + maydef_out[call_node(n)]
-                //           where type(n) == return and f == callee[n]
-                //    (if type(n) != RETURN and  type(n) != INIT)
-                //          maydef_out[p1] + maydef_out[p2] + ...
-                //           where p1 p2 ... are the predecessors of n
-                //
-                if (contextSensitiveForwardDataAnalyze(
-                        (*it), maydef_in, maydef_out, maydef, inputDefs, &maydef, G4_BB_INIT_TYPE))
-                {
-                    change = true;
-                }
-
-            }
-        }
-    //
-    // dump vectors for debugging
-    //
-#ifdef DEBUG_VERBOSE_ON
-    dump_bb_vector("MAYDEF IN", maydef_in);
-    dump_bb_vector("MAYDEF OUT", maydef_out);
-    dump_fn_vector("MAYDEF", fns, maydef);
-#endif
-
-        if (fg.builder->getOptions()->getTarget() == VISA_CM)
-        {
-            for (unsigned i = 0; i < numFnId; i++)
-            {
-                unsigned funcScopeID = fg.funcInfoTable[i]->getScopeID();
-                for (unsigned j = 0; j < numVarId; j++)
-                {
-                    G4_Declare *decl = vars[j]->getDeclare();
-                    unsigned declScopeID = decl->getScopeID();
-                    if (declScopeID != 0 &&
-                        funcScopeID >= declScopeID)
-                    {
-                        maydef[i].set(j, false);
-                    }
-                }
-            }
-        }
-
-        change = true;
-        //
-        // Phase (2) - determine def sets for each block
-        //    Performs the actual propagation of defs for the complete flow graph,
-        //    considering each function call and its related subgraph as a blackbox,
-        //    using just the calculated function summary for it.
-        //
-        while (change)
-        {
-            change = false;
-            for (BB_LIST::iterator it = fg.begin(); it != fg.end(); it++)
-            {
-                //
-                // def_in[n] =
-                //    (if type(n) == cgf_entry_block)
-                //        input_defs[n]
-                //    (if type(n) == return and f == callee[n])
-                //        def[f] + def_out[call_node(n)]
-                //           where type(n) == return and f == callee[n]
-                //    (if type(n) != RETURN)
-                //          def_out[p1] + def_out[p2] + ...
-                //           where p1 p2 ... are the predecessors of n
-                //
-                if (contextSensitiveForwardDataAnalyze((*it), def_in, def_out, maydef, inputDefs, NULL, 0))
-                {
-                    change = true;
-                }
-            }
-        }
-    }
-    //
-    // Peform intra-procedural context-insensitive flow analysis.
-    //
-    else {
-
-        if (fg.builder->getOptions()->getTarget() == VISA_3D &&
-            (selectedRF & G4_GRF || selectedRF & G4_FLAG) &&
-            (numFnId > 0))
-        {
-            // compute the maydef for each subroutine
-            maydefAnalysis();
-
-            //
-            // dump vectors for debugging
-            //
-#ifdef DEBUG_VERBOSE_ON
-            dump_bb_vector("MAYDEF IN", maydef_in);
-            dump_bb_vector("MAYDEF OUT", maydef_out);
-            dump_fn_vector("MAYDEF", fns, maydef);
-#endif
-        }
-
-        //
-        // backward flow analysis to propagate uses (locate last uses)
-        //
-
-        bool change = true;
-
-        while (change)
-        {
-            change = false;
-            BB_LIST::iterator rit = fg.end();
-            do
-            {
-                //
-                // use_out = use_in(s1) + use_in(s2) + ...
-                // where s1 s2 ... are the successors of bb
-                // use_in  = use_gen + (use_out - use_kill)
-                //
-                --rit;
-                if (contextFreeUseAnalyze((*rit)))
-                {
-                    change = true;
-                }
-
-            }
-            while (rit != fg.begin());
-        }
-
-        //
-        // forward flow analysis to propagate defs (locate first defs)
-        //
-
-        //
-        // initialize entry block with payload input
-        //
-        def_in[fg.getEntryBB()->getId()] = inputDefs;
-        change = true;
-        while (change)
-        {
-            change = false;
-            for (auto bb : fg)
-            {
-                //
-                // def_in   = def_out(p1) + def_out(p2) + ... where p1 p2 ... are the predecessors of bb
-                // def_out |= def_in
-                //
-                if (contextFreeDefAnalyze(bb))
-                {
-                    change = true;
-                }
-            }
-        }
-    }
-
-#if 0
-    // debug code to compare old v. new IPA
-    {
-        std::vector<G4_Declare*> idToDecl;
-        idToDecl.resize(numVarId);
-        for (auto dcl : fg.getKernel()->Declares)
-        {
-            auto id = dcl->getRegVar()->getId();
-            if (id < numVarId)
-            {
-                idToDecl[id] = dcl;
-            }
-        }
-
-        fg.getKernel()->emit_asm(std::cerr, true, nullptr, 0);
-
-        auto printLive = [this, &idToDecl](int id)
-        {
-            std::cerr << "Liveness for " << idToDecl[id]->getName() << "\n";
-            std::cerr << "Use In: ";
-            for (int i = 0; i < (int) useInCopy.size(); ++i)
-            {
-                if (useInCopy[i].isSet(id))
-                {
-                    std::cerr << "BB" << i << " ";
-                }
-            }
-            std::cerr << "\n";
-            std::cerr << "Use Out: ";
-            for (int i = 0; i < (int) useOutCopy.size(); ++i)
-            {
-                if (useOutCopy[i].isSet(id))
-                {
-                    std::cerr << "BB" << i << " ";
-                }
-            }
-            std::cerr << "\n";
-        };
-
-        auto printSetDiff = [&idToDecl, this](const std::vector<BitSet>& set1,
-            const std::vector<BitSet>& set2)
-        {
-            for (int i = 0, size = (int) set1.size(); i < size; ++i)
-            {
-                bool printBB = true;
-                for (int j = 0; j < (int)numVarId; ++j)
-                {
-                    if (set1[i].isSet(j) ^ set2[i].isSet(j))
-                    {
-                        if (printBB)
-                        {
-                            std::cerr << "BB" << i << ": ";
-                            printBB = false;
-                        }
-                        std::cerr << idToDecl[j]->getName() << "(" << j << "):" <<
-                            (set1[i].isSet(j) ? 1 : 0) << " ";
-                    }
-                }
-                if (!printBB)
-                {
-                    std::cerr << "\n";
-                }
-            }
-        };
-
-        std::cerr << "use-in comparison:\n";
-        printSetDiff(use_in, useInCopy);
-
-        std::cerr << "use-out comparison:\n";
-        printSetDiff(use_out, useOutCopy);
-    }
-#endif
-
-    //
-    // dump vectors for debugging
-    //
+  //
+  // dump vectors for debugging
+  //
 #if 0
     {
         dump_bb_vector("DEF IN", def_in);
@@ -1399,7 +696,7 @@ void LivenessAnalysis::computeLiveness()
     }
 #endif
 
-    stopTimer(TIMER_LIVENESS);
+  stopTimer(TimerID::LIVENESS);
 }
 
 //
@@ -1408,29 +705,27 @@ void LivenessAnalysis::computeLiveness()
 // subroutine, but does not include defs in the caller
 // This means this must be called before we do fix-point on def_in/def_out
 // and destroy their original values
-// This is used by augmentation later to model all variables that may be defined by a call
-// FIXME: we should use a separate def set to represent declares defined in each BB
+// This is used by augmentation later to model all variables that may be defined
+// by a call
+// FIXME: we should use a separate def set to represent declares defined in each
+// BB
 //
-void LivenessAnalysis::maydefAnalysis()
-{
-    for (auto func : fg.sortedFuncTable)
-    {
-        unsigned fid = func->getId();
-        if (fid == UINT_MAX)
-        {
-            // entry kernel
-            continue;
-        }
-
-        for (auto&& bb : func->getBBList())
-        {
-            maydef[fid] |= def_out[bb->getId()];
-        }
-        for (auto&& callee : func->getCallees())
-        {
-            maydef[fid] |= maydef[callee->getId()];
-        }
+void LivenessAnalysis::maydefAnalysis() {
+  for (auto func : fg.sortedFuncTable) {
+    unsigned fid = func->getId();
+    if (fid == UINT_MAX) {
+      // entry kernel
+      continue;
     }
+
+    auto &BV = subroutineMaydef[func];
+    for (auto &&bb : func->getBBList()) {
+      BV |= def_out[bb->getId()];
+    }
+    for (auto &&callee : func->getCallees()) {
+      BV |= subroutineMaydef[callee];
+    }
+  }
 }
 
 //
@@ -1438,102 +733,106 @@ void LivenessAnalysis::maydefAnalysis()
 // use_out[call-BB] = use_in[ret-BB]
 // use_out[exit-BB] should be initialized by the caller
 //
-void LivenessAnalysis::useAnalysis(FuncInfo* subroutine)
-{
-    bool changed = false;
-    do
-    {
-        changed = false;
-        for (auto BI = subroutine->getBBList().rbegin(), BE = subroutine->getBBList().rend(); BI != BE; ++BI)
-        {
-            //
-            // use_out = use_in(s1) + use_in(s2) + ...
-            // where s1 s2 ... are the successors of bb
-            // use_in  = use_gen + (use_out - use_kill)
-            //
-            G4_BB* bb = *BI;
-            unsigned bbid = bb->getId();
-            if (bb->getBBType() & G4_BB_EXIT_TYPE)
-            {
-                // use_out is set by caller
-            }
-            else if (bb->getBBType() & G4_BB_CALL_TYPE)
-            {
-                use_out[bbid] |= use_in[bb->getPhysicalSucc()->getId()];
-            }
-            else
-            {
-                for (auto succ : bb->Succs)
-                {
-                    use_out[bbid] |= use_in[succ->getId()];
-                }
-            }
-
-            BitSet oldUseIn = use_in[bbid];
-
-            use_in[bbid] = use_out[bbid];
-            use_in[bbid] -= use_kill[bbid];
-            use_in[bbid] |= use_gen[bbid];
-
-            if (!(bb->getBBType() & G4_BB_INIT_TYPE) && oldUseIn != use_in[bbid])
-            {
-                changed = true;
-            }
+void LivenessAnalysis::useAnalysis(FuncInfo *subroutine) {
+  bool changed = false;
+  do {
+    changed = false;
+    for (auto BI = subroutine->getBBList().rbegin(),
+              BE = subroutine->getBBList().rend();
+         BI != BE; ++BI) {
+      //
+      // use_out = use_in(s1) + use_in(s2) + ...
+      // where s1 s2 ... are the successors of bb
+      // use_in  = use_gen + (use_out - use_kill)
+      //
+      G4_BB *bb = *BI;
+      unsigned bbid = bb->getId();
+      if (bb->getBBType() & G4_BB_EXIT_TYPE) {
+        // use_out is set by caller
+      } else if (bb->getBBType() & G4_BB_CALL_TYPE) {
+        use_out[bbid] |= use_in[bb->getPhysicalSucc()->getId()];
+      } else {
+        for (auto succ : bb->Succs) {
+          use_out[bbid] |= use_in[succ->getId()];
         }
-    } while (changed);
+      }
+
+      if (changed) {
+        // no need to update changed, save a copy
+        use_in[bbid] = use_out[bbid];
+        use_in[bbid] = use_in[bbid] - use_kill[bbid];
+        use_in[bbid] |= use_gen[bbid];
+      } else {
+        SparseBitVector oldUseIn = use_in[bbid];
+
+        use_in[bbid] = use_out[bbid];
+        use_in[bbid] = use_in[bbid] - use_kill[bbid];
+        use_in[bbid] |= use_gen[bbid];
+
+        if (!(bb->getBBType() & G4_BB_INIT_TYPE) && oldUseIn != use_in[bbid]) {
+          changed = true;
+        }
+      }
+    }
+  } while (changed);
 }
 
 //
-// Use analysis for this subroutine only, considering both arg/retval of its callees
-// use_out[call-BB] = (use_in[ret-BB] | arg[callee]) - retval[callee]
+// Use analysis for this subroutine only, considering both arg/retval of its
+// callees use_out[call-BB] = (use_in[ret-BB] | arg[callee]) - retval[callee]
 //
-void LivenessAnalysis::useAnalysisWithArgRetVal(FuncInfo* subroutine,
-    const std::vector<BitSet>& args, const std::vector<BitSet>& retVal)
-{
-    bool changed = false;
-    do
-    {
-        changed = false;
-        for (auto BI = subroutine->getBBList().rbegin(), BE = subroutine->getBBList().rend(); BI != BE; ++BI)
-        {
-            //
-            // use_out = use_in(s1) + use_in(s2) + ...
-            // where s1 s2 ... are the successors of bb
-            // use_in  = use_gen + (use_out - use_kill)
-            //
-            G4_BB* bb = *BI;
-            unsigned bbid = bb->getId();
-            if (bb->getBBType() & G4_BB_EXIT_TYPE)
-            {
-                // use_out is set by previous analysis
-            }
-            else if (bb->getBBType() & G4_BB_CALL_TYPE)
-            {
-                use_out[bbid] = use_in[bb->getPhysicalSucc()->getId()];
-                auto callee = bb->getCalleeInfo();
-                use_out[bbid] |= args[callee->getId()];
-                use_out[bbid] -= retVal[callee->getId()];
-            }
-            else
-            {
-                for (auto succ : bb->Succs)
-                {
-                    use_out[bbid] |= use_in[succ->getId()];
-                }
-            }
-
-            BitSet oldUseIn = use_in[bbid];
-
-            use_in[bbid] = use_out[bbid];
-            use_in[bbid] -= use_kill[bbid];
-            use_in[bbid] |= use_gen[bbid];
-
-            if (!(bb->getBBType() & G4_BB_INIT_TYPE) && oldUseIn != use_in[bbid])
-            {
-                changed = true;
-            }
+void LivenessAnalysis::useAnalysisWithArgRetVal(
+    FuncInfo *subroutine,
+    const std::unordered_map<FuncInfo *, SparseBitVector> &args,
+    const std::unordered_map<FuncInfo *, SparseBitVector> &retVal) {
+  bool changed = false;
+  do {
+    changed = false;
+    for (auto BI = subroutine->getBBList().rbegin(),
+              BE = subroutine->getBBList().rend();
+         BI != BE; ++BI) {
+      //
+      // use_out = use_in(s1) + use_in(s2) + ...
+      // where s1 s2 ... are the successors of bb
+      // use_in  = use_gen + (use_out - use_kill)
+      //
+      G4_BB *bb = *BI;
+      unsigned bbid = bb->getId();
+      if (bb->getBBType() & G4_BB_EXIT_TYPE) {
+        // use_out is set by previous analysis
+      } else if (bb->getBBType() & G4_BB_CALL_TYPE) {
+        use_out[bbid] = use_in[bb->getPhysicalSucc()->getId()];
+        auto callee = bb->getCalleeInfo();
+        auto BVIt = args.find(callee);
+        vISA_ASSERT(BVIt != args.end(), "Missing entry in map");
+        use_out[bbid] |= (*BVIt).second;
+        BVIt = retVal.find(callee);
+        vISA_ASSERT(BVIt != retVal.end(), "Missing entry in map");
+        use_out[bbid] = use_out[bbid] - (*BVIt).second;
+      } else {
+        for (auto succ : bb->Succs) {
+          use_out[bbid] |= use_in[succ->getId()];
         }
-    } while (changed);
+      }
+
+      if (changed) {
+        // no need to update changed, save a copy
+        use_in[bbid] = use_out[bbid];
+        use_in[bbid] = use_in[bbid] - use_kill[bbid];
+        use_in[bbid] |= use_gen[bbid];
+      } else {
+        SparseBitVector oldUseIn = use_in[bbid];
+
+        use_in[bbid] = use_out[bbid];
+        use_in[bbid] = use_in[bbid] - use_kill[bbid];
+        use_in[bbid] |= use_gen[bbid];
+
+        if (!(bb->getBBType() & G4_BB_INIT_TYPE) && oldUseIn != use_in[bbid]) {
+          changed = true;
+        }
+      }
+    }
+  } while (changed);
 }
 
 //
@@ -1542,2238 +841,2278 @@ void LivenessAnalysis::useAnalysisWithArgRetVal(FuncInfo* subroutine,
 // def_in[ret-BB] = def_out[call-BB] U def_out[callee exit-BB]
 // callee's def_in/def_out is not modified
 //
-void LivenessAnalysis::defAnalysis(FuncInfo* subroutine)
-{
+void LivenessAnalysis::defAnalysis(FuncInfo *subroutine) {
 
-    //def_in[bb] = null (inputs for entry BB)
-    //def_out[bb] is initialized to all defs in the bb
-    bool changed = false;
-    do
-    {
-        changed = false;
-        for (auto&& bb : subroutine->getBBList())
-        {
-            uint32_t bbid = bb->getId();
-            BitSet oldDefIn = def_in[bbid];
-            auto phyPredBB = (bb == fg.getEntryBB()) ? nullptr : bb->getPhysicalPred();
-            if (phyPredBB && (phyPredBB->getBBType() & G4_BB_CALL_TYPE))
-            {
-                // this is the return BB, we take the def_out of the callBB + the predecessors
-                G4_BB* callBB = bb->getPhysicalPred();
-                def_in[bbid] |= def_out[callBB->getId()];
-                for (auto&& pred : bb->Preds)
-                {
-                    def_in[bbid] |= def_out[pred->getId()];
-                }
-            }
-            else if (bb->getBBType() & G4_BB_INIT_TYPE)
-            {
-                // do nothing as we don't want to propagate caller defs yet
-            }
-            else
-            {
-                for (auto&& pred : bb->Preds)
-                {
-                    def_in[bbid] |= def_out[pred->getId()];
-                }
-            }
-
-            if (def_in[bbid] != oldDefIn)
-            {
-                changed = true;
-            }
-            def_out[bbid] |= def_in[bbid];
+  // def_in[bb] = null (inputs for entry BB)
+  // def_out[bb] is initialized to all defs in the bb
+  bool changed = false;
+  do {
+    changed = false;
+    for (auto &&bb : subroutine->getBBList()) {
+      uint32_t bbid = bb->getId();
+      std::optional<SparseBitVector> defInOrNull = std::nullopt;
+      if (!changed) {
+        defInOrNull = def_in[bbid];
+      }
+      auto phyPredBB =
+          (bb == fg.getEntryBB()) ? nullptr : bb->getPhysicalPred();
+      if (phyPredBB && (phyPredBB->getBBType() & G4_BB_CALL_TYPE)) {
+        // this is the return BB, we take the def_out of the callBB + the
+        // predecessors
+        G4_BB *callBB = bb->getPhysicalPred();
+        def_in[bbid] |= def_out[callBB->getId()];
+        for (auto &&pred : bb->Preds) {
+          def_in[bbid] |= def_out[pred->getId()];
         }
-    } while (changed);
+      } else if (bb->getBBType() & G4_BB_INIT_TYPE) {
+        // do nothing as we don't want to propagate caller defs yet
+      } else {
+        for (auto &&pred : bb->Preds) {
+          def_in[bbid] |= def_out[pred->getId()];
+        }
+      }
+
+      if (!changed) {
+        if (def_in[bbid] != defInOrNull.value()) {
+          changed = true;
+        }
+      }
+      def_out[bbid] |= def_in[bbid];
+    }
+  } while (changed);
 }
 
-void LivenessAnalysis::hierarchicalIPA(const BitSet& kernelInput, const BitSet& kernelOutput)
-{
+void LivenessAnalysis::hierarchicalIPA(const SparseBitVector &kernelInput,
+                                       const SparseBitVector &kernelOutput) {
 
-    assert (fg.sortedFuncTable.size() > 0 && "topological sort must already be performed");
-    std::vector<BitSet> args(fg.funcInfoTable.size());
-    std::vector<BitSet> retVal(fg.funcInfoTable.size());
+  vISA_ASSERT(fg.sortedFuncTable.size() > 0,
+              "topological sort must already be performed");
 
-    auto initKernelLiveOut = [this, &kernelOutput]()
-    {
-        for (auto&& bb : fg.kernelInfo->getBBList())
-        {
-            if (bb->Succs.empty())
-            {
-                // EOT BB
-                use_out[bb->getId()] = kernelOutput;
-            }
-        }
-    };
-    // reset all live-in/out sets except for the kernel live-out
-    auto clearLiveSets = [this]()
-    {
-        for (auto subroutine : fg.sortedFuncTable)
-        {
-            for (auto bb : subroutine->getBBList())
-            {
-                use_in[bb->getId()].clear();
-                use_out[bb->getId()].clear();
-            }
-        }
-    };
-
-    // top-down traversal to compute retval for each subroutine
-    // retval[s] = live_out[s] - live_in[s],
-    // where live_out[s] is the union of the live-in of the ret BB at each call site (hence top-down traversal).
-    // this is not entirely accurate since we may have pass-through retVals
-    // (e.g., A call B call C, C's retVal is pass-through in B and used in A, which
-    //  means it won't be killed in B if we do top-down)
-    // But for now let's trade some loss of accuracy to save one more round of fix-point
-    initKernelLiveOut();
-    for (auto FI = fg.sortedFuncTable.rbegin(), FE = fg.sortedFuncTable.rend(); FI != FE; ++FI)
-    {
-        auto subroutine = *FI;
-        useAnalysis(subroutine);
-        if (subroutine != fg.kernelInfo)
-        {
-            retVal[subroutine->getId()] = use_out[subroutine->getExitBB()->getId()];
-            retVal[subroutine->getId()] -= use_in[subroutine->getInitBB()->getId()];
-        }
-        for (auto&& bb : subroutine->getBBList())
-        {
-            if (bb->getBBType() & G4_BB_CALL_TYPE)
-            {
-                G4_BB* retBB = bb->getPhysicalSucc();
-                G4_BB* exitBB = bb->getCalleeInfo()->getExitBB();
-                assert((exitBB->getBBType() & G4_BB_EXIT_TYPE) &&
-                    "should be a subroutine's exit BB");
-                use_out[exitBB->getId()] |= use_in[retBB->getId()];
-            }
-        }
+#ifdef _DEBUG
+  auto verifyFuncTable = [&]() {
+    auto accountedBBs = 0;
+    for (auto &sub : fg.sortedFuncTable) {
+      accountedBBs += sub->getBBList().size();
     }
-
-    // bottom-up traversal to compute arg for each subroutine
-    // arg[s] = live-in[s], except retval of its callees are excluded as by definition they will not be live-in
-    // The live-out of each subroutine is initialized to null so that
-    // args are limited to variables actually used in this subroutine (and its callees)
-    clearLiveSets();
-    initKernelLiveOut();
-    for (auto FI = fg.sortedFuncTable.begin(), FE = fg.sortedFuncTable.end();
-        FI != FE; ++FI)
-    {
-        auto subroutine = *FI;
-        useAnalysisWithArgRetVal(subroutine, args, retVal);
-        if (subroutine != fg.kernelInfo)
-        {
-            args[subroutine->getId()] = use_in[subroutine->getInitBB()->getId()];
-            args[subroutine->getId()] -= use_out[subroutine->getExitBB()->getId()];
-        }
-    }
-
-    // the real deal -- top-down traversal taking arg/retval/live-through all into consideration
-    // again top-down traversal is needed to compute the live-out of each subroutine.
-    clearLiveSets();
-    initKernelLiveOut();
-    for (auto FI = fg.sortedFuncTable.rbegin(), FE = fg.sortedFuncTable.rend(); FI != FE; ++FI)
-    {
-        auto subroutine = *FI;
-        useAnalysisWithArgRetVal(subroutine, args, retVal);
-        for (auto&& bb : subroutine->getBBList())
-        {
-            if (bb->getBBType() & G4_BB_CALL_TYPE)
-            {
-                G4_BB* retBB = bb->getPhysicalSucc();
-                G4_BB* exitBB = bb->getCalleeInfo()->getExitBB();
-                assert((exitBB->getBBType() & G4_BB_EXIT_TYPE) &&
-                    "should be a subroutine's exit BB");
-                use_out[exitBB->getId()] |= use_in[retBB->getId()];
-            }
-        }
-    }
-
-    maydefAnalysis();   // must be done before defAnalysis!
-
-    // algorithm sketch for def-in/def-out:
-    // In reverse topological order :
-    //  -- Run def analysis on subroutine
-    //  -- at each call site:
-    //       def_in[ret-BB] |= def_out[call-BB] U def_out[exit-BB]
-    // In topological order :
-    //  -- At each call site:
-    //       add def_out[call-BB] to all of callee's BBs
-    def_in[fg.getEntryBB()->getId()] = kernelInput;
-
-    for (auto FI = fg.sortedFuncTable.begin(), FE = fg.sortedFuncTable.end(); FI != FE; ++FI)
-    {
-        auto subroutine = *FI;
-        defAnalysis(subroutine);
-    }
-
-    // FIXME: I assume we consider all caller's defs to be callee's defs too?
-    for (auto FI = fg.sortedFuncTable.rbegin(), FE = fg.sortedFuncTable.rend(); FI != FE; ++FI)
-    {
-        auto subroutine = *FI;
-        if (subroutine->getCallees().size() == 0)
-        {
-            continue;
-        }
-        for (auto&& bb : subroutine->getBBList())
-        {
-            if (bb->getBBType() & G4_BB_CALL_TYPE)
-            {
-                auto callee = bb->getCalleeInfo();
-                for (auto&& calleeBB : callee->getBBList())
-                {
-                    def_in[calleeBB->getId()] |= def_out[bb->getId()];
-                    def_out[calleeBB->getId()] |= def_out[bb->getId()];
-                }
-            }
-        }
-    }
-
-#if 0
-    std::vector<G4_Declare*> idToDecl;
-    idToDecl.resize(numVarId);
-    for (auto dcl : fg.getKernel()->Declares)
-    {
-        auto id = dcl->getRegVar()->getId();
-        if (id < numVarId)
-        {
-            idToDecl[id] = dcl;
-        }
-    }
-    for (auto FI = fg.sortedFuncTable.begin(), FE = fg.sortedFuncTable.end(); FI != FE; ++FI)
-    {
-        auto subroutine = *FI;
-        auto printVal = [&idToDecl](const BitSet& bs)
-        {
-            for (int i = 0, size = (int)bs.getSize(); i < size; ++i)
-            {
-                if (bs.isSet(i))
-                {
-                    std::cerr << idToDecl[i]->getName() << "(" << i << ") ";
-                }
-            }
-        };
-
-        subroutine->dump();
-
-        if (subroutine != fg.kernelInfo)
-        {
-            std::cerr << "\tArgs: ";
-            printVal(args[subroutine->getId()]);
-            std::cerr << "\n";
-
-            std::cerr << "\tRetVal: ";
-            printVal(retVal[subroutine->getId()]);
-            std::cerr << "\n";
-            std::cerr << "\tLiveThrough: ";
-            BitSet liveThrough = use_in[subroutine->getInitBB()->getId()];
-            liveThrough &= use_out[subroutine->getExitBB()->getId()];
-            printVal(liveThrough);
-            //std::cerr << "\n";
-            //std::cerr << "\tDef in: ";
-            //printVal(def_in[subroutine->getInitBB()->getId()]);
-            //std::cerr << "\n";
-            //std::cerr << "\tDef out: ";
-            //printVal(def_out[subroutine->getInitBB()->getId()]);
-            std::cerr << "\n";
-        }
-    }
+    vISA_ASSERT(fg.getBBList().size() == accountedBBs, "unaccounted bbs");
+  };
+  verifyFuncTable();
 #endif
- }
 
-//
-// determine if the dst writes the whole region of target declare
-//
-bool LivenessAnalysis::writeWholeRegion(G4_BB* bb,
-                                        G4_INST* inst,
-                                        G4_DstRegRegion* dst,
-                                        const Options *opt) const
-{
-    unsigned execSize = inst->getExecSize();
-    MUST_BE_TRUE(dst->getBase()->isRegVar(), ERROR_REGALLOC);
-
-    if( bb->isInSimdFlow() && !inst->isWriteEnableInst() && opt->getTarget() != VISA_3D )
-    {
-        // conservatively assume non-nomask instructions in simd control flow
-        // may not write the whole region
-        return false;
+  auto initKernelLiveOut = [this, &kernelOutput]() {
+    for (auto &&bb : fg.kernelInfo->getBBList()) {
+      if (bb->Succs.empty()) {
+        // EOT BB
+        use_out[bb->getId()] = kernelOutput;
+      }
     }
-
-    // Flags may be partially written when used as the destination
-    // e.g., setp (M5_NM, 16) P11 V97(8,0)<0;1,0>
-    // It can be only considered as a complete kill
-    // if the computed bound diff matches with the number of flag elements
-    if (dst->isFlag() == true )
-    {
-        if( (dst->getRightBound() - dst->getLeftBound() + 1) ==
-            dst->getBase()->asRegVar()->getDeclare()->getNumberFlagElements() )
-        {
-        return true;
+  };
+  // reset all live-in/out sets except for the kernel live-out
+  auto clearLiveSets = [this]() {
+    for (auto subroutine : fg.sortedFuncTable) {
+      for (auto bb : subroutine->getBBList()) {
+        use_in[bb->getId()].clear();
+        use_out[bb->getId()].clear();
+      }
     }
-        else
-        {
-            return false;
+  };
+
+  // top-down traversal to compute retval for each subroutine
+  // retval[s] = live_out[s] - live_in[s],
+  // where live_out[s] is the union of the live-in of the ret BB at each call
+  // site (hence top-down traversal). this is not entirely accurate since we may
+  // have pass-through retVals (e.g., A call B call C, C's retVal is
+  // pass-through in B and used in A, which
+  //  means it won't be killed in B if we do top-down)
+  // But for now let's trade some loss of accuracy to save one more round of
+  // fix-point
+  initKernelLiveOut();
+  for (auto FI = fg.sortedFuncTable.rbegin(), FE = fg.sortedFuncTable.rend();
+       FI != FE; ++FI) {
+    auto subroutine = *FI;
+    useAnalysis(subroutine);
+    if (subroutine != fg.kernelInfo) {
+      retVal[subroutine] = use_out[subroutine->getExitBB()->getId()];
+      retVal[subroutine] =
+          retVal[subroutine] - use_in[subroutine->getInitBB()->getId()];
+    }
+    for (auto &&bb : subroutine->getBBList()) {
+      if (bb->getBBType() & G4_BB_CALL_TYPE) {
+        G4_BB *retBB = bb->getPhysicalSucc();
+        G4_BB *exitBB = bb->getCalleeInfo()->getExitBB();
+        vISA_ASSERT((exitBB->getBBType() & G4_BB_EXIT_TYPE),
+                    "should be a subroutine's exit BB");
+        use_out[exitBB->getId()] |= use_in[retBB->getId()];
+      }
+    }
+  }
+
+  // bottom-up traversal to compute arg for each subroutine
+  // arg[s] = live-in[s], except retval of its callees are excluded as by
+  // definition they will not be live-in The live-out of each subroutine is
+  // initialized to null so that args are limited to variables actually used in
+  // this subroutine (and its callees)
+  clearLiveSets();
+  initKernelLiveOut();
+  for (auto subroutine : fg.sortedFuncTable) {
+    useAnalysisWithArgRetVal(subroutine, args, retVal);
+    if (subroutine != fg.kernelInfo) {
+      args[subroutine] = use_in[subroutine->getInitBB()->getId()];
+      args[subroutine] =
+          args[subroutine] - use_out[subroutine->getExitBB()->getId()];
+    }
+  }
+
+  // the real deal -- top-down traversal taking arg/retval/live-through all into
+  // consideration again top-down traversal is needed to compute the live-out of
+  // each subroutine.
+  clearLiveSets();
+  initKernelLiveOut();
+  for (auto FI = fg.sortedFuncTable.rbegin(), FE = fg.sortedFuncTable.rend();
+       FI != FE; ++FI) {
+    auto subroutine = *FI;
+    useAnalysisWithArgRetVal(subroutine, args, retVal);
+    for (auto &&bb : subroutine->getBBList()) {
+      if (bb->getBBType() & G4_BB_CALL_TYPE) {
+        G4_BB *retBB = bb->getPhysicalSucc();
+        G4_BB *exitBB = bb->getCalleeInfo()->getExitBB();
+        vISA_ASSERT((exitBB->getBBType() & G4_BB_EXIT_TYPE),
+                    "should be a subroutine's exit BB");
+        use_out[exitBB->getId()] |= use_in[retBB->getId()];
+      }
+    }
+  }
+
+  maydefAnalysis(); // must be done before defAnalysis!
+
+  // algorithm sketch for def-in/def-out:
+  // In reverse topological order :
+  //  -- Run def analysis on subroutine
+  //  -- at each call site:
+  //       def_in[ret-BB] |= def_out[call-BB] U def_out[exit-BB]
+  // In topological order :
+  //  -- At each call site:
+  //       add def_out[call-BB] to all of callee's BBs
+  def_in[fg.getEntryBB()->getId()] = kernelInput;
+  for (auto subroutine : fg.sortedFuncTable) {
+    defAnalysis(subroutine);
+  }
+
+  // FIXME: I assume we consider all caller's defs to be callee's defs too?
+  for (auto FI = fg.sortedFuncTable.rbegin(), FE = fg.sortedFuncTable.rend();
+       FI != FE; ++FI) {
+    auto subroutine = *FI;
+    if (subroutine->getCallees().size() == 0) {
+      continue;
+    }
+    for (auto &&bb : subroutine->getBBList()) {
+      if (bb->getBBType() & G4_BB_CALL_TYPE) {
+        auto callee = bb->getCalleeInfo();
+        for (auto &&calleeBB : callee->getBBList()) {
+          def_in[calleeBB->getId()] |= def_out[bb->getId()];
+          def_out[calleeBB->getId()] |= def_out[bb->getId()];
         }
+      }
     }
-
-    //
-    // Find Primary Variable Declare
-    //
-
-    G4_Declare* decl = ((G4_RegVar*)dst->getBase())->getDeclare();
-    G4_Declare* primaryDcl = decl;
-    while( primaryDcl->getAliasDeclare() )
-    {
-        primaryDcl = primaryDcl->getAliasDeclare();
-    }
-
-    //
-    //  Cannot write whole register if
-    //     * alias offset in non zero
-    //     * reg or sub-reg offset is non zero
-    //     * horiz stride is non zero
-    //     * predicate is non null
-    //
-    if (decl->getAliasOffset() != 0 ||
-        dst->getRegAccess() != Direct ||
-        dst->getRegOff() != 0 ||
-        dst->getSubRegOff() != 0 ||
-        dst->getHorzStride() != 1 ||
-        inst->isPartialWrite() ) {
-        return false;
-    }
-
-     //
-    // For CISA3, pseudo-callee-save and pseudo-caller-save insts
-    // are kills
-    //
-    if (fg.isPseudoDcl(primaryDcl))
-    {
-        return true;
-    }
-
-       //
-    // If the region does not cover the whole declare then it does not write the whole region.
-       //
-
-    if (G4_Type_Table[dst->getType()].byteSize * execSize !=
-        G4_Type_Table[primaryDcl->getElemType()].byteSize * primaryDcl->getNumElems() * primaryDcl->getNumRows()) {
-           return false;
-    }
-
-    return true;
+  }
 }
 
 //
 // determine if the dst writes the whole region of target declare
 //
-bool LivenessAnalysis::writeWholeRegion(G4_BB* bb,
-                                        G4_INST* inst,
-                                        G4_VarBase* flagReg,
-                                        const Options *opt)
-{
-    if( bb->isInSimdFlow() && !inst->isWriteEnableInst() && opt->getTarget() != VISA_3D )
-    {
-        // conservatively assume non-nomask instructions in simd control flow
-        // may not write the whole region
-        return false;
-    }
+bool LivenessAnalysis::writeWholeRegion(const G4_BB *bb, const G4_INST *inst,
+                                        G4_DstRegRegion *dst) const {
+  unsigned execSize = inst->getExecSize();
+  vISA_ASSERT(dst->getBase()->isRegVar(), ERROR_REGALLOC);
 
-    G4_Declare* decl = flagReg->asRegVar()->getDeclare();
-    if( inst->getExecSize() != decl->getNumberFlagElements() )
-    {
-        return false;
-    }
+  if (!bb->isAllLaneActive() && !inst->isWriteEnableInst() &&
+      fg.getKernel()->getInt32KernelAttr(Attributes::ATTR_Target) != VISA_3D) {
+    // conservatively assume non-nomask instructions in simd control flow
+    // may not write the whole region
+    return false;
+  }
 
+  if (inst->getPredicate()) {
+    return false;
+  }
+
+  if (inst->isFCall() || inst->isCall())
     return true;
+
+  // Flags may be partially written when used as the destination
+  // e.g., setp (M5_NM, 16) P11 V97(8,0)<0;1,0>
+  // It can be only considered as a complete kill
+  // if the computed bound diff matches with the number of flag elements
+  if (dst->isFlag() == true) {
+    if ((dst->getRightBound() - dst->getLeftBound() + 1) ==
+        dst->getBase()->asRegVar()->getDeclare()->getNumberFlagElements()) {
+      return true;
+    } else {
+      return false;
+    }
+  }
+
+  //
+  // Find Primary Variable Declare
+  //
+
+  const G4_Declare *decl = ((const G4_RegVar *)dst->getBase())->getDeclare();
+  const G4_Declare *primaryDcl = decl->getRootDeclare();
+
+  //
+  //  Cannot write whole register if
+  //     * alias offset in non zero
+  //     * reg or sub-reg offset is non zero
+  //     * horiz stride is non zero
+  //     * predicate is non null
+  //
+  if (decl->getAliasOffset() != 0 || dst->getRegAccess() != Direct ||
+      dst->getRegOff() != 0 || dst->getSubRegOff() != 0 ||
+      dst->getHorzStride() != 1 || inst->isPartialWrite()) {
+    return false;
+  }
+
+  //
+  // For CISA3, pseudo-callee-save and pseudo-caller-save insts
+  // are kills
+  //
+  if (fg.isPseudoDcl(primaryDcl)) {
+    return true;
+  }
+
+  //
+  // If the region does not cover the whole declare then it does not write the
+  // whole region.
+  //
+  if ((dst->getTypeSize() * execSize != primaryDcl->getElemSize() *
+                                            primaryDcl->getNumElems() *
+                                            primaryDcl->getNumRows())) {
+    return false;
+  }
+
+  if (doesVarNeedNoMaskForKill(primaryDcl) && !inst->isWriteEnableInst())
+    return false;
+
+  return true;
+}
+
+//
+// determine if the dst writes the whole region of target declare
+//
+bool LivenessAnalysis::writeWholeRegion(const G4_BB *bb, const G4_INST *inst,
+                                        const G4_VarBase *flagReg) const {
+  if (!bb->isAllLaneActive() && !inst->isWriteEnableInst() &&
+      gra.kernel.getKernelType() != VISA_3D) {
+    // conservatively assume non-nomask instructions in simd control flow
+    // may not write the whole region
+    return false;
+  }
+
+  const G4_Declare *decl = flagReg->asRegVar()->getDeclare();
+  if (inst->getExecSize() != G4_ExecSize(decl->getNumberFlagElements())) {
+    return false;
+  }
+
+  return true;
 }
 
 // Set bits in dst footprint based on dst region's left/right bound
-void LivenessAnalysis::footprintDst(G4_BB* bb,
-    G4_INST* i,
-    G4_Operand* opnd,
-    BitSet* dstfootprint,
-    bool isLocal)
-{
-    if (dstfootprint &&
-        !(i->isPartialWrite()) &&
-        ((isLocal ||
-            bb->isInSimdFlow() == false ||
-            i->isWriteEnableInst() == true) ||
-            gra.kernel.getOptions()->getTarget() == VISA_3D))
-    {
-        // Bitwise OR left-bound/right-bound with dst footprint to indicate
-        // bytes that are written in to
-        opnd->updateFootPrint(*dstfootprint, true);
-    }
+void LivenessAnalysis::footprintDst(const G4_BB *bb, const G4_INST *i,
+                                    G4_Operand *opnd,
+                                    BitSet *dstfootprint) const {
+  if (dstfootprint && !(i->isPartialWrite()) &&
+      ((bb->isAllLaneActive() || i->isWriteEnableInst() == true) ||
+       (gra.kernel.getInt32KernelAttr(Attributes::ATTR_Target) == VISA_3D &&
+        !doesVarNeedNoMaskForKill(opnd->getTopDcl())))) {
+    // Bitwise OR left-bound/right-bound with dst footprint to indicate
+    // bytes that are written in to
+    opnd->updateFootPrint(*dstfootprint, true, *fg.builder);
+  }
 }
 
 // Reset bits in srcfootprint based on src region's left/right bound
-void LivenessAnalysis::footprintSrc(G4_INST* i,
-    G4_Operand *opnd,
-    BitSet* srcfootprint)
-{
-    // Reset bits in kill map footprint
-    opnd->updateFootPrint(*srcfootprint, false);
+void LivenessAnalysis::footprintSrc(const G4_INST *i, G4_Operand *opnd,
+                                    BitSet *srcfootprint) {
+  // Reset bits in kill map footprint
+  opnd->updateFootPrint(*srcfootprint, false, i->getBuilder());
 }
 
-void LivenessAnalysis::computeGenKillandPseudoKill(G4_BB* bb,
-                                                   BitSet& def_out,
-                                                   BitSet& use_in,
-                                                   BitSet& use_gen,
-                                                   BitSet& use_kill)
-{
-    std::vector<BitSet*> footprints(numVarId, 0);
-    std::vector<std::pair<G4_Declare*, INST_LIST_RITER>> pseudoKills;
-    std::stack<BitSet*> toDelete;
+void LivenessAnalysis::computeGenKillandPseudoKill(
+    G4_BB *bb, SparseBitVector &def_out, SparseBitVector &use_in,
+    SparseBitVector &use_gen, SparseBitVector &use_kill) const {
+  //
+  // Mark each fcall as using all globals and arg pre-defined var
+  //
+  if (bb->isEndWithFCall() && (selectedRF & G4_GRF)) {
+    const G4_Declare *arg = fg.builder->getStackCallArg();
+    const G4_Declare *ret = fg.builder->getStackCallRet();
 
-    //
-    // Mark each fcall as using all globals and arg pre-defined var
-    //
-    if (bb->isEndWithFCall() && (selectedRF & G4_GRF))
-    {
-        G4_Declare* arg = fg.builder->getStackCallArg();
-        G4_Declare* ret = fg.builder->getStackCallRet();
+    auto fcall = fg.builder->getFcallInfo(bb->back());
+    vISA_ASSERT(fcall != std::nullopt, "fcall info not found");
 
-        G4_FCALL* fcall = fg.builder->getFcallInfo(bb->back());
-        MUST_BE_TRUE(fcall != NULL, "fcall info not found");
-
-        if (arg->getByteSize() != 0)
-        {
-            // arg var is a use and a kill at each fcall
-            if (fcall->getArgSize() != 0)
-            {
-                use_gen.set(arg->getRegVar()->getId(), true);
-            }
-            use_kill.set(arg->getRegVar()->getId(), true);
-        }
-
-        if (ret->getByteSize() != 0)
-        {
-            // ret var is a kill at each fcall
-            use_kill.set(ret->getRegVar()->getId(), true);
-            if (fcall->getRetSize() != 0)
-            {
-                def_out.set(ret->getRegVar()->getId(), true);
-            }
-        }
+    if (arg->getByteSize() != 0) {
+      // arg var is a use and a kill at each fcall
+      if (fcall->getArgSize() != 0) {
+        use_gen.set(arg->getRegVar()->getId());
+      }
+      use_kill.set(arg->getRegVar()->getId());
     }
 
-    for (INST_LIST::reverse_iterator rit = bb->rbegin(), rend = bb->rend(); rit != rend; ++rit)
-    {
-        G4_INST* i = (*rit);
-        G4_DstRegRegion* dst = i->getDst();
+    if (ret->getByteSize() != 0) {
+      // ret var is a kill at each fcall
+      use_kill.set(ret->getRegVar()->getId());
+      if (fcall->getRetSize() != 0) {
+        def_out.set(ret->getRegVar()->getId());
+      }
+    }
+  }
 
-        if (i->opcode() == G4_pseudo_lifetime_end)
-        {
-            continue;
+  std::map<unsigned, BitSet> footprints;
+  std::vector<std::pair<G4_Declare *, INST_LIST_RITER>> pseudoKills;
+  std::map<G4_Declare *, INST_LIST_RITER> pseudoKillsForSpills;
+
+  for (INST_LIST::reverse_iterator rit = bb->rbegin(), rend = bb->rend();
+       rit != rend; ++rit) {
+    G4_INST *i = (*rit);
+    if (i->isLifeTimeEnd()) {
+      continue;
+    }
+
+    G4_DstRegRegion *dst = i->getDst();
+    if (dst) {
+      G4_DstRegRegion *dstrgn = dst;
+
+      if (dstrgn->getBase()->isRegAllocPartaker()) {
+        G4_Declare *topdcl = GetTopDclFromRegRegion(dstrgn);
+        unsigned id = topdcl->getRegVar()->getId();
+        if (i->isPseudoKill()) {
+          // Mark kill, reset gen
+          use_kill.set(id);
+          use_gen.reset(id);
+
+          continue;
         }
 
-        if (dst != NULL)
-        {
-            G4_DstRegRegion* dstrgn = dst;
-            BitSet* dstfootprint = NULL;
+        BitSet *dstfootprint = &footprints[id];
 
-            if (dstrgn->getBase()->isRegAllocPartaker())
-            {
-                G4_Declare* topdcl = GetTopDclFromRegRegion(dstrgn);
-                unsigned id = topdcl->getRegVar()->getId();
+        if (dstfootprint->getSize() == 0) {
+          // Write for dst was not seen before, so insert in to map
+          // bitsetSize is in bytes
+          unsigned int bitsetSize = dstrgn->isFlag()
+                                        ? topdcl->getNumberFlagElements()
+                                        : topdcl->getByteSize();
 
-                if (i->isPseudoKill())
-                {
-                    // Mark kill, reset gen
-                    use_kill.set(id, true);
-                    use_gen.set(id, false);
+          BitSet newBitSet(bitsetSize, false);
 
-                    continue;
-                }
+          auto it = neverDefinedRows.find(topdcl);
+          if (it != neverDefinedRows.end()) {
+            // Bitwise OR new bitset with never defined rows
+            newBitSet |= it->second;
+          }
 
-                dstfootprint = footprints[id];
-
-                if (dstfootprint == NULL)
-                {
-                    // Write for dst was not seen before, so insert in to map
-                    // bitsetSize is in bytes
-                    unsigned int bitsetSize = (dstrgn->isFlag()) ? topdcl->getNumberFlagElements() : topdcl->getByteSize();
-
-                    BitSet* newBitSet;
-                    newBitSet = new (m) BitSet(bitsetSize, false);
-
-                    auto it = neverDefinedRows.find(topdcl);
-                    if (it != neverDefinedRows.end())
-                    {
-                        // Bitwise OR new bitset with never defined rows
-                        *newBitSet |= *it->second;
-                    }
-
-                    toDelete.push(newBitSet);
-                    pair<BitSet*, INST_LIST_RITER> second(newBitSet, bb->rbegin());
-                    footprints[id] = newBitSet;
-                    dstfootprint = newBitSet;
-                    if (gra.isBlockLocal(topdcl) &&
-                        topdcl->getAddressed() == false &&
-                        dstrgn->getRegAccess() == Direct)
-                    {
-                        // Local live ranges are never live-out of the only
-                        // basic block they are defined. So in top-down order
-                        // the first lexical definition is a kill irrespective
-                        // of the footprint. In cases when local live-range
-                        // def and use have h-stride != 1, the footprint at this
-                        // lexically first definition will not have all bits set.
-                        // This prevents that def to be seen as a kill. A simple
-                        // solution to this is to set all bits when initializing
-                        // the bitvector while iterating in bottom-up order. As
-                        // we traverse further up uses will reset bits and defs
-                        // will set bits. So when we encounter the lexically first
-                        // def, we will be guaranteed to find all bits set, thus
-                        // interpreting that def as a kill.
-                        dstfootprint->setAll();
-                    }
-                }
-
-                if (dstrgn->getRegAccess() == Direct)
-                {
-                    def_out.set(id, true);
-                    //
-                    // if the inst writes the whole region the var declared, we set use_kill
-                    // so that use of var will not pass through (i.e., var's interval starts
-                    // at this instruction.
-                    //
-                    if (writeWholeRegion(bb, i, dstrgn, fg.builder->getOptions()))
-                    {
-                        use_kill.set(id, true);
-                        use_gen.set(id, false);
-
-                        dstfootprint->setAll();
-                    }
-                    else
-                    {
-                        footprintDst(bb, i, dstrgn, dstfootprint, gra.isBlockLocal(topdcl));
-
-                        use_gen.set(id, true);
-                    }
-                }
-                else
-                {
-                    use_gen.set(id, true);
-                }
-            }
-            else if ((selectedRF & G4_GRF) && dst->isIndirect())
-            {
-                // conservatively add each variable potentially accessed by dst to gen
-                auto pointsToSet = pointsToAnalysis.getAllInPointsTo(dst->getBase()->asRegVar());
-                if (pointsToSet == nullptr)
-                {
-                    pointsToSet = pointsToAnalysis.getIndrUseVectorPtrForBB(bb->getId());
-                }
-                for (auto var : *pointsToSet)
-                {
-                    if (var->isRegAllocPartaker())
-                    {
-                        use_gen.set(var->getId(), true);
-                    }
-                }
-            }
+          footprints[id] = std::move(newBitSet);
+          if (gra.isBlockLocal(topdcl) && topdcl->getAddressed() == false &&
+              dstrgn->getRegAccess() == Direct) {
+            // Local live ranges are never live-out of the only
+            // basic block they are defined. So in top-down order
+            // the first lexical definition is a kill irrespective
+            // of the footprint. In cases when local live-range
+            // def and use have h-stride != 1, the footprint at this
+            // lexically first definition will not have all bits set.
+            // This prevents that def to be seen as a kill. A simple
+            // solution to this is to set all bits when initializing
+            // the bitvector while iterating in bottom-up order. As
+            // we traverse further up uses will reset bits and defs
+            // will set bits. So when we encounter the lexically first
+            // def, we will be guaranteed to find all bits set, thus
+            // interpreting that def as a kill.
+            dstfootprint->setAll();
+          }
         }
 
-        //
-        // process each source operand
-        //
-        for (unsigned j = 0; j < G4_MAX_SRCS; j++)
-        {
-            G4_Operand* src = i->getSrc(j);
-            BitSet* srcfootprint = NULL;
+        if (dstrgn->getRegAccess() == Direct) {
+          def_out.set(id);
+          //
+          // if the inst writes the whole region the var declared, we set
+          // use_kill so that use of var will not pass through (i.e., var's
+          // interval starts at this instruction.
+          //
+          if (writeWholeRegion(bb, i, dstrgn)) {
+            use_kill.set(id);
+            use_gen.reset(id);
 
-            if (src == NULL)
-            {
-                continue;
+            dstfootprint->setAll();
+          } else {
+            footprintDst(bb, i, dstrgn, dstfootprint);
+
+            use_gen.set(id);
+          }
+        } else {
+          use_gen.set(id);
+        }
+      } else if ((selectedRF & G4_GRF) && dst->isIndirect()) {
+        // conservatively add each variable potentially accessed by dst to gen
+        const REGVAR_VECTOR &pointsToSet =
+            pointsToAnalysis.getAllInPointsToOrIndrUse(dst, bb);
+        for (auto &pt : pointsToSet) {
+          if (pt.var->isRegAllocPartaker()) {
+            use_gen.set(pt.var->getId());
+          }
+        }
+      }
+    }
+
+    //
+    // process each source operand
+    //
+    for (unsigned j = 0, numSrc = i->getNumSrc(); j < numSrc; j++) {
+      G4_Operand *src = i->getSrc(j);
+      if (!src)
+        continue;
+
+      if (src->isSrcRegRegion()) {
+        G4_Declare *topdcl = GetTopDclFromRegRegion(src);
+        const G4_VarBase *base =
+            (topdcl != nullptr ? topdcl->getRegVar()
+                               : src->asSrcRegRegion()->getBase());
+        if (base->isRegAllocPartaker()) {
+          vASSERT(topdcl);
+          unsigned id = topdcl->getRegVar()->getId();
+          BitSet *srcfootprint = &footprints[id];
+
+          if (srcfootprint->getSize() != 0) {
+            footprintSrc(i, src->asSrcRegRegion(), srcfootprint);
+          } else {
+            unsigned int bitsetSize = (src->asSrcRegRegion()->isFlag())
+                                          ? topdcl->getNumberFlagElements()
+                                          : topdcl->getByteSize();
+
+            BitSet newBitSet(bitsetSize, false);
+
+            auto it = neverDefinedRows.find(topdcl);
+            if (it != neverDefinedRows.end()) {
+              // Bitwise OR new bitset with never defined rows
+              newBitSet |= it->second;
             }
-            if (src->isSrcRegRegion())
-            {
-                G4_Declare* topdcl = GetTopDclFromRegRegion(src);
-                G4_VarBase* base = (topdcl != NULL ? topdcl->getRegVar() :
-                    src->asSrcRegRegion()->getBase());
 
-                if (base->isRegAllocPartaker())
-                {
-                    unsigned id = topdcl->getRegVar()->getId();
-                    srcfootprint = footprints[id];
-
-                    if (srcfootprint != NULL)
-                    {
-                        footprintSrc(i, src->asSrcRegRegion(), srcfootprint);
-                    }
-                    else
-                    {
-                        unsigned int bitsetSize = (src->asSrcRegRegion()->isFlag()) ? topdcl->getNumberFlagElements() : topdcl->getByteSize();
-
-                        BitSet* newBitSet;
-                        newBitSet = new (m) BitSet(bitsetSize, false);
-
-                        auto it = neverDefinedRows.find(topdcl);
-                        if (it != neverDefinedRows.end())
-                        {
-                            // Bitwise OR new bitset with never defined rows
-                            *newBitSet |= *it->second;
-                        }
-
-                        toDelete.push(newBitSet);
-                        footprints[id] = newBitSet;
-                        srcfootprint = newBitSet;
-                        if (gra.isBlockLocal(topdcl) &&
-                            topdcl->getAddressed() == false &&
-                            (topdcl->getRegFile() == G4_ADDRESS ||
-                                src->asSrcRegRegion()->getRegAccess() == Direct))
-                        {
-                            srcfootprint->setAll();
-                        }
-                        footprintSrc(i, src->asSrcRegRegion(), srcfootprint);
-                    }
-
-                    use_gen.set(((G4_RegVar*)base)->getId(), true);
-                }
-
-                if ((selectedRF & G4_GRF) && src->getRegAccess() == IndirGRF)
-                {
-                    int idx = 0;
-                    G4_RegVar* grf;
-                    G4_Declare* topdcl = GetTopDclFromRegRegion(src);
-
-                    while ((grf = pointsToAnalysis.getPointsTo(topdcl->getRegVar(), idx++)) != NULL)
-                    {
-                        // grf is a variable that src potentially points to
-                        // since we dont know exactly which part of grf is sourced
-                        // assume entire grf is sourced
-                        // Also add grf to the gen set as it may be potentially used
-                        unsigned int id = grf->getId();
-                        use_gen.set(id, true);
-                        srcfootprint = footprints[id];
-
-                        if (srcfootprint != NULL)
-                        {
-                            srcfootprint->clear();
-
-                            DEBUG_VERBOSE("Found potential indirect use of " << grf->getDeclare()->getName() <<
-                                " so resetting its footprint" << std::endl);
-                        }
-                    }
-                }
+            footprints[id] = std::move(newBitSet);
+            if (gra.isBlockLocal(topdcl) && topdcl->getAddressed() == false &&
+                (topdcl->getRegFile() == G4_ADDRESS ||
+                 src->asSrcRegRegion()->getRegAccess() == Direct)) {
+              srcfootprint->setAll();
             }
-            //
-            // treat the addr expr as both a use and a partial def
-            //
-            else if (src->isAddrExp() &&
-                ((G4_AddrExp*)src)->getRegVar()->isRegAllocPartaker() &&
-                ((G4_AddrExp*)src)->getRegVar()->isSpilled() == false)
-            {
-                unsigned srcId = ((G4_AddrExp*)src)->getRegVar()->getId();
-                use_gen.set(srcId, true);
-                def_out.set(srcId, true);
-            }
+            footprintSrc(i, src->asSrcRegRegion(), srcfootprint);
+          }
+
+          use_gen.set(static_cast<const G4_RegVar *>(base)->getId());
         }
 
-        //
-        // Process condMod
-        //
-        G4_CondMod* mod = i->getCondMod();
-        if (mod != NULL) {
-            G4_VarBase *flagReg = mod->getBase();
-            if (flagReg != NULL)
-            {
-                if (flagReg->asRegVar()->isRegAllocPartaker())
-                {
-                    BitSet* dstfootprint = NULL;
+        if ((selectedRF & G4_GRF) && src->isIndirect()) {
+          int idx = 0;
+          G4_RegVar *grf;
+          G4_Declare *topdcl = GetTopDclFromRegRegion(src);
 
-                    G4_Declare* topdcl = flagReg->asRegVar()->getDeclare();
-                    MUST_BE_TRUE(topdcl->getAliasDeclare() == NULL, "Invalid alias flag decl.");
-                    unsigned id = topdcl->getRegVar()->getId();
+          while ((grf = pointsToAnalysis.getPointsTo(topdcl->getRegVar(),
+                                                     idx++)) != NULL) {
+            // grf is a variable that src potentially points to
+            // since we dont know exactly which part of grf is sourced
+            // assume entire grf is sourced
+            // Also add grf to the gen set as it may be potentially used
+            unsigned int id = grf->getId();
+            use_gen.set(id);
+            BitSet *srcfootprint = &footprints[id];
 
-                    dstfootprint = footprints[id];
+            if (srcfootprint->getSize() != 0) {
+              srcfootprint->clear();
 
-                    if (dstfootprint == NULL)
-                    {
-                        // Write for dst was not seen before, so insert in to map
-                        // bitsetSize is in bits for flag
-                        unsigned int bitsetSize = topdcl->getNumberFlagElements();
-
-                        BitSet* newBitSet;
-                        newBitSet = new (m) BitSet(bitsetSize, false);
-                        toDelete.push(newBitSet);
-                        pair<BitSet*, INST_LIST_RITER> second(newBitSet, bb->rbegin());
-                        footprints[id] = newBitSet;
-                        dstfootprint = newBitSet;
-
-                        if (gra.isBlockLocal(topdcl))
-                        {
-                            dstfootprint->setAll();
-                        }
-                    }
-
-                    def_out.set(id, true);
-
-                    if (writeWholeRegion(bb, i, flagReg, fg.builder->getOptions()))
-                    {
-                        use_kill.set(id, true);
-                        use_gen.set(id, false);
-
-                        dstfootprint->setAll();
-                    }
-                    else
-                    {
-                        footprintDst(bb, i, mod, dstfootprint, gra.isBlockLocal(topdcl));
-                        use_gen.set(id, true);
-                    }
-                }
+              DEBUG_VERBOSE("Found potential indirect use of "
+                            << grf->getDeclare()->getName()
+                            << " so resetting its footprint"
+                            << "\n");
             }
-            else
-            {
-                MUST_BE_TRUE((i->opcode() == G4_sel ||
-                    i->opcode() == G4_csel) &&
-                    i->getCondMod() != NULL,
+          }
+        }
+      }
+      //
+      // treat the addr expr as both a use and a partial def
+      //
+      else if (src->isAddrExp()) {
+        G4_RegVar *reg = static_cast<G4_AddrExp *>(src)->getRegVar();
+        if (reg->isRegAllocPartaker() && !reg->isRegVarTmp()) {
+          unsigned srcId = reg->getId();
+          use_gen.set(srcId);
+          def_out.set(srcId);
+        }
+      }
+    }
+
+    //
+    // Process condMod
+    //
+    G4_CondMod *mod = i->getCondMod();
+    if (mod) {
+      G4_VarBase *flagReg = mod->getBase();
+      if (flagReg) {
+        if (flagReg->asRegVar()->isRegAllocPartaker()) {
+          G4_Declare *topdcl = flagReg->asRegVar()->getDeclare();
+          vISA_ASSERT(topdcl->getAliasDeclare() == nullptr,
+                      "Invalid alias flag decl.");
+          unsigned id = topdcl->getRegVar()->getId();
+
+          BitSet *dstfootprint = &footprints[id];
+
+          if (dstfootprint->getSize() == 0) {
+            // Write for dst was not seen before, so insert in to map
+            // bitsetSize is in bits for flag
+            unsigned int bitsetSize = topdcl->getNumberFlagElements();
+
+            BitSet newBitSet(bitsetSize, false);
+            footprints[id] = std::move(newBitSet);
+
+            if (gra.isBlockLocal(topdcl)) {
+              dstfootprint->setAll();
+            }
+          }
+
+          def_out.set(id);
+
+          if (writeWholeRegion(bb, i, flagReg)) {
+            use_kill.set(id);
+            use_gen.reset(id);
+
+            dstfootprint->setAll();
+          } else {
+            footprintDst(bb, i, mod, dstfootprint);
+            use_gen.set(id);
+          }
+        }
+      } else {
+        vISA_ASSERT((i->opcode() == G4_sel || i->opcode() == G4_csel) &&
+                        i->getCondMod() != nullptr,
                     "Invalid CondMod");
-            }
-        }
-
-        //
-        // Process predicate
-        //
-        G4_Predicate* predicate = i->getPredicate();
-        if (predicate != NULL) {
-            G4_VarBase *flagReg = predicate->getBase();
-            MUST_BE_TRUE(flagReg->asRegVar()->getDeclare()->getAliasDeclare() == NULL, "Invalid alias flag decl.");
-            if (flagReg->asRegVar()->isRegAllocPartaker())
-            {
-                G4_Declare* topdcl = flagReg->asRegVar()->getDeclare();
-                unsigned id = topdcl->getRegVar()->getId();
-                BitSet* srcfootprint = footprints[id];
-
-                if (srcfootprint != NULL)
-                {
-                    footprintSrc(i, predicate, srcfootprint);
-                }
-                else
-                {
-                    G4_Declare* topdcl = flagReg->asRegVar()->getDeclare();
-                    unsigned int bitsetSize = topdcl->getNumberFlagElements();
-
-                    BitSet* newBitSet;
-                    newBitSet = new (m) BitSet(bitsetSize, false);
-                    toDelete.push(newBitSet);
-                    pair<BitSet*, INST_LIST_RITER> second(newBitSet, bb->rbegin());
-                    footprints[id] = newBitSet;
-                    srcfootprint = newBitSet;
-                    if (gra.isBlockLocal(topdcl))
-                    {
-                        srcfootprint->setAll();
-                    }
-                    footprintSrc(i, predicate, srcfootprint);
-                }
-
-                use_gen.set(((G4_RegVar*)flagReg)->getId(), true);
-            }
-        }
-
-        //
-        // Check whether dst can be killed at this point
-        // A block of code is said to kill a variable when union
-        // of all partial writes causes all elements to be written
-        // into and any reads in the block can be sourced from
-        // writes within that block itself
-        //
-        if (dst != NULL && dst->getBase()->isRegAllocPartaker())
-        {
-            G4_Declare* topdcl = GetTopDclFromRegRegion(dst);
-            unsigned id = topdcl->getRegVar()->getId();
-            BitSet* dstfootprint = footprints[id];
-
-            if (dstfootprint != NULL)
-            {
-                // Found dst in map
-                // Check whether all bits set
-                // pseudo_kill for this dst was not found in this BB yet
-                bool wholeRegionWritten = false;
-                unsigned int first;
-                LocalLiveRange* topdclLR = nullptr;
-
-                if ((dstfootprint->isAllset() ||
-                    // Check whether local RA marked this range
-                    (topdcl &&
-                    (topdclLR = gra.getLocalLR(topdcl)) &&
-                        topdclLR->isLiveRangeLocal() &&
-                        topdclLR->getFirstRef(first) == i)) &&
-                        // If single inst writes whole region then dont insert pseudo_kill
-                        ((wholeRegionWritten = LivenessAnalysis::writeWholeRegion(bb, i, dst, fg.builder->getOptions())) == false))
-                {
-                    bool foundKill = false;
-                    INST_LIST::reverse_iterator nextIt = rit;
-                    ++nextIt;
-                    if (nextIt != bb->rend())
-                    {
-                        G4_INST* nextInst = (*nextIt);
-                        if (nextInst->isPseudoKill())
-                        {
-                            G4_DstRegRegion* nextDst = nextInst->getDst();
-
-                            if (nextDst != NULL &&
-                                nextDst->isDstRegRegion() &&
-                                nextDst->getBase()->isRegAllocPartaker() &&
-                                topdcl == GetTopDclFromRegRegion(nextDst))
-                            {
-                                foundKill = true;
-                            }
-                        }
-                    }
-                    if (!foundKill)
-                    {
-                        // All bytes of dst written at this point, so this is a good place to insert
-                        // pseudo kill inst
-                        pseudoKills.emplace_back(topdcl, rit);
-                    }
-
-                    // Reset gen
-                    use_gen.set(dst->getBase()->asRegVar()->getId(), false);
-
-                    // Set kill
-                    use_kill.set(dst->getBase()->asRegVar()->getId(), true);
-#ifdef DEBUG_VERBOSE_ON
-                    DEBUG_VERBOSE("Found kill at inst ");
-                    INST_LIST_ITER fwdIter = rit.base();
-                    fwdIter--;
-                    (*fwdIter)->emit_inst(std::cout, false, NULL);
-                    DEBUG_VERBOSE(" // $" << (*fwdIter)->getCISAOff());
-                    DEBUG_VERBOSE(std::endl);
-#endif
-                }
-            }
-        }
-
-        if (mod != NULL && mod->getBase() != NULL && mod->getBase()->asRegVar()->isRegAllocPartaker())
-        {
-            G4_VarBase *flagReg = mod->getBase();
-            G4_Declare* topdcl = flagReg->asRegVar()->getDeclare();
-            unsigned id = topdcl->getRegVar()->getId();
-            BitSet* dstfootprint = footprints[id];
-
-            if (dstfootprint != NULL)
-            {
-                bool wholeRegionWritten = false;
-                unsigned int first;
-                LocalLiveRange* topdclLR = nullptr;
-                if ((dstfootprint->isAllset() ||
-                    // Check whether local RA marked this range
-                    // This may not be necessary as currently local RA is not performed for flags.
-                    (topdcl &&
-                    (topdclLR = gra.getLocalLR(topdcl)) &&
-                        topdclLR->isLiveRangeLocal() &&
-                        topdclLR->getFirstRef(first) == i)) &&
-                        // If single inst writes whole region then dont insert pseudo_kill
-                        ((wholeRegionWritten = LivenessAnalysis::writeWholeRegion(bb, i, flagReg, fg.builder->getOptions())) == false))
-                {
-                    // All bytes of dst written at this point, so this is a good place to insert
-                    // pseudo kill inst
-                    pseudoKills.emplace_back(topdcl, rit);
-
-                    // Reset gen
-                    use_gen.set(flagReg->asRegVar()->getId(), false);
-
-                    // Set kill
-                    use_kill.set(flagReg->asRegVar()->getId(), true);
-#ifdef DEBUG_VERBOSE_ON
-                    DEBUG_VERBOSE("Found kill at inst ");
-                    INST_LIST_ITER fwdIter = rit.base();
-                    fwdIter--;
-                    (*fwdIter)->emit_inst(std::cout, false, NULL);
-                    DEBUG_VERBOSE(" // $" << (*fwdIter)->getCISAOff());
-                    DEBUG_VERBOSE(std::endl);
-#endif
-                }
-            }
-        }
+      }
     }
 
     //
-    // Insert pseudo_kill nodes in BB
+    // Process predicate
     //
-    for (auto&& pseudoKill : pseudoKills)
-    {
-        INST_LIST_ITER iterToInsert = pseudoKill.second.base();
-        do
-        {
-            --iterToInsert;
-        } while ((*iterToInsert)->isPseudoKill());
-        G4_INST* killInst = fg.builder->createPseudoKill(pseudoKill.first, PseudoKillType::FromLiveness);
-        bb->insert(iterToInsert, killInst);
+    G4_Predicate *predicate = i->getPredicate();
+    if (predicate) {
+      G4_VarBase *flagReg = predicate->getBase();
+      vISA_ASSERT(flagReg->asRegVar()->getDeclare()->getAliasDeclare() ==
+                      nullptr,
+                  "Invalid alias flag decl.");
+      if (flagReg->asRegVar()->isRegAllocPartaker()) {
+        const G4_Declare *topdcl = flagReg->asRegVar()->getDeclare();
+        unsigned id = topdcl->getRegVar()->getId();
+        auto srcfootprint = &footprints[id];
+
+        if (srcfootprint->getSize() != 0) {
+          footprintSrc(i, predicate, srcfootprint);
+        } else {
+          unsigned int bitsetSize = topdcl->getNumberFlagElements();
+
+          BitSet newBitSet(bitsetSize, false);
+          footprints[id] = std::move(newBitSet);
+          if (gra.isBlockLocal(topdcl)) {
+            srcfootprint->setAll();
+          }
+          footprintSrc(i, predicate, srcfootprint);
+        }
+
+        use_gen.set(static_cast<const G4_RegVar *>(flagReg)->getId());
+      }
     }
 
     //
-    // initialize use_in
+    // Check whether dst can be killed at this point
+    // A block of code is said to kill a variable when union
+    // of all partial writes causes all elements to be written
+    // into and any reads in the block can be sourced from
+    // writes within that block itself
     //
-    use_in = use_gen;
+    if (dst && dst->getBase()->isRegAllocPartaker()) {
+      G4_Declare *topdcl = GetTopDclFromRegRegion(dst);
+      vASSERT(topdcl);
+      unsigned id = topdcl->getRegVar()->getId();
+      auto dstfootprint = &footprints[id];
 
-    //
-    // Destroy bitsets allocated using mem manager
-    //
-    while (toDelete.size() > 0)
-    {
-        toDelete.top()->~BitSet();
-        toDelete.pop();
+      if (dstfootprint->getSize() != 0) {
+        // Found dst in map
+        // Check whether all bits set
+        // pseudo_kill for this dst was not found in this BB yet
+        unsigned int first;
+        LocalLiveRange *topdclLR = nullptr;
+
+        if ((dstfootprint->isAllset() ||
+             // Check whether the var is a spill and the inst does not write the
+             // whole region
+             topdcl->getRegVar()->isRegVarTransient() ||
+             // Check whether local RA marked this range
+             ((topdclLR = gra.getLocalLR(topdcl)) &&
+              topdclLR->isLiveRangeLocal() && (!topdcl->isInput()) &&
+              topdclLR->getFirstRef(first) == i)) &&
+            // If single inst writes whole region then dont insert pseudo_kill
+            writeWholeRegion(bb, i, dst) == false) {
+          bool foundKill = false;
+          INST_LIST::reverse_iterator nextIt = rit;
+          ++nextIt;
+          if (nextIt != bb->rend()) {
+            const G4_INST *nextInst = (*nextIt);
+            if (nextInst->isPseudoKill()) {
+              G4_DstRegRegion *nextDst = nextInst->getDst();
+
+              if (nextDst != NULL && nextDst->isDstRegRegion() &&
+                  nextDst->getBase()->isRegAllocPartaker() &&
+                  topdcl == GetTopDclFromRegRegion(nextDst)) {
+                foundKill = true;
+              }
+            }
+          }
+          if (!foundKill) {
+            // If the original spill is coalesced, then its
+            // corresponding pseudo kill would be erased in the
+            // cleaning pass. On the other hand, if a kill for the
+            // spill is found, the spill is not the candidate for
+            // coalescing, and the existing kill will be good.
+            if (topdcl->getRegVar()->isRegVarTransient() ||
+                topdcl->getRegVar()->isRegVarCoalesced()) {
+              // Here we keep tracking the most favorable
+              // position, i.e., the topmost, to insert the
+              // pseudo kill for spilled and coalesced vars.
+              pseudoKillsForSpills.insert_or_assign(topdcl, rit);
+            } else {
+              // All bytes of dst written at this point, so this is a good place
+              // to insert pseudo kill inst
+              pseudoKills.emplace_back(topdcl, rit);
+            }
+          }
+
+          // Reset gen
+          use_gen.reset(dst->getBase()->asRegVar()->getId());
+
+          // Set kill
+          use_kill.set(dst->getBase()->asRegVar()->getId());
+          VISA_DEBUG_VERBOSE({
+            std::cout << "Found kill at inst ";
+            INST_LIST_ITER fwdIter = rit.base();
+            fwdIter--;
+            (*fwdIter)->emit(std::cout);
+            std::cout << "\n";
+          });
+        }
+      }
     }
+
+    if (mod && mod->getBase() &&
+        mod->getBase()->asRegVar()->isRegAllocPartaker()) {
+      G4_VarBase *flagReg = mod->getBase();
+      G4_Declare *topdcl = flagReg->asRegVar()->getDeclare();
+      vASSERT(topdcl);
+      unsigned id = topdcl->getRegVar()->getId();
+      auto dstfootprint = &footprints[id];
+
+      if (dstfootprint->getSize() != 0) {
+        unsigned int first;
+        const LocalLiveRange *topdclLR = nullptr;
+        if ((dstfootprint->isAllset() ||
+             // Check whether local RA marked this range
+             // This may not be necessary as currently local RA is not performed
+             // for flags.
+             ((topdclLR = gra.getLocalLR(topdcl)) &&
+              topdclLR->isLiveRangeLocal() &&
+              topdclLR->getFirstRef(first) == i)) &&
+            // If single inst writes whole region then dont insert pseudo_kill
+            writeWholeRegion(bb, i, flagReg) == false) {
+          // All bytes of dst written at this point, so this is a good place to
+          // insert pseudo kill inst
+          pseudoKills.emplace_back(topdcl, rit);
+
+          // Reset gen
+          use_gen.reset(flagReg->asRegVar()->getId());
+
+          // Set kill
+          use_kill.set(flagReg->asRegVar()->getId());
+          VISA_DEBUG_VERBOSE({
+            std::cout << "Found kill at inst ";
+            INST_LIST_ITER fwdIter = rit.base();
+            fwdIter--;
+            (*fwdIter)->emit(std::cout);
+            std::cout << "\n";
+          });
+        }
+      }
+    }
+  }
+
+  //
+  // Insert pseudo_kill nodes in BB
+  //
+  for (auto &&pseudoKill : pseudoKills) {
+    INST_LIST_ITER iterToInsert = pseudoKill.second.base();
+    do {
+      --iterToInsert;
+    } while ((*iterToInsert)->isPseudoKill());
+    G4_INST *killInst = fg.builder->createPseudoKill(
+        pseudoKill.first, PseudoKillType::FromLiveness, false);
+    bb->insertBefore(iterToInsert, killInst);
+  }
+  for (auto &pseudoKill : pseudoKillsForSpills) {
+    INST_LIST_ITER iterToInsert = pseudoKill.second.base();
+    do {
+      --iterToInsert;
+    } while ((*iterToInsert)->isPseudoKill());
+    G4_INST *killInst = fg.builder->createPseudoKill(
+        pseudoKill.first, PseudoKillType::FromLiveness, false);
+    bb->insertBefore(iterToInsert, killInst);
+  }
+
+  //
+  // initialize use_in
+  //
+  use_in = use_gen;
 }
 
 //
-// Context sensitive backward flow analysis used for IPA.
+// use_out = use_in(s1) + use_in(s2) + ... where s1 s2 ... are the successors of
+// bb use_in  = use_gen + (use_out - use_kill)
 //
-bool LivenessAnalysis::contextSensitiveBackwardDataAnalyze(
-         G4_BB* bb,
-         std::vector<BitSet>& data_in,
-         std::vector<BitSet>& data_out,
-         std::vector<BitSet>& mayuse,
-         std::vector<BitSet>& bypass,
-         BitSet&               output_uses,
-         std::vector<BitSet>* summary,
-         int no_prop_types)
-{
-    bool changed  = false;
-    unsigned bbid = bb->getId();
+bool LivenessAnalysis::contextFreeUseAnalyze(G4_BB *bb, bool isChanged) {
+  bool changed;
 
-    //
-    // Handle the exit block
-    // data_out[n] = output_uses[n]
-    //
-    if (bb->Succs.empty())
-    {
-        data_out[bbid]  = output_uses;
-        changed = false;
+  unsigned bbid = bb->getId();
+
+  if (bb->Succs.empty()) // exit block
+  {
+    changed = false;
+  } else if (isChanged) {
+    // no need to update changed. This saves a memcpy
+    for (auto succBB : bb->Succs) {
+      use_out[bbid] |= use_in[succBB->getId()];
     }
-    //
-    // Handle call blocks that belong to the same graph cut (inter-procedural boundaries)
-    // data_out[n] = mayuse[f] + (bypass[f] & data_in[return_node(n)]
-    // where type(n) == call and f == callee[n]
-    //
-    else if (bb->getBBType() & G4_BB_CALL_TYPE)
-    {
-        BitSet old(std::move(data_out[bbid]));
-
-        FuncInfo* callee = bb->getCalleeInfo();
-        data_out[bbid] = mayuse[callee->getId()];
-
-        BitSet prop_data(bypass[callee->getId()]);
-        prop_data &= data_in[bb->BBAfterCall()->getId()];
-        data_out[bbid] |= prop_data;
-
-        changed = (old != data_out[bbid]);
-    }
-    //
-    // Handle all other blocks acroos which we need to propagate flow information
-    // data_out = data_in(s1) + data_in(s2) + ...
-    // where s1 s2 ... are the successors of bb
-    //
-    else if (!(bb->getBBType() & no_prop_types))
-    {
-        BitSet old(std::move(data_out[bbid]));
-
-        data_out[bbid].clear();
-
-        for (BB_LIST_ITER it = bb->Succs.begin(), end = bb->Succs.end(); it != end; it++)
-        {
-            data_out[bbid] |= data_in[(*it)->getId()];
-        }
-
-        changed = (old != data_out[bbid]);
+    changed = true;
+  } else {
+    SparseBitVector old = use_out[bbid];
+    for (auto succBB : bb->Succs) {
+      use_out[bbid] |= use_in[succBB->getId()];
     }
 
-    //
-    // data_in = use_gen + (data_out - use_kill)
-    //
-    data_in[bbid] = data_out[bbid];
-    data_in[bbid] -= use_kill[bbid];
-    data_in[bbid] |= use_gen[bbid];
+    changed = (old != use_out[bbid]);
+  }
 
-    //
-    // summary = data_in[init_node(f)]
-    //
-    if (summary)
-    {
-        if ( bb->getBBType() == G4_BB_INIT_TYPE )
-        {
-            FuncInfo* itsFuncInfo = bb->getFuncInfo();
-            MUST_BE_TRUE(itsFuncInfo->getInitBB() == bb, ERROR_REGALLOC);
-            (*summary)[itsFuncInfo->getId()] = data_in[bbid];
-        }
-    }
+  //
+  // in = gen + (out - kill)
+  //
+  use_in[bbid] = use_out[bbid];
+  use_in[bbid] = use_in[bbid] - use_kill[bbid];
+  use_in[bbid] |= use_gen[bbid];
 
-    return changed;
+  return changed;
 }
 
 //
-// Context sensitive forward flow analysis
+// def_in = def_out(p1) + def_out(p2) + ... where p1 p2 ... are the predecessors
+// of bb def_out |= def_in
 //
-bool LivenessAnalysis::contextSensitiveForwardDataAnalyze(
-         G4_BB* bb,
-         std::vector<BitSet>& data_in,
-         std::vector<BitSet>& data_out,
-         std::vector<BitSet>& maydef,
-         BitSet&               input_defs,
-         std::vector<BitSet>* summary,
-         int no_prop_types)
-{
-    bool changed  = false;
-    unsigned bbid = bb->getId();
+bool LivenessAnalysis::contextFreeDefAnalyze(G4_BB *bb, bool isChanged) {
+  bool changed = false;
+  unsigned bbid = bb->getId();
 
-    //
-    // Handle the entry block
-    // data_in[n] = input_defs
-    //
-    if (bb->Preds.empty())
-    {
-        data_in[bbid] = input_defs;
-        changed = false;
+  if (bb->Preds.empty()) {
+    changed = false;
+  } else if (isChanged) {
+    // no need to update changed. This saves a memcpy
+    for (auto predBB : bb->Preds) {
+      def_in[bbid] |= def_out[predBB->getId()];
     }
-    //
-    // Handle call blocks that belong to the same graph cut (inter-procedural boundaries)
-    // data_in[n] = maydef[f] + data_out[call_node(n)]
-    // where type(n) == return and f == callee[n]
-    //
-    else if (bb->getBBType() & G4_BB_RETURN_TYPE)
-    {
-        BitSet old(std::move(data_in[bbid]));
-
-        FuncInfo* callee = bb->BBBeforeCall()->getCalleeInfo();
-
-        data_in[bbid] = maydef[callee->getId()];
-        data_in[bbid] |= data_out[bb->BBBeforeCall()->getId()];
-
-        changed = (old != data_in[bbid]);
+    changed = true;
+  } else {
+    SparseBitVector old = def_in[bbid];
+    for (auto predBB : bb->Preds) {
+      def_in[bbid] |= def_out[predBB->getId()];
     }
-    //
-    // Handle all other blocks across which we need to propagate flow information
-    // data_in = data_out(p1) + data_out(p2) + ...
-    // where p1 p2 ... are the predecessors of bb
-    //
-    else if (!(bb->getBBType() & no_prop_types))
-    {
-        BitSet old(std::move(data_in[bbid]));
+    changed = (old != def_in[bbid]);
+  }
 
-        for (BB_LIST_ITER it = bb->Preds.begin(), end = bb->Preds.end(); it != end; it++)
-        {
-            data_in[bbid] |= data_out[(*it)->getId()];
-        }
+  def_out[bb->getId()] |= def_in[bb->getId()];
 
-        changed = (old != data_in[bbid]);
-    }
-
-    //
-    // data_out += data_in
-    //
-    data_out[bbid] |= data_in[bbid];
-
-    //
-    // summary = data_out[exit_node(f)]
-    //
-    if (summary)
-    {
-        if ( bb->getBBType() == G4_BB_EXIT_TYPE )
-        {
-            FuncInfo* itsFuncInfo = bb->getFuncInfo();
-            MUST_BE_TRUE(itsFuncInfo->getExitBB() == bb, ERROR_REGALLOC);
-            (*summary)[itsFuncInfo->getId()] = data_out[bbid];
-        }
-    }
-
-    return changed;
+  return changed;
 }
 
-//
-// use_out = use_in(s1) + use_in(s2) + ... where s1 s2 ... are the successors of bb
-// use_in  = use_gen + (use_out - use_kill)
-//
-bool LivenessAnalysis::contextFreeUseAnalyze(G4_BB* bb)
-{
-    bool changed;
-
-    unsigned bbid = bb->getId();
-
-    if (bb->Succs.empty()) // exit block
-    {
-        changed = false;
+void LivenessAnalysis::dump_bb_vector(char *vname, std::vector<BitSet> &vec) {
+  std::cerr << vname << "\n";
+  for (BB_LIST_ITER it = fg.begin(); it != fg.end(); it++) {
+    G4_BB *bb = (*it);
+    std::cerr << "    BB" << bb->getId() << "\n";
+    const BitSet &in = vec[bb->getId()];
+    std::cerr << "        ";
+    for (unsigned i = 0; i < in.getSize(); i += 10) {
+      //
+      // dump 10 bits a group
+      //
+      for (unsigned j = i; j < in.getSize() && j < i + 10; j++) {
+        std::cerr << (in.isSet(j) ? "1" : "0");
+      }
+      std::cerr << " ";
     }
-
-    else
-    {
-        BitSet old = use_out[bbid];
-        for (BB_LIST_ITER it = bb->Succs.begin(), end = bb->Succs.end(); it != end; it++)
-        {
-            use_out[bbid] |= use_in[(*it)->getId()];
-        }
-
-        changed = (old != use_out[bbid]);
-    }
-
-    //
-    // in = gen + (out - kill)
-    //
-    use_in[bbid] = use_out[bbid];
-    use_in[bbid] -= use_kill[bbid];
-    use_in[bbid] |= use_gen[bbid];
-
-    return changed;
+    std::cerr << "\n";
+  }
 }
 
-//
-// def_in = def_out(p1) + def_out(p2) + ... where p1 p2 ... are the predecessors of bb
-// def_out |= def_in
-//
-bool LivenessAnalysis::contextFreeDefAnalyze(G4_BB* bb)
-{
-    bool changed  = false;
-    unsigned bbid = bb->getId();
+void LivenessAnalysis::dump_fn_vector(char *vname, std::vector<FuncInfo *> &fns,
+                                      std::vector<BitSet> &vec) {
+  DEBUG_VERBOSE(vname << "\n");
+  for (std::vector<FuncInfo *>::iterator it = fns.begin(); it != fns.end();
+       it++) {
+    FuncInfo *funcInfo = (*it);
 
-    if (bb->Preds.empty())
-    {
-        changed = false;
+    DEBUG_VERBOSE("    FN" << funcInfo->getId() << "\n");
+    const BitSet &in = vec[funcInfo->getId()];
+    DEBUG_VERBOSE("        ");
+    for (unsigned i = 0; i < in.getSize(); i += 10) {
+      //
+      // dump 10 bits a group
+      //
+      for (unsigned j = i; j < in.getSize() && j < i + 10; j++) {
+        DEBUG_VERBOSE(in.isSet(j) ? "1" : "0");
+      }
+      DEBUG_VERBOSE(" ");
     }
-    else
-    {
-        BitSet old = def_in[bbid];
-
-        for (BB_LIST_ITER it = bb->Preds.begin(), end = bb->Preds.end(); it != end; it++)
-        {
-            def_in[bbid] |= def_out[(*it)->getId()];
-        }
-
-        changed = (old != def_in[bbid]);
-    }
-
-     def_out[bb->getId()] |= def_in[bb->getId()];
-
-     return changed;
-}
-
-void LivenessAnalysis::dump_bb_vector(char* vname, std::vector<BitSet>& vec)
-{
-    std::cerr << vname << "\n";
-    for (BB_LIST_ITER it = fg.begin(); it != fg.end(); it++)
-    {
-        G4_BB* bb = (*it);
-        std::cerr << "    BB" << bb->getId() << "\n";
-        const BitSet& in = vec[bb->getId()];
-        std::cerr << "        ";
-        for (unsigned i = 0; i < in.getSize(); i+= 10)
-        {
-            //
-            // dump 10 bits a group
-            //
-            for (unsigned j = i; j < in.getSize() && j < i+10; j++)
-            {
-                std::cerr << (in.isSet(j) ? "1" : "0");
-            }
-            std::cerr << " ";
-        }
-        std::cerr << "\n";
-    }
-}
-
-void LivenessAnalysis::dump_fn_vector(char* vname, std::vector<FuncInfo*>& fns, std::vector<BitSet>& vec)
-{
-    DEBUG_VERBOSE(vname << std::endl);
-    for (std::vector<FuncInfo*>::iterator it = fns.begin(); it != fns.end(); it++)
-    {
-        FuncInfo* funcInfo = (*it);
-
-        DEBUG_VERBOSE("    FN" << funcInfo->getId() << std::endl);
-        const BitSet& in = vec[funcInfo->getId()];
-        DEBUG_VERBOSE("        ");
-        for (unsigned i = 0; i < in.getSize(); i += 10)
-        {
-            //
-            // dump 10 bits a group
-            //
-            for (unsigned j = i; j < in.getSize() && j < i + 10; j++)
-            {
-                DEBUG_VERBOSE(in.isSet(j) ? "1" : "0");
-            }
-            DEBUG_VERBOSE(" ");
-        }
-        DEBUG_VERBOSE(std::endl);
-    }
+    DEBUG_VERBOSE("\n");
+  }
 }
 
 //
 // dump which vars are live at the entry of BB
 //
-void LivenessAnalysis::dump() const
-{
-    for (auto bb : fg)
-    {
-        std::cerr << "BB" << bb->getId() << "'s live in: ";
-        unsigned total_size = 0;
-        auto dumpVar = [&total_size](G4_RegVar* var)
-        {
-            int size = var->getDeclare()->getTotalElems() * var->getDeclare()->getElemSize();
-            std::cerr << var->getName() << "(" << size << "), ";
-            total_size += size;
-        };
+void LivenessAnalysis::dump() const {
+  for (auto bb : fg) {
+    std::cerr << "BB" << bb->getId() << "'s live in: ";
+    unsigned total_size = 0;
+    auto dumpVar = [&total_size](G4_RegVar *var) {
+      int size =
+          var->getDeclare()->getTotalElems() * var->getDeclare()->getElemSize();
+      std::cerr << var->getName() << "(" << size << "), ";
+      total_size += size;
+    };
 
-        unsigned count = 0;
-        for (auto var : vars)
-        {
-            if (var->isRegAllocPartaker() && isLiveAtEntry(bb, var->getId()))
-            {
-                if (count++ % 10 == 0) std::cerr << "\n";
-                dumpVar(var);
-            }
-        }
-        std::cerr << "\nBB" << bb->getId() << "'s live in size: " << total_size / GENX_GRF_REG_SIZ << "\n\n";
-        std::cerr << "BB" << bb->getId() << "'s live out: ";
-        total_size = 0;
-        count = 0;
-        for (auto var : vars)
-        {
-            if (var->isRegAllocPartaker() && isLiveAtExit(bb, var->getId()))
-            {
-                if (count++ % 10 == 0) std::cerr << "\n";
-                dumpVar(var);
-            }
-        }
-        std::cerr << "\nBB" << bb->getId() << "'s live out size: " << total_size / GENX_GRF_REG_SIZ<< "\n\n";
+    unsigned count = 0;
+    for (auto var : vars) {
+      if (var->isRegAllocPartaker() && isLiveAtEntry(bb, var->getId())) {
+        if (count++ % 10 == 0)
+          std::cerr << "\n";
+        dumpVar(var);
+      }
     }
+    std::cerr << "\nBB" << bb->getId() << "'s live in size: "
+              << total_size / fg.builder->numEltPerGRF<Type_UB>() << "\n\n";
+    std::cerr << "BB" << bb->getId() << "'s live out: ";
+    total_size = 0;
+    count = 0;
+    for (auto var : vars) {
+      if (var->isRegAllocPartaker() && isLiveAtExit(bb, var->getId())) {
+        if (count++ % 10 == 0)
+          std::cerr << "\n";
+        dumpVar(var);
+      }
+    }
+    std::cerr << "\nBB" << bb->getId() << "'s live out size: "
+              << total_size / fg.builder->numEltPerGRF<Type_UB>() << "\n\n";
+  }
+}
+
+void LivenessAnalysis::dumpBB(G4_BB *bb) const {
+  std::cerr << "\n\nBB" << bb->getId() << "'s live in: ";
+  unsigned total_size = 0;
+  auto dumpVar = [&total_size](G4_RegVar *var) {
+    int size =
+        var->getDeclare()->getTotalElems() * var->getDeclare()->getElemSize();
+    std::cerr << var->getName() << "(" << size << ")"
+              << "[" << var->getRegAllocPartaker() << "], ";
+    total_size += size;
+  };
+
+  unsigned count = 0;
+  for (auto var : vars) {
+    if (var->isRegAllocPartaker() && isLiveAtEntry(bb, var->getId())) {
+      if (count++ % 10 == 0)
+        std::cerr << "\n";
+      dumpVar(var);
+    }
+  }
+  std::cerr << "\n\nBB" << bb->getId() << "'s live out: ";
+  total_size = 0;
+  count = 0;
+  for (auto var : vars) {
+    if (var->isRegAllocPartaker() && isLiveAtExit(bb, var->getId())) {
+      if (count++ % 10 == 0)
+        std::cerr << "\n";
+      dumpVar(var);
+    }
+  }
+  std::cerr << "\n\nBB" << bb->getId() << "'s use through: ";
+  total_size = 0;
+  count = 0;
+  for (auto var : vars) {
+    if (var->isRegAllocPartaker() && isUseThrough(bb, var->getId())) {
+      if (count++ % 10 == 0)
+        std::cerr << "\n";
+      dumpVar(var);
+    }
+  }
+  std::cerr << "\n\nBB" << bb->getId() << "'s def through: ";
+  total_size = 0;
+  count = 0;
+  for (auto var : vars) {
+    if (var->isRegAllocPartaker() && isDefThrough(bb, var->getId())) {
+      if (count++ % 10 == 0)
+        std::cerr << "\n";
+      dumpVar(var);
+    }
+  }
+}
+
+void LivenessAnalysis::dumpLive(BitSet &live) const {
+  auto dumpVar = [](G4_RegVar *var) {
+    int size =
+        var->getDeclare()->getTotalElems() * var->getDeclare()->getElemSize();
+    std::cerr << var->getName() << "(" << size << ")"
+              << "[" << var->getRegAllocPartaker() << "], ";
+  };
+
+  unsigned count = 0;
+  for (auto var : vars) {
+    if (live.isSet(var->getId())) {
+      if (count++ % 10 == 0)
+        std::cerr << "\n";
+      dumpVar(var);
+    }
+  }
 }
 
 //
-// return true if var is live at the entry of bb
-// check both use_in and def_in, if one condition fails then var is not in the live range
+// dump which vars are live at the entry of BB
 //
-bool LivenessAnalysis::isLiveAtEntry(G4_BB* bb, unsigned var_id) const
-{
-    return use_in[bb->getId()].isSet( var_id ) && def_in[bb->getId()].isSet( var_id );
+void LivenessAnalysis::dumpGlobalVarNum() const {
+  SparseBitVector global_def_out;
+  SparseBitVector global_use_in;
+
+  for (auto bb : fg) {
+    SparseBitVector global_in = use_in[bb->getId()];
+    SparseBitVector global_out = def_out[bb->getId()];
+    global_in &= def_in[bb->getId()];
+    global_use_in |= global_in;
+    global_out &= use_out[bb->getId()];
+    global_def_out |= global_out;
+  }
+
+  int global_var_num = 0;
+  for (auto var : vars) {
+    if (var->isRegAllocPartaker()) {
+      if (global_use_in.test(var->getId()) ||
+          global_def_out.test(var->getId())) {
+        global_var_num++;
+      }
+    }
+  }
+  std::cerr << "total var num: " << numVarId
+            << " global var num: " << global_var_num << "\n";
+}
+
+void LivenessAnalysis::reportUndefinedUses() const {
+  auto dumpVar = [](G4_RegVar *var) {
+    int size =
+        var->getDeclare()->getTotalElems() * var->getDeclare()->getElemSize();
+    std::cerr << var->getName() << "(" << size << "), ";
+  };
+
+  std::cerr << "\nPossible undefined uses in kernel "
+            << fg.getKernel()->getName() << ":\n";
+  unsigned count = 0;
+  for (auto var : vars) {
+    // Skip if the var is not involved in RA.
+    if (!var->isRegAllocPartaker())
+      continue;
+    // Skip if the var is a AddrSpillLoc.
+    if (var->isRegVarAddrSpillLoc())
+      continue;
+    // Skip if the var is not in use_in of BB0
+    if (!isUseIn(fg.getEntryBB(), var->getId()))
+      continue;
+    // Skip if the var is in def_in of BB0
+    if (def_in[fg.getEntryBB()->getId()].test(var->getId()))
+      continue;
+
+    if (count++ % 10 == 0)
+      std::cerr << "\n";
+    dumpVar(var);
+  }
+  std::cerr << "\n";
+}
+
+bool LivenessAnalysis::isEmptyLiveness() const { return numBBId == 0; }
+
+SparseBitVector LivenessAnalysis::getLiveAtEntry(const G4_BB* bb) const {
+  return use_in[bb->getId()] & def_in[bb->getId()];
+}
+
+SparseBitVector LivenessAnalysis::getLiveAtExit(const G4_BB *bb) const {
+  return use_out[bb->getId()] & def_out[bb->getId()];
+}
+//
+// return true if var is live at the entry of bb
+// check both use_in and def_in, if one condition fails then var is not in the
+// live range
+//
+bool LivenessAnalysis::isLiveAtEntry(const G4_BB *bb, unsigned var_id) const {
+  return use_in[bb->getId()].test(var_id) && def_in[bb->getId()].test(var_id);
 }
 //
 // return true if var is live at the exit of bb
 //
-bool LivenessAnalysis::isLiveAtExit(G4_BB* bb, unsigned var_id) const
-{
-    return use_out[bb->getId()].isSet( var_id ) && def_out[bb->getId()].isSet( var_id );
+bool LivenessAnalysis::isLiveAtExit(const G4_BB *bb, unsigned var_id) const {
+  return use_out[bb->getId()].test(var_id) &&
+         def_out[bb->getId()].test(var_id);
 }
 
-
-void GlobalRA::markBlockLocalVar(G4_RegVar* var, unsigned bbId)
-{
-    G4_Declare* dcl = var->getDeclare();
-
-    while( dcl->getAliasDeclare() != NULL )
-    {
-        dcl = dcl->getAliasDeclare();
-    }
-
-    if (dcl->isInput() || dcl->isOutput())
-    {
-        setBBId(dcl, UINT_MAX - 1);
-    }
-    else
-    {
-        if (getBBId(dcl) == bbId)
-        {
-            // Do nothing.
-        }
-        else if (getBBId(dcl) == UINT_MAX)
-        {
-            setBBId(dcl, bbId);
-        }
-        else {
-            setBBId(dcl, UINT_MAX - 1);
-        }
-    }
+//
+// return true if var is user through the bb
+//
+bool LivenessAnalysis::isUseOut(const G4_BB *bb, unsigned var_id) const {
+  return use_out[bb->getId()].test(var_id);
 }
 
-void GlobalRA::markBlockLocalVars()
-{
-    for (auto bb : kernel.fg)
-    {
-        for (std::list<G4_INST*>::iterator it = bb->begin(); it != bb->end(); it++)
-        {
-            G4_INST* inst = *it;
-
-            // Track direct dst references.
-
-            G4_DstRegRegion* dst = inst->getDst();
-
-            if (dst != NULL)
-            {
-                G4_DstRegRegion* dstRgn = dst->asDstRegRegion();
-
-                if (dstRgn->getBase()->isRegVar()) {
-                    markBlockLocalVar(dstRgn->getBase()->asRegVar(), bb->getId());
-
-                    G4_Declare* topdcl = GetTopDclFromRegRegion(dst);
-                    if (topdcl)
-                    {
-                        if (inst->isSend())
-                        {
-                            topdcl->setIsRefInSendDcl(true);
-                        }
-
-                        LocalLiveRange* lr = GetOrCreateLocalLiveRange(topdcl);
-                        unsigned int startIdx;
-                        if (lr->getFirstRef(startIdx) == NULL)
-                        {
-                            lr->setFirstRef(inst, 0);
-                        }
-                        lr->recordRef(bb);
-                        recordRef(topdcl);
-                    }
-                }
-            }
-
-            G4_CondMod* condMod = inst->getCondMod();
-
-            if (condMod != NULL &&
-                condMod->getBase() != NULL)
-            {
-                if (condMod->getBase() && condMod->getBase()->isRegVar())
-                {
-                    markBlockLocalVar(condMod->getBase()->asRegVar(), bb->getId());
-
-                    G4_Declare* topdcl = condMod->getBase()->asRegVar()->getDeclare();
-                    if (topdcl)
-                    {
-                        LocalLiveRange* lr = GetOrCreateLocalLiveRange(topdcl);
-                        unsigned int startIdx;
-                        if (lr->getFirstRef(startIdx) == NULL)
-                        {
-                            lr->setFirstRef(inst, 0);
-                        }
-                        lr->recordRef(bb);
-                        recordRef(topdcl);
-                    }
-                }
-            }
-
-            // Track direct src references.
-            for (unsigned j = 0; j < G4_MAX_SRCS; j++)
-            {
-                G4_Operand* src = inst->getSrc(j);
-
-                if (src == NULL)
-                {
-                    // Do nothing.
-                }
-                else if (src->isSrcRegRegion() && src->asSrcRegRegion()->getBase()->isRegVar())
-                {
-                    G4_SrcRegRegion* srcRgn = src->asSrcRegRegion();
-
-                    if (srcRgn->getBase()->isRegVar()) {
-                        markBlockLocalVar(src->asSrcRegRegion()->getBase()->asRegVar(), bb->getId());
-
-                        G4_Declare* topdcl = GetTopDclFromRegRegion(src);
-                        if (topdcl)
-                        {
-                            if (inst->isSend())
-                            {
-                                topdcl->setIsRefInSendDcl(true);
-                            }
-
-                            LocalLiveRange* lr = GetOrCreateLocalLiveRange(topdcl);
-
-                            lr->recordRef(bb);
-                            recordRef(topdcl);
-                            if (inst->isEOT())
-                            {
-                                lr->markEOT();
-                            }
-                        }
-                    }
-                }
-                else if (src->isAddrExp())
-                {
-                    G4_RegVar* addExpVar = src->asAddrExp()->getRegVar();
-                    markBlockLocalVar(addExpVar, bb->getId());
-
-                    G4_Declare* topdcl = addExpVar->getDeclare();
-                    while (topdcl->getAliasDeclare() != NULL)
-                        topdcl = topdcl->getAliasDeclare();
-                    MUST_BE_TRUE(topdcl != NULL, "Top dcl was null for addr exp opnd");
-
-                    LocalLiveRange* lr = GetOrCreateLocalLiveRange(topdcl);
-                    lr->recordRef(bb);
-                    lr->markIndirectRef();
-                    recordRef(topdcl);
-                }
-            }
-
-            G4_Operand* pred = inst->getPredicate();
-
-            if (pred != NULL)
-            {
-                if (pred->getBase() && pred->getBase()->isRegVar())
-                {
-                    markBlockLocalVar(pred->getBase()->asRegVar(), bb->getId());
-                    G4_Declare* topdcl = pred->getBase()->asRegVar()->getDeclare();
-                    if (topdcl)
-                    {
-                        LocalLiveRange* lr = GetOrCreateLocalLiveRange(topdcl);
-                        lr->recordRef(bb);
-                        recordRef(topdcl);
-                    }
-                }
-            }
-
-            // Track all indirect references.
-            const REGVAR_VECTOR* grfVecPtr = pointsToAnalysis.getIndrUseVectorPtrForBB(bb->getId());
-            for (unsigned i = 0; i < grfVecPtr->size(); i++)
-            {
-                markBlockLocalVar((*grfVecPtr)[i], bb->getId());
-            }
-        }
-    }
+//
+// return true if var is user through the bb
+//
+bool LivenessAnalysis::isUseIn(const G4_BB *bb, unsigned var_id) const {
+  return use_in[bb->getId()].test(var_id);
 }
 
-void GlobalRA::resetGlobalRAStates()
-{
-    if (builder.getOption(vISA_LocalDeclareSplitInGlobalRA))
-    {
-        // remove partial decls
-        auto isPartialDcl = [](G4_Declare* dcl)
-        {
-            return dcl->getIsPartialDcl();
-        };
+//
+// return true if var is user through the bb
+//
+bool LivenessAnalysis::isUseThrough(const G4_BB *bb, unsigned var_id) const {
+  return use_in[bb->getId()].test(var_id) &&
+         use_out[bb->getId()].test(var_id);
+}
+//
+// return true if var is live at the exit of bb
+//
+bool LivenessAnalysis::isDefThrough(const G4_BB *bb, unsigned var_id) const {
+  return def_in[bb->getId()].test(var_id) &&
+         def_out[bb->getId()].test(var_id);
+}
 
-        kernel.Declares.erase(
-            std::remove_if(kernel.Declares.begin(), kernel.Declares.end(), isPartialDcl),
-            kernel.Declares.end());
+void GlobalRA::markBlockLocalVar(G4_RegVar *var, unsigned bbId) {
+  G4_Declare *dcl = var->getDeclare()->getRootDeclare();
+
+  if (dcl->isInput() || dcl->isOutput()) {
+    setBBId(dcl, UINT_MAX - 1);
+  } else {
+    if (getBBId(dcl) == bbId) {
+      // Do nothing.
+    } else if (getBBId(dcl) == UINT_MAX) {
+      setBBId(dcl, bbId);
+    } else {
+      setBBId(dcl, UINT_MAX - 1);
     }
+  }
+}
 
-    for (auto dcl : kernel.Declares)
-    {
-        //Reset all the local live ranges
-        resetLocalLR(dcl);
+void GlobalRA::markBlockLocalVars() {
+  bool eotFound = false;
+  hasMultipleEOTs = false;
+  for (auto bb : kernel.fg) {
+    for (std::list<G4_INST *>::iterator it = bb->begin(); it != bb->end();
+         it++) {
+      G4_INST *inst = *it;
 
-        if (builder.getOption(vISA_LocalDeclareSplitInGlobalRA))
-        {
-            //Remove the split declares
-            if (dcl->getIsSplittedDcl())
-            {
-                dcl->setIsSplittedDcl(false);
-                clearSubDcl(dcl);
+      if (inst->isEOT()) {
+        hasMultipleEOTs |= eotFound;
+        eotFound = true;
+      }
+
+      // Chjeck if there is undefine variable used in CMP instruction, which is
+      // used to detect the execution mask.
+      //     cmp.eq (M1, 16) P12 V0147(0,0)<0;1,0> V0147(0,0)<0;1,0>
+      if (inst->opcode() == G4_cmp) {
+        const bool isModEq =
+            inst->getCondMod() && inst->getCondMod()->getMod() == Mod_e;
+        const bool isNullDst = !inst->getDst() || inst->hasNULLDst();
+        const bool isSrc0SameAsSrc1 = inst->getSrc(0)->asSrcRegRegion() &&
+                                      inst->getSrc(1)->asSrcRegRegion() &&
+                                      *inst->getSrc(0)->asSrcRegRegion() ==
+                                          *inst->getSrc(1)->asSrcRegRegion();
+        if (isModEq && isNullDst && isSrc0SameAsSrc1) {
+          G4_Declare *topdcl = GetTopDclFromRegRegion(inst->getSrc(0));
+          if (topdcl && topdcl->getRegFile() == G4_GRF) {
+            addUndefinedCmpDcl(topdcl);
+          }
+        }
+      }
+
+      // Track direct dst references.
+
+      G4_DstRegRegion *dst = inst->getDst();
+
+      if (dst != NULL) {
+        G4_DstRegRegion *dstRgn = dst->asDstRegRegion();
+
+        if (dstRgn->getBase()->isRegVar()) {
+          markBlockLocalVar(dstRgn->getBase()->asRegVar(), bb->getId());
+
+          G4_Declare *topdcl = GetTopDclFromRegRegion(dst);
+          if (topdcl) {
+            if (inst->isSend()) {
+              topdcl->setIsRefInSendDcl(true);
             }
-        }
 
-        //Remove the bank assignment
-        if (builder.getOption(vISA_LocalBankConflictReduction) &&
-            builder.hasBankCollision())
-        {
-            setBankConflict(dcl, BANK_CONFLICT_NONE);
+            LocalLiveRange *lr = GetOrCreateLocalLiveRange(topdcl);
+            unsigned int startIdx;
+            if (lr->getFirstRef(startIdx) == NULL) {
+              lr->setFirstRef(inst, 0);
+            }
+            lr->recordRef(bb);
+            lr->markDefined();
+            recordRef(topdcl);
+          }
         }
-        clearBundleConflictDcl(dcl);
+      }
+
+      G4_CondMod *condMod = inst->getCondMod();
+
+      if (condMod != NULL && condMod->getBase() != NULL) {
+        if (condMod->getBase() && condMod->getBase()->isRegVar()) {
+          markBlockLocalVar(condMod->getBase()->asRegVar(), bb->getId());
+
+          G4_Declare *topdcl = condMod->getBase()->asRegVar()->getDeclare();
+          if (topdcl) {
+            LocalLiveRange *lr = GetOrCreateLocalLiveRange(topdcl);
+            unsigned int startIdx;
+            if (lr->getFirstRef(startIdx) == NULL) {
+              lr->setFirstRef(inst, 0);
+            }
+            lr->recordRef(bb);
+            recordRef(topdcl);
+          }
+        }
+      }
+
+      // Track direct src references.
+      for (unsigned j = 0, numSrc = inst->getNumSrc(); j < numSrc; j++) {
+        G4_Operand *src = inst->getSrc(j);
+
+        if (src == NULL) {
+          // Do nothing.
+        } else if (src->isSrcRegRegion() &&
+                   src->asSrcRegRegion()->getBase()->isRegVar()) {
+          G4_SrcRegRegion *srcRgn = src->asSrcRegRegion();
+
+          if (srcRgn->getBase()->isRegVar()) {
+            markBlockLocalVar(src->asSrcRegRegion()->getBase()->asRegVar(),
+                              bb->getId());
+
+            G4_Declare *topdcl = GetTopDclFromRegRegion(src);
+            if (topdcl) {
+              if (inst->isSend()) {
+                topdcl->setIsRefInSendDcl(true);
+              }
+
+              LocalLiveRange *lr = GetOrCreateLocalLiveRange(topdcl);
+
+              lr->recordRef(bb);
+              recordRef(topdcl);
+              if (inst->isEOT()) {
+                lr->markEOT();
+              }
+            }
+          }
+        } else if (src->isAddrExp()) {
+          G4_RegVar *addExpVar = src->asAddrExp()->getRegVar();
+          markBlockLocalVar(addExpVar, bb->getId());
+
+          G4_Declare *topdcl = addExpVar->getDeclare()->getRootDeclare();
+          vISA_ASSERT(topdcl != NULL, "Top dcl was null for addr exp opnd");
+
+          LocalLiveRange *lr = GetOrCreateLocalLiveRange(topdcl);
+          lr->recordRef(bb);
+          lr->markIndirectRef();
+          recordRef(topdcl);
+        }
+      }
+
+      G4_Operand *pred = inst->getPredicate();
+
+      if (pred != NULL) {
+        if (pred->getBase() && pred->getBase()->isRegVar()) {
+          markBlockLocalVar(pred->getBase()->asRegVar(), bb->getId());
+          G4_Declare *topdcl = pred->getBase()->asRegVar()->getDeclare();
+          if (topdcl) {
+            LocalLiveRange *lr = GetOrCreateLocalLiveRange(topdcl);
+            lr->recordRef(bb);
+            recordRef(topdcl);
+          }
+        }
+      }
+
+      // Track all indirect references.
+      const REGVAR_VECTOR &grfVec =
+          pointsToAnalysis.getIndrUseVectorForBB(bb->getId());
+      for (pointInfo grf : grfVec) {
+        markBlockLocalVar(grf.var, bb->getId());
+      }
+    }
+  }
+}
+
+void GlobalRA::resetGlobalRAStates() {
+  auto origDclSize = kernel.Declares.size();
+  if (builder.getOption(vISA_LocalDeclareSplitInGlobalRA)) {
+    incRA.resetPartialDcls();
+    // remove partial decls
+    auto isPartialDcl = [](G4_Declare *dcl) { return dcl->getIsPartialDcl(); };
+
+    kernel.Declares.erase(std::remove_if(kernel.Declares.begin(),
+                                         kernel.Declares.end(), isPartialDcl),
+                          kernel.Declares.end());
+  }
+
+  incRA.reduceMaxDclId(origDclSize - kernel.Declares.size());
+
+  for (auto dcl : kernel.Declares) {
+    // Reset all the local live ranges
+    resetLocalLR(dcl);
+
+    if (builder.getOption(vISA_LocalDeclareSplitInGlobalRA)) {
+      // Remove the split declares
+      if (dcl->getIsSplittedDcl()) {
+        dcl->setIsSplittedDcl(false);
+        clearSubDcl(dcl);
+        incRA.markForIntfUpdate(dcl);
+      }
     }
 
-    return;
+    // Remove the bank assignment
+    if (builder.getOption(vISA_LocalBankConflictReduction) &&
+        builder.hasBankCollision()) {
+      setBankConflict(dcl, BANK_CONFLICT_NONE);
+    }
+    clearBundleConflictDcl(dcl);
+  }
+
+  return;
+}
+
+// We emit FDE so that:
+// 1. Debug information can easily point to previous frame state,
+// 2. We can restore caller frame state before returning.
+//
+// -skipFDE option skips emission of store in stack call function prolog.
+// As an optimization, it's okay to skip this store when the function is a
+// leaf function. If it's not a leaf function then we emit the store,
+// irrespective of -skipFDE. When the switch is not specified (default)
+// we emit the store even for leaf functions (in case debugger connects).
+bool GlobalRA::canSkipFDE() const {
+  return !kernel.fg.getHasStackCalls() && kernel.getOption(vISA_skipFDE);
+}
+
+void GlobalRA::setUndefinedVarCmp() {
+  // Iterate over all dcls and remove those with 0
+  // ref count and not addressed. This is done only for
+  // GRF dcls.
+
+  // Propagate top dcl info to aliases
+  for (auto dcl : UndefinedCmpVars) {
+    LocalLiveRange *lr = getLocalLR(dcl);
+    if (!lr->isDefined()) {
+      dcl->setIsCmpUseOnly(true);
+    }
+  }
 }
 
 //
 // Mark block local (temporary) variables.
 //
-void GlobalRA::markGraphBlockLocalVars()
-{
-    // Clear stale LocalLiveRange* first to avoid double ref counting
-    clearStaleLiveRanges();
+void GlobalRA::markGraphBlockLocalVars() {
+  // Clear stale LocalLiveRange* first to avoid double ref counting
+  clearStaleLiveRanges();
 
-    //Create live ranges and record the reference info
-    markBlockLocalVars();
+  // Create live ranges and record the reference info
+  markBlockLocalVars();
 
-#ifdef DEBUG_VERBOSE_ON
+  // Set undefined variable used in cmp
+  setUndefinedVarCmp();
+
+  VISA_DEBUG_VERBOSE({
     std::cout << "\t--LOCAL VARIABLES--\n";
-    for (auto dcl : kernel.Declares)
-    {
-        LocalLiveRange* topdclLR = getLocalLR(dcl);
+    for (auto dcl : kernel.Declares) {
+      LocalLiveRange *topdclLR = getLocalLR(dcl);
 
-        if (topdclLR != nullptr &&
-            topdclLR->isLiveRangeLocal())
-        {
-            std::cout << dcl->getName() << ",\t";
-        }
+      if (topdclLR && topdclLR->isLiveRangeLocal()) {
+        std::cout << dcl->getName() << ",\t";
+      }
     }
     std::cout << "\n";
-#endif
+  });
+}
+
+unsigned int IR_Builder::getCallRetOpndSize() const {
+  unsigned int numElems = 2;
+  if (isEfficient64bEnabled()) {
+    // 64-bit return %ip
+    // 32-bt call mask
+    numElems = 3;
+  }
+  return numElems;
 }
 
 //
 // Pre-assign phy regs to stack call function return variable as per ABI.
 //
-void GlobalRA::setABIForStackCallFunctionCalls()
-{
-    // For each G4_pseudo_fcall inst, create dst of GRF type
-    // with physical register 1.0 pre-assigned to it.
-    // Similarly, for G4_pseudo_fret create src of GRF type
-    // with physical register 1.0 pre-assigned to it.
-    // Each will use 2 dwords of r1.0.
-    int call_id = 0, ret_id = 0;
+void FlowGraph::setABIForStackCallFunctionCalls() {
+  // For each G4_pseudo_fcall inst, create dst of GRF type
+  // with physical register 1.0 pre-assigned to it.
+  // Similarly, for G4_pseudo_fret create src of GRF type
+  // with physical register 1.0 pre-assigned to it.
+  // Each will use 2 dwords of r1.0.
+  int call_id = 0, ret_id = 0;
 
-    for( BB_LIST_ITER it = kernel.fg.begin();
-        it != kernel.fg.end();
-        it++ )
-    {
-        G4_BB* bb = (*it);
-        if( bb->isEndWithFCall() )
-        {
-            const char* n = kernel.fg.builder->getNameString(kernel.fg.mem, 25,
-                kernel.fg.builder->getIsKernel() ? "FCALL_RET_LOC_k_%d" : "FCALL_RET_LOC_f%d_%d",
-                kernel.fg.builder->getCUnitId(), call_id++);
+  for (auto bb : *this) {
+    if (bb->isEndWithFCall()) {
+      const char *n = builder->getNameString(25, "FCALL_RET_LOC_%d", call_id++);
 
-            G4_INST* fcall = bb->back();
-            // Set call dst to r1.0, here reserve 8 dwords in r1.0 for the use of call dst
-            // The call dst requires only 2 dword, so in VISAKernelImpl::expandIndirectCallWithRegTarget
-            // we take r1.2, r1.3 as the tmp register for calculating the call target offset, if required.
-            // That function assumes r1.0 is reserved here and r1.2, r1.3 won't be used
-            G4_Declare* r1_dst = kernel.fg.builder->createDeclareNoLookup(n, G4_GRF, 8, 1, Type_UD);
-            r1_dst->getRegVar()->setPhyReg(regPool.getGreg(1), 0);
-            G4_DstRegRegion* dstRgn = kernel.fg.builder->createDstRegRegion(Direct, r1_dst->getRegVar(), 0, 0, 1, Type_UD);
-            fcall->setDest(dstRgn);
-        }
-
-        if( bb->isEndWithFRet() )
-        {
-            const char* n = kernel.fg.builder->getNameString(kernel.fg.mem, 25,
-                kernel.fg.builder->getIsKernel() ? "FRET_RET_LOC_k_%d" : "FRET_RET_LOC_f%d_%d",
-                kernel.fg.builder->getCUnitId(), ret_id++);
-            G4_INST* fret = bb->back();
-            RegionDesc* rd = kernel.fg.builder->createRegionDesc(2, 2, 1);
-            G4_Declare* r1_src = kernel.fg.builder->createDeclareNoLookup(n, G4_INPUT, 8, 1, Type_UD);
-            r1_src->getRegVar()->setPhyReg(regPool.getGreg(1), 0);
-            G4_Operand* srcRgn = kernel.fg.builder->createSrcRegRegion(Mod_src_undef, Direct, r1_src->getRegVar(), 0, 0, rd, Type_UD);
-            fret->setSrc(srcRgn, 0);
-            if (fret->getExecSize() == 1)
-            {
-                //due to <2;2,1> regioning we must update exec size as well
-                fret->setExecSize(2);
-            }
-            if (kernel.getOption(vISA_GenerateDebugInfo))
-            {
-                kernel.getKernelDebugInfo()->setFretVar(GetTopDclFromRegRegion(fret->getSrc(0)));
-            }
-        }
+      G4_INST *fcall = bb->back();
+      // Set call dst to fpspGRF
+      G4_Declare *r1_dst = builder->createDeclare(
+          n, G4_GRF, builder->getCallRetOpndSize(), 1, Type_UD);
+      r1_dst->getRegVar()->setPhyReg(
+          builder->phyregpool.getGreg(builder->kernel.stackCall.getFPSPGRF()),
+          builder->kernel.stackCall.subRegs.Ret_IP);
+      G4_DstRegRegion *dstRgn =
+          builder->createDst(r1_dst->getRegVar(), 0, 0, 1, Type_UD);
+      fcall->setDest(dstRgn);
     }
+
+    if (bb->isEndWithFRet()) {
+      const char *n = builder->getNameString(25, "FRET_RET_LOC_%d", ret_id++);
+      G4_INST *fret = bb->back();
+      const RegionDesc *rd = builder->createRegionDesc(2, 2, 1);
+      G4_Declare *r1_src = builder->createDeclare(
+          n, G4_INPUT, builder->getCallRetOpndSize(), 1, Type_UD);
+      r1_src->getRegVar()->setPhyReg(
+          builder->phyregpool.getGreg(builder->kernel.stackCall.getFPSPGRF()),
+          builder->kernel.stackCall.subRegs.Ret_IP);
+      G4_Operand *srcRgn =
+          builder->createSrc(r1_src->getRegVar(), 0, 0, rd, Type_UD);
+      fret->setSrc(srcRgn, 0);
+      if (fret->getExecSize() == g4::SIMD1) {
+        // due to <2;2,1> regioning we must update exec size as well
+        fret->setExecSize(g4::SIMD2);
+      }
+      if (builder->getOption(vISA_GenerateDebugInfo)) {
+        pKernel->getKernelDebugInfo()->setFretVar(
+            GetTopDclFromRegRegion(fret->getSrc(0)));
+      }
+    }
+  }
 }
 
 // Function to verify RA results
-void GlobalRA::verifyRA(LivenessAnalysis & liveAnalysis)
-{
-    for (auto bb : kernel.fg)
-    {
-        // Verify PREG assignment
-        for (auto inst : *bb)
-        {
-            G4_DstRegRegion* dst = inst->getDst();
-            if (dst != NULL &&
-                dst->getBase()->isRegAllocPartaker())
-            {
-                MUST_BE_TRUE(dst->getBase()->asRegVar()->getPhyReg(), "RA verification error: No PREG assigned for variable " << GetTopDclFromRegRegion(dst)->getName() << "!");
-            }
+void GlobalRA::verifyRA(LivenessAnalysis &liveAnalysis) {
+  verifyDedicatedSpillFillA0();
 
-            for (unsigned j = 0; j < G4_MAX_SRCS; j++)
-            {
-                G4_Operand* src = inst->getSrc(j);
-                if (src != NULL &&
-                    src->isSrcRegRegion() &&
-                    src->asSrcRegRegion()->getBase()->isRegAllocPartaker())
-                {
-                    MUST_BE_TRUE(src->asSrcRegRegion()->getBase()->asRegVar()->getPhyReg(),
-                        "RA verification error: No PREG assigned for variable " << GetTopDclFromRegRegion(src->asSrcRegRegion())->getName() << "!");
-                }
-            }
+  for (auto bb : kernel.fg) {
+    unsigned int numGRF = kernel.getNumRegTotal();
+
+    // Verify PREG assignment
+    for (auto inst : *bb) {
+      G4_DstRegRegion *dst = inst->getDst();
+      if (dst != nullptr && dst->getBase()->isRegAllocPartaker()) {
+        vISA_ASSERT(dst->getBase()->asRegVar()->getPhyReg(),
+                    "RA verification error: No PREG assigned for variable %s",
+                    GetTopDclFromRegRegion(dst)->getName());
+      }
+
+      for (unsigned j = 0, numSrc = inst->getNumSrc(); j < numSrc; j++) {
+        G4_Operand *src = inst->getSrc(j);
+        if (src && src->isSrcRegRegion() &&
+            src->asSrcRegRegion()->getBase()->isRegAllocPartaker()) {
+          vISA_ASSERT(src->asSrcRegRegion()->getBase()->asRegVar()->getPhyReg(),
+                      "RA verification error: No PREG assigned for variable %s",
+                      GetTopDclFromRegRegion(src->asSrcRegRegion())->getName());
+        }
+      }
+
+      if (inst->isSend()) {
+        if (dst && dst->getBase()->isRegAllocPartaker()) {
+          auto preg = dst->getBase()->asRegVar()->getPhyReg();
+          if (preg && preg->isGreg()) {
+            vISA_ASSERT(numGRF >=
+                            (preg->asGreg()->getRegNum() +
+                             inst->asSendInst()->getMsgDesc()->getDstLenRegs()),
+                        "dst response length goes beyond last GRF");
+          }
         }
 
-        int numGRF = kernel.getNumRegTotal();
-        // Verify Live-in
-        std::map<uint32_t, G4_Declare*> LiveInRegMap;
-        std::map<uint32_t, G4_Declare*>::iterator LiveInRegMapIt;
-        std::vector<uint32_t> liveInRegVec(numGRF * G4_GRF_REG_SIZE, UINT_MAX);
+        for (unsigned j = 0, numSrc = inst->getNumSrc(); j < numSrc; j++) {
+          G4_Operand *src = inst->getSrc(j);
+          if (src && src->isSrcRegRegion() &&
+              src->getBase()->isRegAllocPartaker()) {
+            auto preg = src->getBase()->asRegVar()->getPhyReg();
+            if (preg && preg->isGreg()) {
+              [[maybe_unused]] unsigned int srcLen = 0;
+              if (j == 0)
+                srcLen = inst->asSendInst()->getMsgDesc()->getSrc0LenRegs();
+              else if (j == 1)
+                srcLen = inst->asSendInst()->getMsgDesc()->getSrc1LenRegs();
 
-        for (auto dcl_it : kernel.Declares)
-        {
-            if ((dcl_it)->getAliasDeclare() != NULL)
-                continue;
-
-            if ((dcl_it)->getRegVar()->isRegAllocPartaker())
-            {
-                G4_Declare* dcl = (dcl_it);
-                G4_RegVar* var = dcl->getRegVar();
-                uint32_t varID = var->getId();
-                if (liveAnalysis.isLiveAtEntry(bb, (dcl_it)->getRegVar()->getId()))
-                {
-                    MUST_BE_TRUE(var->getPhyReg()->isGreg(), "RA verification error: Invalid preg assignment for variable " << dcl->getName() << "!");
-
-                    uint32_t regNum = var->getPhyReg()->asGreg()->getRegNum();
-                    uint32_t regOff = var->getPhyRegOff();
-
-                    uint32_t idx = regNum * G4_GRF_REG_SIZE +
-                        (regOff * G4_Type_Table[dcl->getElemType()].byteSize) / G4_WSIZE;
-                    for (uint32_t i = 0; i < dcl->getWordSize(); ++i, ++idx)
-                    {
-                        LiveInRegMapIt = LiveInRegMap.find(idx);
-                        if (liveInRegVec[idx] != UINT_MAX)
-                        {
-                            MUST_BE_TRUE(LiveInRegMapIt != LiveInRegMap.end(), "RA verification error: Invalid entry in LiveInRegMap!");
-                            if (dcl->isInput())
-                            {
-                                DEBUG_MSG("RA verification warning: Found conflicting input variables: " << dcl->getName()
-                                    << " and " << (*LiveInRegMapIt).second->getName() << " assigned to r" << regNum
-                                    << "." << regOff << "!" << endl);
-                                liveInRegVec[idx] = varID;
-                                (*LiveInRegMapIt).second = dcl;
-                            }
-                            else
-                            {
-                                MUST_BE_TRUE(false, "RA verification error: Found conflicting live-in variables: " << dcl->getName()
-                                    << " and " << (*LiveInRegMapIt).second->getName() << " assigned to r" <<
-                                    regNum << "." << regOff << "!" << endl);
-                            }
-
-                        }
-                        else
-                        {
-                            liveInRegVec[idx] = varID;
-                            MUST_BE_TRUE(LiveInRegMapIt == LiveInRegMap.end(), "RA verification error: Invalid entry in LiveInRegMap!");
-                            LiveInRegMap.insert(make_pair(idx, dcl));
-                        }
-                    }
-                }
+              vISA_ASSERT(numGRF >= (preg->asGreg()->getRegNum() + srcLen),
+                          "src payload length goes beyond last GRF");
             }
+          }
         }
-
-        // Verify Live-out
-        G4_Declare *ret = kernel.fg.builder->getStackCallRet();
-        std::map<uint32_t, G4_Declare*> liveOutRegMap;
-        std::map<uint32_t, G4_Declare*>::iterator liveOutRegMapIt;
-        std::vector<uint32_t> liveOutRegVec(numGRF * G4_GRF_REG_SIZE, UINT_MAX);
-
-        for (DECLARE_LIST_ITER dcl_it = kernel.Declares.begin();
-            dcl_it != kernel.Declares.end();
-            dcl_it++)
-        {
-            if ((*dcl_it)->getAliasDeclare() != NULL)
-                continue;
-
-            if ((*dcl_it)->getRegVar()->isRegAllocPartaker())
-            {
-                G4_Declare* dcl = (*dcl_it);
-                G4_RegVar* var = dcl->getRegVar();
-                uint32_t varID = var->getId();
-                if (liveAnalysis.isLiveAtExit(bb, varID))
-                {
-                    MUST_BE_TRUE(var->getPhyReg()->isGreg(), "RA verification error: Invalid preg assignment for variable " << dcl->getName() << "!");
-
-                    uint32_t regNum = var->getPhyReg()->asGreg()->getRegNum();
-                    uint32_t regOff = var->getPhyRegOff();
-
-                    uint32_t idx = regNum * G4_GRF_REG_SIZE +
-                        (regOff * G4_Type_Table[dcl->getElemType()].byteSize) / G4_WSIZE;
-                    for (uint32_t i = 0; i < dcl->getWordSize(); ++i, ++idx)
-                    {
-                        liveOutRegMapIt = liveOutRegMap.find(idx);
-                        if (liveOutRegVec[idx] != UINT_MAX)
-                        {
-                            MUST_BE_TRUE(liveOutRegMapIt != liveOutRegMap.end(), "RA verification error: Invalid entry in liveOutRegMap!");
-                            if (dcl->isInput())
-                            {
-                                DEBUG_MSG("RA verification warning: Found conflicting input variables: " << dcl->getName()
-                                    << " and " << (*liveOutRegMapIt).second->getName() << " assigned to r" << regNum
-                                    << "." << regOff << "!" << endl);
-                                liveOutRegVec[idx] = varID;
-                                (*liveOutRegMapIt).second = dcl;
-                            }
-                            else
-                            {
-                                MUST_BE_TRUE(false, "RA verification error: Found conflicting live-out variables: " << dcl->getName()
-                                    << " and " << (*liveOutRegMapIt).second->getName() << " assigned to r" <<
-                                    regNum << "." << regOff << "!" << endl);
-                            }
-
-                        }
-                        else
-                        {
-                            liveOutRegVec[idx] = varID;
-                            MUST_BE_TRUE(liveOutRegMapIt == liveOutRegMap.end(), "RA verification error: Invalid entry in liveOutRegMap!");
-                            liveOutRegMap.insert(make_pair(idx, dcl));
-                        }
-                    }
-                }
-            }
-        }
-
-        for (INST_LIST::reverse_iterator rit = bb->rbegin(); rit != bb->rend(); ++rit)
-        {
-            G4_INST* inst = (*rit);
-
-            G4_DstRegRegion* dst = inst->getDst();
-
-            //
-            // verify dst operand
-            //
-            if (dst != NULL)
-            {
-                if (dst->getBase()->isRegAllocPartaker())
-                {
-                    G4_DstRegRegion* dstrgn = dst;
-                    G4_RegVar* var = dstrgn->getBase()->asRegVar();
-                    uint32_t varID = var->getId();
-                    G4_Declare* dcl = GetTopDclFromRegRegion(dstrgn);
-                    MUST_BE_TRUE(dcl != nullptr, "Null declare found");
-                    var = dcl->getRegVar();
-
-                    MUST_BE_TRUE(var->getId() == varID, "RA verification error: Invalid regVar ID!");
-                    MUST_BE_TRUE(var->getPhyReg()->isGreg(), "RA verification error: Invalid dst reg!");
-
-                    uint32_t regNum = var->getPhyReg()->asGreg()->getRegNum();
-                    uint32_t regOff = var->getPhyRegOff();
-
-                    uint32_t idx = regNum * G4_GRF_REG_SIZE +
-                        (regOff * G4_Type_Table[dcl->getElemType()].byteSize) / G4_WSIZE;
-                    for (uint32_t i = 0; i < dcl->getWordSize(); ++i, ++idx)
-                    {
-                        liveOutRegMapIt = liveOutRegMap.find(idx);
-                        if (liveOutRegVec[idx] == UINT_MAX)
-                        {
-                            MUST_BE_TRUE(liveOutRegMapIt == liveOutRegMap.end(), "RA verification error: Invalid entry in liveOutRegMap!");
-                            DEBUG_MSG("RA verification warning: Found unused variable " << dcl->getName() << "!" << endl);
-                        }
-                        else
-                        {
-                            MUST_BE_TRUE(liveOutRegMapIt != liveOutRegMap.end(), "RA verification error: Invalid entry in liveOutRegMap!");
-                            if (liveOutRegVec[idx] != varID)
-                            {
-                                const BitSet& indr_use = liveAnalysis.indr_use[bb->getId()];
-
-                                if (strstr(dcl->getName(), GraphColor::StackCallStr) != NULL)
-                                {
-                                    DEBUG_MSG("RA verification warning: Found conflicting stackCall variable: " << dcl->getName()
-                                        << " and " << (*liveOutRegMapIt).second->getName() << " assigned to r" <<
-                                        regNum << "." << regOff << "!" << endl);
-                                }
-                                else if (indr_use.isSet(liveOutRegVec[idx]) == true)
-                                {
-                                    MUST_BE_TRUE(false, "RA verification warning: Found conflicting indirect variables: " << dcl->getName()
-                                        << " and " << (*liveOutRegMapIt).second->getName() << " assigned to r" <<
-                                        regNum << "." << regOff << "!" << endl);
-                                }
-                                else
-                                {
-                                    MUST_BE_TRUE(false, "RA verification error: Found conflicting variables: " << dcl->getName()
-                                        << " and " << (*liveOutRegMapIt).second->getName() << " assigned to r" <<
-                                        regNum << "." << regOff << "!" << endl);
-                                }
-                            }
-
-                            if (liveAnalysis.writeWholeRegion(bb, inst, dstrgn, kernel.getOptions()) ||
-                                inst->isPseudoKill()) {
-                                liveOutRegVec[idx] = UINT_MAX;
-                                MUST_BE_TRUE(liveOutRegMapIt != liveOutRegMap.end(), "RA verification error: Invalid entry in liveOutRegMap!");
-                                liveOutRegMap.erase(liveOutRegMapIt);
-                            }
-                        }
-                    }
-                }
-                else if (dst->getRegAccess() == IndirGRF)
-                {
-                    G4_DstRegRegion* dstrgn = dst;
-                    G4_Declare* addrdcl = GetTopDclFromRegRegion(dstrgn);
-                    G4_RegVar* ptvar = NULL;
-                    int vid = 0;
-
-                    while ((ptvar = pointsToAnalysis.getPointsTo(addrdcl->getRegVar(), vid++)) != NULL)
-                    {
-                        uint32_t varID = ptvar->getId();
-                        G4_Declare* dcl = ptvar->getDeclare();
-                        G4_RegVar* var = NULL;
-                        MUST_BE_TRUE(dcl != nullptr, "Null declare found");
-                        while (dcl->getAliasDeclare())
-                        {
-                            dcl = dcl->getAliasDeclare();
-                        }
-                        var = dcl->getRegVar();
-
-                        MUST_BE_TRUE(var->getId() == varID, "RA verification error: Invalid regVar ID!");
-                        MUST_BE_TRUE(var->getPhyReg()->isGreg(), "RA verification error: Invalid dst reg!");
-
-                        uint32_t regNum = var->getPhyReg()->asGreg()->getRegNum();
-                        uint32_t regOff = var->getPhyRegOff();
-
-                        uint32_t idx = regNum * G4_GRF_REG_SIZE +
-                            (regOff * G4_Type_Table[dcl->getElemType()].byteSize) / G4_WSIZE;
-                        for (uint32_t i = 0; i < dcl->getWordSize(); ++i, ++idx)
-                        {
-                            liveOutRegMapIt = liveOutRegMap.find(idx);
-                            if (liveOutRegVec[idx] == UINT_MAX)
-                            {
-                                MUST_BE_TRUE(liveOutRegMapIt == liveOutRegMap.end(), "RA verification error: Invalid entry in liveOutRegMap!");
-                                DEBUG_MSG("RA verification warning: Found unused variable " << dcl->getName() << "!" << endl);
-                            }
-                            else
-                            {
-                                MUST_BE_TRUE(liveOutRegMapIt != liveOutRegMap.end(), "RA verification error: Invalid entry in liveOutRegMap!");
-                                if (liveOutRegVec[idx] != varID)
-                                {
-                                    const BitSet& indr_use = liveAnalysis.indr_use[bb->getId()];
-
-                                    if (strstr(dcl->getName(), GraphColor::StackCallStr) != NULL)
-                                    {
-                                        DEBUG_MSG("RA verification warning: Found conflicting stackCall variables: " << dcl->getName()
-                                            << " and " << (*liveOutRegMapIt).second->getName() << " assigned to r" <<
-                                            regNum << "." << regOff << "!" << endl);
-                                    }
-                                    else if (indr_use.isSet(liveOutRegVec[idx]) == true)
-                                    {
-                                        MUST_BE_TRUE(false, "RA verification warning: Found conflicting indirect variables: " << dcl->getName()
-                                            << " and " << (*liveOutRegMapIt).second->getName() << " assigned to r" <<
-                                            regNum << "." << regOff << "!" << endl);
-                                    }
-                                    else
-                                    {
-                                        MUST_BE_TRUE(false, "RA verification error: Found conflicting variables: " << dcl->getName()
-                                            << " and " << (*liveOutRegMapIt).second->getName() << " assigned to r" <<
-                                            regNum << "." << regOff << "!" << endl);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (inst->opcode() == G4_pseudo_fcall)
-            {
-                if (ret != NULL && ret->getRegVar() != NULL)
-                {
-                    G4_RegVar* var = ret->getRegVar();
-                    uint32_t varID = var->getId();
-                    MUST_BE_TRUE(var->getId() == varID, "RA verification error: Invalid regVar ID!");
-                    MUST_BE_TRUE(var->getPhyReg()->isGreg(), "RA verification error: Invalid dst reg!");
-
-                    uint32_t regNum = var->getPhyReg()->asGreg()->getRegNum();
-                    uint32_t regOff = var->getPhyRegOff();
-
-                    uint32_t idx = regNum * G4_GRF_REG_SIZE +
-                        (regOff * G4_Type_Table[ret->getElemType()].byteSize) / G4_WSIZE;
-                    for (uint32_t i = 0; i < ret->getWordSize(); ++i, ++idx)
-                    {
-                        liveOutRegMapIt = liveOutRegMap.find(idx);
-                        liveOutRegVec[idx] = UINT_MAX;
-                        MUST_BE_TRUE(liveOutRegMapIt != liveOutRegMap.end(), "RA verification error: Invalid entry in liveOutRegMap!");
-                        liveOutRegMap.erase(liveOutRegMapIt);
-                    }
-                }
-            }
-
-            //
-            // verify each source operand
-            //
-            for (unsigned j = 0; j < G4_MAX_SRCS; j++)
-            {
-                G4_Operand* src = inst->getSrc(j);
-                if (src == NULL)
-                {
-                    continue;
-                }
-                if (src->isAddrExp() && src->asAddrExp()->isRegAllocPartaker())
-                {
-                    G4_RegVar* var = src->asAddrExp()->getRegVar();
-                    uint32_t varID = UINT_MAX;
-                    G4_Declare* dcl = NULL;
-
-                    varID = var->getId();
-                    dcl = var->getDeclare();
-
-                    uint32_t regNum = var->getPhyReg()->asGreg()->getRegNum();
-                    uint32_t regOff = var->getPhyRegOff();
-
-                    uint32_t idx = regNum * G4_GRF_REG_SIZE +
-                        (regOff * G4_Type_Table[dcl->getElemType()].byteSize) / G4_WSIZE;
-                    for (uint32_t i = 0; i < dcl->getWordSize(); ++i, ++idx)
-                    {
-                        liveOutRegMapIt = liveOutRegMap.find(idx);
-                        if (liveOutRegVec[idx] == UINT_MAX)
-                        {
-                            liveOutRegVec[idx] = varID;
-                            MUST_BE_TRUE(liveOutRegMapIt == liveOutRegMap.end(), "RA verification error: Invalid entry in liveOutRegMap!");
-                            liveOutRegMap.insert(make_pair(idx, dcl));
-                        }
-                        else
-                        {
-                            if (liveOutRegVec[idx] != varID)
-                            {
-                                const BitSet& indr_use = liveAnalysis.indr_use[bb->getId()];
-
-                                if (dcl->isInput())
-                                {
-                                    DEBUG_MSG("RA verification warning: Found conflicting input variables: " << dcl->getName()
-                                        << " and " << (*liveOutRegMapIt).second->getName() << " assigned to r" << regNum
-                                        << "." << regOff << "!" << endl);
-                                    liveOutRegVec[idx] = varID;
-                                    (*liveOutRegMapIt).second = dcl;
-                                }
-                                else if (strstr(dcl->getName(), GraphColor::StackCallStr) != NULL)
-                                {
-                                    DEBUG_MSG("RA verification warning: Found conflicting stackCall variables: " << dcl->getName()
-                                        << " and " << (*liveOutRegMapIt).second->getName() << " assigned to r" <<
-                                        regNum << "." << regOff << "!" << endl);
-                                }
-                                else if (indr_use.isSet(liveOutRegVec[idx]) == true)
-                                {
-                                    MUST_BE_TRUE(false, "RA verification warning: Found conflicting indirect variables: " << dcl->getName()
-                                        << " and " << (*liveOutRegMapIt).second->getName() << " assigned to r" <<
-                                        regNum << "." << regOff << "!" << endl);
-                                }
-                                else
-                                {
-                                    INST_LIST::reverse_iterator succ = rit;
-                                    ++succ;
-                                    bool idMismatch = false;
-                                    G4_Declare* topdcl = GetTopDclFromRegRegion((*succ)->getDst());
-                                    if (topdcl != nullptr &&
-                                        liveOutRegVec[idx] != topdcl->getRegVar()->getId())
-                                    {
-                                        idMismatch = true;
-                                    }
-                                    if (succ == bb->rend() ||
-                                        !(*succ)->isPseudoKill()  ||
-                                        (*succ)->getDst() == NULL ||
-                                        idMismatch)
-                                    {
-                                        MUST_BE_TRUE(false, "RA verification error: Found conflicting variables: " << dcl->getName()
-                                            << " and " << (*liveOutRegMapIt).second->getName() << " assigned to r" <<
-                                            regNum << "." << regOff << "!" << endl);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                else if (src->isSrcRegRegion() && src->asSrcRegRegion()->getBase()->isRegAllocPartaker())
-                {
-                    G4_SrcRegRegion* srcrgn = src->asSrcRegRegion();
-                    G4_RegVar* var = srcrgn->getBase()->asRegVar();
-                    uint32_t varID = var->getId();
-                    G4_Declare* dcl = GetTopDclFromRegRegion(srcrgn);
-                    var = dcl->getRegVar();
-
-                    MUST_BE_TRUE(var->getId() == varID, "RA verification error: Invalid regVar ID!");
-                    MUST_BE_TRUE(var->getPhyReg()->isGreg(), "RA verification error: Invalid dst reg!");
-
-                    if (inst->opcode() != G4_pseudo_lifetime_end)
-                    {
-                        uint32_t regNum = var->getPhyReg()->asGreg()->getRegNum();
-                        uint32_t regOff = var->getPhyRegOff();
-
-                        uint32_t idx = regNum * G4_GRF_REG_SIZE +
-                            (regOff * G4_Type_Table[dcl->getElemType()].byteSize) / G4_WSIZE;
-                        for (uint32_t i = 0; i < dcl->getWordSize(); ++i, ++idx)
-                        {
-                            liveOutRegMapIt = liveOutRegMap.find(idx);
-                            if (liveOutRegVec[idx] == UINT_MAX)
-                            {
-                                liveOutRegVec[idx] = varID;
-                                MUST_BE_TRUE(liveOutRegMapIt == liveOutRegMap.end(), "RA verification error: Invalid entry in liveOutRegMap!");
-                                liveOutRegMap.insert(make_pair(idx, dcl));
-                            }
-                            else
-                            {
-                                if (liveOutRegVec[idx] != varID)
-                                {
-                                    const BitSet& indr_use = liveAnalysis.indr_use[bb->getId()];
-
-                                    if (dcl->isInput())
-                                    {
-                                        DEBUG_MSG("RA verification warning: Found conflicting input variables: " << dcl->getName()
-                                            << " and " << (*liveOutRegMapIt).second->getName() << " assigned to r" << regNum
-                                            << "." << regOff << "!" << endl);
-                                        liveOutRegVec[idx] = varID;
-                                        (*liveOutRegMapIt).second = dcl;
-                                    }
-                                    else if (strstr(dcl->getName(), GraphColor::StackCallStr) != NULL)
-                                    {
-                                        DEBUG_MSG("RA verification warning: Found conflicting stackCall variables: " << dcl->getName()
-                                            << " and " << (*liveOutRegMapIt).second->getName() << " assigned to r" <<
-                                            regNum << "." << regOff << "!" << endl);
-                                    }
-                                    else if (indr_use.isSet(liveOutRegVec[idx]) == true)
-                                    {
-                                        MUST_BE_TRUE(false, "RA verification warning: Found conflicting indirect variables: " << dcl->getName()
-                                            << " and " << (*liveOutRegMapIt).second->getName() << " assigned to r" <<
-                                            regNum << "." << regOff << "!" << endl);
-                                    }
-                                    else
-                                    {
-                                        INST_LIST::reverse_iterator succ = rit;
-                                        ++succ;
-                                        bool idMismatch = false;
-                                        G4_Declare* topdcl = GetTopDclFromRegRegion((*succ)->getDst());
-                                        if (topdcl != nullptr &&
-                                            liveOutRegVec[idx] != topdcl->getRegVar()->getId())
-                                        {
-                                            idMismatch = true;
-                                        }
-                                        if (succ == bb->rbegin() ||
-                                            !(*succ)->isPseudoKill() ||
-                                            (*succ)->getDst() == NULL ||
-                                            idMismatch)
-                                        {
-                                            MUST_BE_TRUE(false, "RA verification error: Found conflicting variables: " << dcl->getName()
-                                                << " and " << (*liveOutRegMapIt).second->getName() << " assigned to r" <<
-                                                regNum << "." << regOff << "!" << endl);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    else
-                    {
-                        uint32_t regNum = var->getPhyReg()->asGreg()->getRegNum();
-                        uint32_t regOff = var->getPhyRegOff();
-
-                        uint32_t idx = regNum * G4_GRF_REG_SIZE +
-                            (regOff * G4_Type_Table[dcl->getElemType()].byteSize) / G4_WSIZE;
-                        for (uint32_t i = 0; i < dcl->getWordSize(); ++i, ++idx)
-                        {
-                            if (liveOutRegVec[idx] != UINT_MAX)
-                            {
-                                liveOutRegMapIt = liveOutRegMap.find(idx);
-                                MUST_BE_TRUE(liveOutRegMapIt != liveOutRegMap.end(), "RA verification error: Invalid entry in liveOutRegMap!");
-                                MUST_BE_TRUE(false, "RA verification error: Found live variable: " << dcl->getName()
-                                    << " after lifetime_end " << " assigned to r" << regNum << "." << regOff << "!" << endl);
-                            }
-                        }
-                    }
-
-                    // verify EOT source
-                    if (inst->isEOT() && kernel.fg.builder->hasEOTGRFBinding())
-                    {
-                        uint32_t regNum = var->getPhyReg()->asGreg()->getRegNum();
-                        MUST_BE_TRUE(regNum >= 112,
-                            "RA verification error: EOT source: " << dcl->getName()
-                            << " is assigned to r." << regNum << endl);
-                    }
-                }
-                else if (src->isSrcRegRegion() && src->getRegAccess() == IndirGRF)
-                {
-                    G4_SrcRegRegion* srcrgn = src->asSrcRegRegion();
-                    G4_Declare* addrdcl = GetTopDclFromRegRegion(srcrgn);
-                    G4_RegVar* ptvar = NULL;
-                    int vid = 0;
-
-                    while ((ptvar = pointsToAnalysis.getPointsTo(addrdcl->getRegVar(), vid++)) != NULL)
-                    {
-                        uint32_t varID = ptvar->getId();
-                        G4_Declare* dcl = ptvar->getDeclare();
-                        G4_RegVar* var = NULL;
-
-                        while (dcl->getAliasDeclare())
-                        {
-                            dcl = dcl->getAliasDeclare();
-                        }
-                        var = dcl->getRegVar();
-
-                        uint32_t regNum = var->getPhyReg()->asGreg()->getRegNum();
-                        uint32_t regOff = var->getPhyRegOff();
-
-                        uint32_t idx = regNum * G4_GRF_REG_SIZE +
-                            (regOff * G4_Type_Table[dcl->getElemType()].byteSize) / G4_WSIZE;
-                        for (uint32_t i = 0; i < dcl->getWordSize(); ++i, ++idx)
-                        {
-                            liveOutRegMapIt = liveOutRegMap.find(idx);
-                            if (liveOutRegVec[idx] == UINT_MAX)
-                            {
-                                liveOutRegVec[idx] = varID;
-                                MUST_BE_TRUE(liveOutRegMapIt == liveOutRegMap.end(), "RA verification error: Invalid entry in liveOutRegMap!");
-                                liveOutRegMap.insert(make_pair(idx, dcl));
-                            }
-                            else
-                            {
-                                if (liveOutRegVec[idx] != varID)
-                                {
-                                    const BitSet& indr_use = liveAnalysis.indr_use[bb->getId()];
-
-                                    if (dcl->isInput())
-                                    {
-                                        DEBUG_MSG("RA verification warning: Found conflicting input variables: " << dcl->getName()
-                                            << " and " << (*liveOutRegMapIt).second->getName() << " assigned to r" << regNum
-                                            << "." << regOff << "!" << endl);
-                                        liveOutRegVec[idx] = varID;
-                                        (*liveOutRegMapIt).second = dcl;
-                                    }
-                                    else if (indr_use.isSet(liveOutRegVec[idx]) == true)
-                                    {
-                                        MUST_BE_TRUE(false, "RA verification warning: Found conflicting indirect variables: " << dcl->getName()
-                                            << " and " << (*liveOutRegMapIt).second->getName() << " assigned to r" <<
-                                            regNum << "." << regOff << "!" << endl);
-                                    }
-                                    else
-                                    {
-                                        MUST_BE_TRUE(false, "RA verification error: Found conflicting variables: " << dcl->getName()
-                                            << " and " << (*liveOutRegMapIt).second->getName() << " assigned to r" <<
-                                            regNum << "." << regOff << "!" << endl);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+      }
     }
+
+    // Verify Live-in
+    std::map<uint32_t, G4_Declare *> LiveInRegMap;
+    std::map<uint32_t, G4_Declare *>::iterator LiveInRegMapIt;
+    std::vector<uint32_t> liveInRegVec(numGRF * kernel.numEltPerGRF<Type_UW>(),
+                                       UINT_MAX);
+
+    for (G4_Declare *dcl : kernel.Declares) {
+      if (dcl->getAliasDeclare() != nullptr)
+        continue;
+
+      if (dcl->getRegVar()->isRegAllocPartaker()) {
+        G4_RegVar *var = dcl->getRegVar();
+        uint32_t varID = var->getId();
+        if (liveAnalysis.isLiveAtEntry(bb, dcl->getRegVar()->getId())) {
+          // Skip live-in that has no physical reg assigned.
+          // Currently there might be some cases of a variable not
+          // actually used but marked as live-in and live-out. For
+          // example, spillHeader var is created for save/restore
+          // spill/fill code in stack call case, and is not used when
+          // expanding spill/fill using LSC.
+          if (!var->isPhyRegAssigned())
+            continue;
+
+          vISA_ASSERT(
+              var->getPhyReg()->isGreg(),
+              "RA verification error: Invalid preg assignment for variable %s",
+              dcl->getName());
+
+          uint32_t regNum = var->getPhyReg()->asGreg()->getRegNum();
+          uint32_t regOff = var->getPhyRegOff();
+
+          uint32_t idx = regNum * kernel.numEltPerGRF<Type_UW>() +
+                         (regOff * dcl->getElemSize()) / G4_WSIZE;
+          for (uint32_t i = 0; i < dcl->getWordSize(); ++i, ++idx) {
+            LiveInRegMapIt = LiveInRegMap.find(idx);
+            if (liveInRegVec[idx] != UINT_MAX) {
+              vISA_ASSERT(
+                  LiveInRegMapIt != LiveInRegMap.end(),
+                  "RA verification error: Invalid entry in LiveInRegMap!");
+              if (dcl->isInput()) {
+                vISA_ASSERT(false,
+                            "RA verification warning: Found  conflicting input "
+                            "variables: %s and %s assigned to r%d.%d",
+                            dcl->getName(), (*LiveInRegMapIt).second->getName(),
+                            regNum, regOff);
+                liveInRegVec[idx] = varID;
+                LiveInRegMapIt->second = dcl;
+              } else {
+                // There's case that the 2 vars in outer scope are just live
+                // through the subroutine, but IPA would mark 2 vars are live in
+                // the subroutine. So, here we report error only if either var
+                // has the same scope id as the current BB. If any var is used
+                // in the subroutine, we can still catch the conflict when
+                // verifying instructions later.
+                //
+                //     foo() {
+                //         a = ...;
+                //         bar();
+                //         ... = a;
+                //
+                //         b = ...;
+                //         bar();
+                //         ... = b;
+                //     }
+                //     bar() {
+                //         ...
+                //     }
+                vISA_ASSERT(bb->getScopeID() != dcl->getScopeID() &&
+                                bb->getScopeID() !=
+                                    LiveInRegMapIt->second->getScopeID(),
+                            "RA verification error: Found conflicting live-in "
+                            "variables: %s and %s assigned to r%d.%d",
+                            dcl->getName(), LiveInRegMapIt->second->getName(),
+                            regNum, regOff);
+              }
+
+            } else {
+              liveInRegVec[idx] = varID;
+              vISA_ASSERT(
+                  LiveInRegMapIt == LiveInRegMap.end(),
+                  "RA verification error: Invalid entry in LiveInRegMap!");
+              LiveInRegMap.emplace(idx, dcl);
+            }
+          }
+        }
+      }
+    }
+
+    // Verify Live-out
+    G4_Declare *ret = kernel.fg.builder->getStackCallRet();
+    std::map<uint32_t, G4_Declare *> liveOutRegMap;
+    std::map<uint32_t, G4_Declare *>::iterator liveOutRegMapIt;
+    std::vector<uint32_t> liveOutRegVec(numGRF * kernel.numEltPerGRF<Type_UW>(),
+                                        UINT_MAX);
+
+    for (G4_Declare *dcl : kernel.Declares) {
+      if (dcl->getAliasDeclare() != nullptr)
+        continue;
+      if (dcl->getRegVar()->isRegAllocPartaker()) {
+        G4_RegVar *var = dcl->getRegVar();
+        uint32_t varID = var->getId();
+        if (liveAnalysis.isLiveAtExit(bb, varID)) {
+          // Skip live-out w/o physical reg assigned as well.
+          if (!var->isPhyRegAssigned())
+            continue;
+
+          vISA_ASSERT(
+              var->getPhyReg()->isGreg(),
+              "RA verification error: Invalid preg assignment for variable %s",
+              dcl->getName());
+
+          uint32_t regNum = var->getPhyReg()->asGreg()->getRegNum();
+          uint32_t regOff = var->getPhyRegOff();
+
+          uint32_t idx = regNum * kernel.numEltPerGRF<Type_UW>() +
+                         (regOff * dcl->getElemSize()) / G4_WSIZE;
+          for (uint32_t i = 0; i < dcl->getWordSize(); ++i, ++idx) {
+            liveOutRegMapIt = liveOutRegMap.find(idx);
+            if (liveOutRegVec[idx] != UINT_MAX) {
+              vISA_ASSERT(
+                  liveOutRegMapIt != liveOutRegMap.end(),
+                  "RA verification error: Invalid entry in liveOutRegMap!");
+              if (dcl->isInput()) {
+                vISA_ASSERT(false,
+                            "RA verification error: Found conflicting input "
+                            "variables %s and %s assigned to r%d.%d",
+                            dcl->getName(), liveOutRegMapIt->second->getName(),
+                            regNum, regOff);
+                liveOutRegVec[idx] = varID;
+                liveOutRegMapIt->second = dcl;
+              } else {
+                // Same as the case of live-in verification. Also report error
+                // only if either var has the same scope id as the current BB.
+
+                vISA_ASSERT(bb->getScopeID() != dcl->getScopeID() &&
+                                bb->getScopeID() !=
+                                    liveOutRegMapIt->second->getScopeID(),
+                            "RA verification error: Found conflicting live out "
+                            "variables: %s and %s assigned to r %d.%d",
+                            dcl->getName(), liveOutRegMapIt->second->getName(),
+                            regNum, regOff);
+              }
+
+            } else {
+              liveOutRegVec[idx] = varID;
+              vISA_ASSERT(
+                  liveOutRegMapIt == liveOutRegMap.end(),
+                  "RA verification error: Invalid entry in liveOutRegMap!");
+              liveOutRegMap.emplace(idx, dcl);
+            }
+          }
+        }
+      }
+    }
+
+    std::set<G4_Declare *>
+        spillFillVariableOverwriteSet; // the collection is used to check if
+                                       // variables generated by spill/fill have
+                                       // been overwrite
+    for (INST_LIST::reverse_iterator rit = bb->rbegin(); rit != bb->rend();
+         ++rit) {
+      G4_INST *inst = (*rit);
+      // Skip the special case that is used to get the execution mask.
+      //
+      //     cmp.eq (M1, 16) P12 V0147(0,0)<0;1,0> V0147(0,0)<0;1,0>
+      //     cmp.eq (M5, 16) P12 V0147(0,0)<0;1,0> V0147(0,0)<0;1,0>
+      //
+      // FIXME: In the case, src0 and src1 are same and can be any
+      // register. In addition, the var might not be defined by vISA user
+      // resulting in imprecise liveness result. Some possible fix could
+      // be using the pre-defined var like R0, but it's not clear if the
+      // R0's live range would be affected a lot.
+      if (inst->opcode() == G4_cmp) {
+        const bool isModEq =
+            inst->getCondMod() && inst->getCondMod()->getMod() == Mod_e;
+        const bool isNullDst = !inst->getDst() || inst->hasNULLDst();
+        const bool isSrc0SameAsSrc1 = inst->getSrc(0)->asSrcRegRegion() &&
+                                      inst->getSrc(1)->asSrcRegRegion() &&
+                                      *inst->getSrc(0)->asSrcRegRegion() ==
+                                          *inst->getSrc(1)->asSrcRegRegion();
+        if (isModEq && isNullDst && isSrc0SameAsSrc1)
+          continue;
+      }
+      INST_LIST_RITER ritNext = rit;
+      ritNext++;
+      G4_INST *rNInst = nullptr;
+      if (ritNext != bb->rend()) {
+        rNInst = (*ritNext);
+      }
+
+      G4_DstRegRegion *dst = inst->getDst();
+      G4_DstRegRegion *rNDst = nullptr;
+      G4_Declare *rNDcl = nullptr;
+      if (rNInst && rNInst->isPseudoKill()) {
+        rNDst = rNInst->getDst();
+        if (rNDst != nullptr) {
+          rNDcl = GetTopDclFromRegRegion(rNDst);
+        }
+      }
+
+      // verify dst operand
+      if (dst != nullptr) {
+        uint32_t varID = UINT_MAX;
+        G4_Declare *dcl = nullptr;
+
+        auto verifyDstRA = [&](uint32_t idx, uint32_t regNum, uint32_t regOff,
+                               bool &suppressWarning) {
+          vISA_ASSERT(dcl && dcl->getRegVar() &&
+                          dcl->getRegVar()->isPhyRegAssigned(),
+                      "RA verification error: Found dst variable without "
+                      "physical register.");
+          liveOutRegMapIt = liveOutRegMap.find(idx);
+          if (liveOutRegVec[idx] == UINT_MAX) {
+            vISA_ASSERT(
+                liveOutRegMapIt == liveOutRegMap.end(),
+                "RA verification error: Invalid entry in liveOutRegMap!");
+
+            // Since we treat variables generated by spill/fill as whole region,
+            // here need special handling for fill->modify->spill case that is
+            // to skip dst check if it has been written. Take below case as
+            // example, we should skip the dst(r13-r14) check of the fill
+            // instruction since it has been written in mov instruction and has
+            // been removed from liveOutRegMap.
+            //
+            // clang-format off
+            // (W) send(16)    r13.0<1>:ud r25 0xA 0x22c1019:ud // $236:; scratch read, resLen=2, msgLen=1
+            //     mov(8)      r13.1 < 2 > :d  r10.1 < 2; 1, 0 > : d // $236:&400:
+            // (W) sends(16)   null : ud r25 r13 0x8a : ud 0x20f1019 : ud // $236:; scratch write, resLen=2, msgLen=1, extMsgLen=2
+            // clang-format on
+            if (!suppressWarning && !inst->isPseudoKill() &&
+                !(dcl == rNDcl && rNInst->isPseudoKill()) &&
+                spillFillVariableOverwriteSet.find(dcl) ==
+                    spillFillVariableOverwriteSet.end()) {
+              // This warning is possible as some variables are defined without
+              // usage. TV5 is the example:
+              // clang-format off
+              // before RA:
+              //     (W) send(8)  TV5(0,0)<1>:ud R0_Copy0(0,0) 0xA 0x219e0fe:ud // $130:&217:; memory fence, resLen=1, msgLen=1
+              //     (W) and(8)   M7(0,0)<1>:ud  R0_Copy0(0,2)<0;1,0>:ud  0x7f000000:ud // $131:&218:
+              // after RA:
+              //     (W) send(8)  r2.0<1>:ud r10 0xA 0x219e0fe:ud // $130:&217:; memory fence, resLen=1, msgLen=1
+              //     (W) and(8)   r2.0<1>:ud r10.2<0;1,0>:ud  0x7f000000 : ud // $131:&218:
+              // clang-format on
+              VISA_DEBUG(std::cout
+                         << "RA verification warning: Found unused variable "
+                         << dcl->getName() << ". Please double check!\n");
+              suppressWarning = true;
+            }
+          } else {
+            vISA_ASSERT(
+                liveOutRegMapIt != liveOutRegMap.end(),
+                "RA verification error: Invalid entry in liveOutRegMap!");
+            if (liveOutRegVec[idx] != varID) {
+              const SparseBitVector &indr_use = liveAnalysis.indr_use[bb->getId()];
+
+              if (strstr(dcl->getName(), GlobalRA::StackCallStr) != nullptr) {
+                vISA_ASSERT(false,
+                            "RA verification error: Found conflicting "
+                            "stackCall variable: %s and %s assigned to r%d.%d",
+                            dcl->getName(), liveOutRegMapIt->second->getName(),
+                            regNum, regOff);
+              } else if (indr_use.test(liveOutRegVec[idx]) == true) {
+                vISA_ASSERT(false,
+                            "RA verification error: Found conflicting indirect "
+                            "variables %s and %s assigned to r%d.%d",
+                            dcl->getName(), liveOutRegMapIt->second->getName(),
+                            regNum, regOff);
+              } else {
+                if (!inst->isPseudoKill()) {
+                  vISA_ASSERT(false,
+                              "RA verification error: Found conflicting "
+                              "variables: %s and %s assigned to r%d.%d",
+                              dcl->getName(),
+                              liveOutRegMapIt->second->getName(), regNum,
+                              regOff);
+                }
+              }
+            } else {
+              liveOutRegVec[idx] = UINT_MAX;
+              liveOutRegMap.erase(liveOutRegMapIt);
+            }
+          }
+        };
+
+        if (dst->getBase()->isRegAllocPartaker()) {
+          G4_DstRegRegion *dstrgn = dst;
+          G4_RegVar *var = dstrgn->getBase()->asRegVar();
+          varID = var->getId();
+          dcl = GetTopDclFromRegRegion(dstrgn);
+          vISA_ASSERT(dcl != nullptr, "Null declare found");
+          var = dcl->getRegVar();
+
+          vISA_ASSERT(var->getId() == varID,
+                      "RA verification error: Invalid regVar ID!");
+          vISA_ASSERT(var->getPhyReg()->isGreg(),
+                      "RA verification error: Invalid dst reg!");
+
+          uint32_t regNum = var->getPhyReg()->asGreg()->getRegNum();
+          uint32_t regOff = var->getPhyRegOff();
+          bool suppressWarning =
+              false; // used to suppress warning per word since each operand
+                     // crosses multiple words
+
+          // For spill/fill variable, should check whole region size
+          if (var->isRegVarTransient()) {
+            uint32_t idx = regNum * kernel.numEltPerGRF<Type_UW>() +
+                           (regOff * dcl->getElemSize()) / G4_WSIZE;
+
+            for (uint32_t i = 0; i < dcl->getWordSize(); ++i, ++idx) {
+              verifyDstRA(idx, regNum, regOff, suppressWarning);
+            }
+
+            if (spillFillVariableOverwriteSet.find(dcl) ==
+                spillFillVariableOverwriteSet.end()) {
+              spillFillVariableOverwriteSet.insert(dcl);
+            }
+          }
+          // For non spill/fill variables, should check operand size
+          else {
+            auto dstLB = dst->getLinearizedStart();
+            auto dstRB = dst->getLinearizedEnd();
+
+            for (unsigned int dstOffset = dstLB; dstOffset <= dstRB;
+                 dstOffset += G4_WSIZE) {
+              uint32_t idx = dstOffset / G4_WSIZE;
+              verifyDstRA(idx, regNum, regOff, suppressWarning);
+            }
+          }
+        } else if (dst->getRegAccess() == IndirGRF) {
+          G4_DstRegRegion *dstrgn = dst;
+          G4_Declare *addrdcl = GetTopDclFromRegRegion(dstrgn);
+          G4_RegVar *ptvar = nullptr;
+          int vid = 0;
+
+          while ((ptvar = pointsToAnalysis.getPointsTo(addrdcl->getRegVar(),
+                                                       vid++)) != nullptr) {
+            varID = ptvar->getId();
+            dcl = ptvar->getDeclare();
+            vISA_ASSERT(dcl != nullptr, "Null declare found");
+            while (dcl->getAliasDeclare()) {
+              dcl = dcl->getAliasDeclare();
+            }
+            G4_RegVar *var = dcl->getRegVar();
+
+            vISA_ASSERT(var->getId() == varID,
+                        "RA verification error: Invalid regVar ID!");
+            vISA_ASSERT(var->getPhyReg()->isGreg(),
+                        "RA verification error: Invalid dst reg!");
+
+            uint32_t regNum = var->getPhyReg()->asGreg()->getRegNum();
+            uint32_t regOff = var->getPhyRegOff();
+            auto dstLB = regNum * kernel.numEltPerGRF<Type_UB>() +
+                         regOff * TypeSize(dcl->getElemType());
+            auto dstRB = dstLB + dcl->getByteSize() - 1;
+            uint32_t idx = dstLB / G4_WSIZE;
+
+            bool suppressWarning = false;
+            for (unsigned int dstOffset = dstLB; dstOffset <= dstRB;
+                 dstOffset += std::max((unsigned int)dst->getExecTypeSize(),
+                                       (unsigned int)G4_WSIZE)) {
+              for (unsigned int elementOffset = 0;
+                   elementOffset < dst->getElemSize();
+                   elementOffset += G4_WSIZE) {
+                idx = (dstOffset + elementOffset) / G4_WSIZE;
+
+                verifyDstRA(idx, regNum, regOff, suppressWarning);
+              }
+            }
+          }
+        }
+      }
+
+      if (inst->opcode() == G4_pseudo_fcall) {
+        if (ret != nullptr && ret->getRegVar() != nullptr) {
+          G4_RegVar *var = ret->getRegVar();
+          [[maybe_unused]] uint32_t varID = var->getId();
+          vISA_ASSERT(var->getId() == varID,
+                      "RA verification error: Invalid regVar ID!");
+          vISA_ASSERT(var->getPhyReg()->isGreg(),
+                      "RA verification error: Invalid dst reg!");
+
+          uint32_t regNum = var->getPhyReg()->asGreg()->getRegNum();
+          uint32_t regOff = var->getPhyRegOff();
+
+          uint32_t idx = regNum * kernel.numEltPerGRF<Type_UW>() +
+                         regOff * ret->getElemSize() / G4_WSIZE;
+          for (uint32_t i = 0; i < ret->getWordSize(); ++i, ++idx) {
+            liveOutRegMapIt = liveOutRegMap.find(idx);
+            liveOutRegVec[idx] = UINT_MAX;
+            vISA_ASSERT(
+                liveOutRegMapIt != liveOutRegMap.end(),
+                "RA verification error: Invalid entry in liveOutRegMap!");
+            liveOutRegMap.erase(liveOutRegMapIt);
+          }
+        }
+      }
+
+      // verify each source operand
+      for (unsigned j = 0, numSrc = inst->getNumSrc(); j < numSrc; j++) {
+        G4_Operand *src = inst->getSrc(j);
+        if (!src)
+          continue;
+
+        uint32_t varID = UINT_MAX;
+        G4_Declare *dcl = nullptr;
+        auto verifySrcRA = [&](uint32_t idx, uint32_t regNum, uint32_t regOff) {
+          vISA_ASSERT(dcl && dcl->getRegVar() &&
+                          dcl->getRegVar()->isPhyRegAssigned(),
+                      "RA verification error: Found src variable without "
+                      "physical register.");
+          liveOutRegMapIt = liveOutRegMap.find(idx);
+          if (liveOutRegVec[idx] == UINT_MAX) {
+            liveOutRegVec[idx] = varID;
+            vISA_ASSERT(
+                liveOutRegMapIt == liveOutRegMap.end(),
+                "RA verification error: Invalid entry in liveOutRegMap!");
+            liveOutRegMap.emplace(idx, dcl);
+          } else {
+            if (liveOutRegVec[idx] != varID) {
+              const SparseBitVector &indr_use = liveAnalysis.indr_use[bb->getId()];
+
+              if (dcl->isInput()) {
+                vISA_ASSERT(false,
+                            "RA verification error: Found conflicting input "
+                            "variables: %s and %s assigned to r%d.%d",
+                            dcl->getName(), liveOutRegMapIt->second->getName(),
+                            regNum, regOff);
+                liveOutRegVec[idx] = varID;
+                liveOutRegMapIt->second = dcl;
+              } else if (strstr(dcl->getName(), GlobalRA::StackCallStr) !=
+                         nullptr) {
+                vISA_ASSERT(false,
+                            "RA verification error: Found conflicting "
+                            "stackCall variables: %s and %s assigned to r%d.%d",
+                            dcl->getName(), liveOutRegMapIt->second->getName(),
+                            regNum, regOff);
+              } else if (indr_use.test(liveOutRegVec[idx]) == true) {
+                vISA_ASSERT(false,
+                            "RA verification error: Found conflicting indirect "
+                            "variables: %s and %s assigned to r %d.%d",
+                            dcl->getName(), liveOutRegMapIt->second->getName(),
+                            regNum, regOff);
+              } else {
+                INST_LIST::reverse_iterator succ = rit;
+                ++succ;
+                bool idMismatch = false;
+                G4_Declare *topdcl = GetTopDclFromRegRegion((*succ)->getDst());
+                if (topdcl != nullptr &&
+                    liveOutRegVec[idx] != topdcl->getRegVar()->getId()) {
+                  idMismatch = true;
+                }
+                if (succ == bb->rbegin() || !(*succ)->isPseudoKill() ||
+                    (*succ)->getDst() == nullptr || idMismatch) {
+                  vISA_ASSERT(
+                      false, "RA verification error: Found conflicting \
+                      variables: %s and %s assigned to r%d.%d",
+                      dcl->getName(), liveOutRegMapIt->second->getName(),
+                      regNum, regOff);
+                }
+              }
+            }
+          }
+        };
+
+        if (src->isSrcRegRegion() &&
+            src->asSrcRegRegion()->getBase()->isRegAllocPartaker()) {
+          G4_SrcRegRegion *srcrgn = src->asSrcRegRegion();
+          G4_RegVar *var = srcrgn->getBase()->asRegVar();
+          varID = var->getId();
+          dcl = GetTopDclFromRegRegion(srcrgn);
+          var = dcl->getRegVar();
+          vISA_ASSERT(var->getId() == varID,
+                      "RA verification error: Invalid regVar ID!");
+          vISA_ASSERT(var->getPhyReg()->isGreg(),
+                      "RA verification error: Invalid dst reg!");
+
+          if (!inst->isLifeTimeEnd()) {
+            uint32_t regNum = var->getPhyReg()->asGreg()->getRegNum();
+            uint32_t regOff = var->getPhyRegOff();
+
+            // For spill/fill variable, should check whole region size
+            if (var->isRegVarTransient()) {
+              uint32_t idx = regNum * kernel.numEltPerGRF<Type_UW>() +
+                             (regOff * dcl->getElemSize()) / G4_WSIZE;
+              for (uint32_t i = 0; i < dcl->getWordSize(); ++i, ++idx) {
+                verifySrcRA(idx, regNum, regOff);
+              }
+            }
+            // For non spill/fill variables, should check operand size
+            else {
+              auto srcLB = src->getLinearizedStart();
+              auto srcRB = src->getLinearizedEnd();
+              for (unsigned int srcOffset = srcLB; srcOffset <= srcRB;
+                   srcOffset += G4_WSIZE) {
+                unsigned idx = srcOffset / G4_WSIZE;
+                verifySrcRA(idx, regNum, regOff);
+              }
+            }
+          } else {
+            uint32_t regNum = var->getPhyReg()->asGreg()->getRegNum();
+            uint32_t regOff = var->getPhyRegOff();
+
+            uint32_t idx = regNum * kernel.numEltPerGRF<Type_UW>() +
+                           (regOff * dcl->getElemSize()) / G4_WSIZE;
+            for (uint32_t i = 0; i < dcl->getWordSize(); ++i, ++idx) {
+              if (liveOutRegVec[idx] != UINT_MAX) {
+                liveOutRegMapIt = liveOutRegMap.find(idx);
+                vISA_ASSERT(
+                    liveOutRegMapIt != liveOutRegMap.end(),
+                    "RA verification error: Invalid entry in liveOutRegMap!");
+                vISA_ASSERT(false,
+                            "RA verification error: Found live variable: %s "
+                            "after lifetime_end assigned to r %d.%d",
+                            dcl->getName(), regNum, regOff);
+              }
+            }
+          }
+
+          // verify EOT source
+          if (inst->isEOT() && kernel.fg.builder->hasEOTGRFBinding()) {
+            [[maybe_unused]] uint32_t regNum = var->getPhyReg()->asGreg()->getRegNum();
+            vISA_ASSERT(
+                regNum >= 112,
+                "RA verification error: EOT source: %s is assigned to r.%d",
+                dcl->getName(), regNum);
+          }
+        } else if (src->isSrcRegRegion() && src->isIndirect()) {
+          G4_SrcRegRegion *srcrgn = src->asSrcRegRegion();
+          G4_Declare *addrdcl = GetTopDclFromRegRegion(srcrgn);
+          G4_RegVar *ptvar = nullptr;
+          int vid = 0;
+
+          while ((ptvar = pointsToAnalysis.getPointsTo(addrdcl->getRegVar(),
+                                                       vid++)) != nullptr) {
+            varID = ptvar->getId();
+            dcl = ptvar->getDeclare()->getRootDeclare();
+            G4_RegVar *var = dcl->getRegVar();
+
+            uint32_t regNum = var->getPhyReg()->asGreg()->getRegNum();
+            uint32_t regOff = var->getPhyRegOff();
+
+            uint32_t idx = regNum * kernel.numEltPerGRF<Type_UW>() +
+                           (regOff * dcl->getElemSize()) / G4_WSIZE;
+            for (uint32_t i = 0; i < dcl->getWordSize(); ++i, ++idx) {
+              liveOutRegMapIt = liveOutRegMap.find(idx);
+              if (liveOutRegVec[idx] == UINT_MAX) {
+                liveOutRegVec[idx] = varID;
+                vISA_ASSERT(
+                    liveOutRegMapIt == liveOutRegMap.end(),
+                    "RA verification error: Invalid entry in liveOutRegMap!");
+                liveOutRegMap.emplace(idx, dcl);
+              } else {
+                if (liveOutRegVec[idx] != varID) {
+                  const SparseBitVector &indr_use =
+                      liveAnalysis.indr_use[bb->getId()];
+
+                  if (dcl->isInput()) {
+                    vISA_ASSERT(false,
+                                "RA verification error: Found conflicting "
+                                "input variables: %s and %s assigned to r%d.%d",
+                                dcl->getName(),
+                                liveOutRegMapIt->second->getName(), regNum,
+                                regOff);
+                    liveOutRegVec[idx] = varID;
+                    liveOutRegMapIt->second = dcl;
+                  } else if (indr_use.test(liveOutRegVec[idx]) == true) {
+                    vISA_ASSERT(
+                        false,
+                        "RA verification error: Found conflicting indirect "
+                        "variables: %s and %s assigned to r%d.%d",
+                        dcl->getName(), liveOutRegMapIt->second->getName(),
+                        regNum, regOff);
+                  } else {
+                    vISA_ASSERT(
+                        false,
+                        "RA verification error: Found conflicting variables: "
+                        "%s and %s assigned to r %d.%s and %s assigned to "
+                        "r%d.%d",
+                        dcl->getName(), liveOutRegMapIt->second->getName(),
+                        regNum, dcl->getName(),
+                        liveOutRegMapIt->second->getName(), regNum, regOff);
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
 }
 
-static void recordRAStats(IR_Builder& builder,
-                          G4_Kernel& kernel,
-                          int RAStatus)
-{
-#if COMPILER_STATS_ENABLE
-    CompilerStats &Stats = builder.getcompilerStats();
-    int SimdSize = kernel.getSimdSize();
-    if (RAStatus == CM_SUCCESS)
-    {
-        Stats.SetFlag("IsRAsuccessful", SimdSize);
-        switch(kernel.getRAType())
-        {
-        case RA_Type::TRIVIAL_BC_RA:
-        case RA_Type::TRIVIAL_RA:
-            Stats.SetFlag("IsTrivialRA", SimdSize);
-            break;
-        case RA_Type::LOCAL_ROUND_ROBIN_BC_RA:
-        case RA_Type::LOCAL_ROUND_ROBIN_RA:
-        case RA_Type::LOCAL_FIRST_FIT_BC_RA:
-        case RA_Type::LOCAL_FIRST_FIT_RA:
-            Stats.SetFlag("IsLocalRA", SimdSize);
-            break;
-        case RA_Type::HYBRID_BC_RA:
-        case RA_Type::HYBRID_RA:
-            Stats.SetFlag("IsHybridRA", SimdSize);
-            break;
-        case RA_Type::GRAPH_COLORING_RR_RA:
-        case RA_Type::GRAPH_COLORING_FF_RA:
-        case RA_Type::GRAPH_COLORING_RR_BC_RA:
-        case RA_Type::GRAPH_COLORING_FF_BC_RA:
-        case RA_Type::GRAPH_COLORING_SPILL_RR_RA:
-        case RA_Type::GRAPH_COLORING_SPILL_FF_RA:
-        case RA_Type::GRAPH_COLORING_SPILL_RR_BC_RA:
-        case RA_Type::GRAPH_COLORING_SPILL_FF_BC_RA:
-            Stats.SetFlag("IsGlobalRA", SimdSize);
-            break;
-        case RA_Type::UNKNOWN_RA:
-            break;
-        default:
-            assert(0 && "Incorrect RA type");
+void GlobalRA::verifySpillFill() {
+  // Verify that whenever LSC or OW is used for spill in divergent CF, it is
+  // preceeded by corresponding fill.
+  for (auto *BB : kernel.fg.getBBList()) {
+    auto InstIter = BB->begin();
+    while (InstIter != BB->end()) {
+      auto *Inst = (*InstIter);
+      if (!Inst->isSpillIntrinsic()) {
+        ++InstIter;
+        continue;
+      }
+
+      bool UsesLSC =
+          useLscForNonStackCallSpillFill || spillFillIntrinUsesLSC(Inst);
+      bool UsesOW = (Inst->asSpillIntrinsic()->getOffset() ==
+                     G4_SpillIntrinsic::InvalidOffset);
+      bool UsesHW = !UsesLSC && !UsesOW;
+
+      auto Offset = Inst->asSpillIntrinsic()->getOffset();
+      auto Rows = Inst->asSpillIntrinsic()->getNumRows();
+
+      auto CheckRMWFill = [&]() {
+        // InstIter points to spill. Check for preceeding fill.
+        bool FillFound = false;
+        auto PrevInstIter = InstIter;
+        --PrevInstIter;
+        while (PrevInstIter != BB->begin()) {
+          auto PrevInst = (*PrevInstIter);
+
+          if (PrevInst->isFillIntrinsic()) {
+            // If we see same Offset/Rows combination, we're safe
+            auto OffsetPrev = PrevInst->asFillIntrinsic()->getOffset();
+            auto RowsPrev = PrevInst->asFillIntrinsic()->getNumRows();
+
+            if (OffsetPrev == Offset && RowsPrev == Rows) {
+              FillFound = true;
+              break;
+            }
+          }
+          --PrevInstIter;
         }
+
+        if (!FillFound) {
+          std::cerr << "Didn't find RMW fill corresponding to spill at $"
+                    << Inst->getVISAId() << std::endl;
+          Inst->dump();
+          std::cerr << std::endl;
+        }
+      };
+
+      auto CheckWriteEnable = [&]() {
+        if (!Inst->isWriteEnableInst()) {
+          Inst->dump();
+          std::cerr << "Expecting WriteEnable to be set on spill at $"
+                    << Inst->getVISAId() << std::endl;
+          std::cerr << std::endl;
+        }
+      };
+
+      if (!UsesHW) {
+        // For OW and LSC, RMW fill should exist, unless RMW opt in
+        // spill insertion (correctly) decided otherwise. We cannot
+        // lookup decision of RMW opt here, so we may see some false
+        // positives.
+        CheckRMWFill();
+        // OW and LSC must use WriteEnable
+        CheckWriteEnable();
+      }
+      ++InstIter;
     }
-#endif // COMPILER_STATS_ENABLE
+  }
 }
 
-int regAlloc(IR_Builder& builder, PhyRegPool& regPool, G4_Kernel& kernel)
-{
-    if (kernel.fg.getHasStackCalls() || kernel.fg.getIsStackCallFunc())
-    {
-        if (kernel.getNumRegTotal() < G4_DEFAULT_GRF_NUM)
-        {
-            MUST_BE_TRUE(false, "total GRF number <128, cannot handle stack call!");
-        }
+static void replaceSSO(G4_Kernel &kernel) {
+  // Invoke function only for XeHP_SDV and later
+  // Replace SSO with r126.7:ud (scratch reg) up to VISA ABI v2
+  if (!kernel.fg.builder->getSpillSurfaceOffset())
+    return;
+
+  auto dst = kernel.fg.builder->createDst(
+      kernel.fg.getScratchRegDcl()->getRegVar(), 0, 7, 1, Type_UD);
+  for (auto bb : kernel.fg) {
+    for (auto instIt = bb->begin(); instIt != bb->end(); instIt++) {
+      auto inst = (*instIt);
+      if (inst->getDst() && inst->getDst()->getTopDcl() ==
+                                kernel.fg.builder->getSpillSurfaceOffset()) {
+        if (kernel.fg.getIsStackCallFunc()) {
+          instIt = bb->erase(instIt);
+          --instIt;
+        } else
+          inst->setDest(dst);
+
+        // if an earlier pass inserted pseudokill for SSO dcl, remove it
+        // but our final target is the instruction actually defining SSO.
+        if (inst->isPseudoKill())
+          continue;
+
+        // Also update scratch msg dcl to be an alias
+        kernel.fg.builder->getSpillSurfaceOffset()->setAliasDeclare(
+            kernel.fg.getScratchRegDcl(), 7 * TypeSize(Type_UD));
+
+        return;
+      }
     }
+  }
+}
 
-    kernel.fg.reassignBlockIDs();
+// Entry point for all RA flavors.
+int regAlloc(IR_Builder &builder, PhyRegPool &regPool, G4_Kernel &kernel) {
+  kernel.fg.callerSaveAreaOffset = kernel.fg.calleeSaveAreaOffset =
+      kernel.fg.frameSizeInOWord = 0;
 
-    if (kernel.getOptions()->getTarget() == VISA_3D)
-    {
-
-        kernel.fg.findNaturalLoops();
-
-#ifdef DEBUG_VERBOSE_ON
-        for (auto backedge : kernel.fg.backEdges)
-        {
-            DEBUG_VERBOSE("\n===> Found natural loop: ");
-            for (auto block : kernel.fg.naturalLoops[backedge])
-            {
-                DEBUG_VERBOSE("\tBB" << block->getId());
-            }
-            DEBUG_VERBOSE(std::endl);
-        }
+#if defined(_DEBUG) || defined(_INTERNAL)
+  vISA::RATraceFlag = builder.getOption(vISA_RATrace);
+  vISA::VRTFillCostDumpFlag = builder.getOption(vISA_VRTFillCostDump);
 #endif
 
+  // This must be done before Points-to analysis as it may modify CFG and add
+  // new BB!
+  if (kernel.fg.getHasStackCalls() || kernel.fg.getIsStackCallFunc()) {
+    kernel.fg.setABIForStackCallFunctionCalls();
+    kernel.fg.addFrameSetupDeclares(builder, regPool);
+    kernel.fg.normalizeFlowGraph();
+    if (builder.getPlatform() >= Xe_XeHPSDV)
+      replaceSSO(kernel);
+  }
+
+  if (kernel.getOption(vISA_DoSplitOnSpill)) {
+    // loop computation is done here because we may need to add
+    // new preheader BBs. later parts of RA assume no change
+    // to CFG structure.
+    kernel.fg.getLoops().computePreheaders();
+  }
+
+  kernel.fg.reassignBlockIDs();
+  // do it once for whole RA pass. Assumption is RA should not modify CFG at all
+  kernel.fg.setPhysicalPredSucc();
+
+  if (kernel.getInt32KernelAttr(Attributes::ATTR_Target) == VISA_3D) {
+    kernel.fg.findNaturalLoops();
+  }
+
+  //
+  // Perform flow-insensitive points-to-analysis.
+  //
+  PointsToAnalysis pointsToAnalysis(kernel.Declares, kernel.fg.getNumBB());
+  pointsToAnalysis.doPointsToAnalysis(kernel.fg);
+  GlobalRA gra(kernel, regPool, pointsToAnalysis);
+
+  //
+  // insert pseudo save/restore return address so that reg alloc
+  // can assign registers to hold the return addresses
+  //
+  gra.assignLocForReturnAddr();
+
+
+  //
+  // Mark block local variables for the whole graph prior to performing liveness
+  // analysis.
+  // 1. Is required for flag/address register allocation
+  // 2. We must make sure the reference number, reference BB(which will be
+  // identified in local RA as well) happens only one time. Otherwise, there
+  // will be correctness issue
+  gra.markGraphBlockLocalVars();
+
+  // Remove the un-referenced declares
+  gra.removeUnreferencedDcls();
+
+  if (kernel.getInt32KernelAttr(Attributes::ATTR_Target) == VISA_CM) {
+    kernel.fg.markScope();
+  }
+
+  //
+  // perform graph coloring for whole program
+  //
+
+  if (kernel.fg.getHasStackCalls() || kernel.fg.getIsStackCallFunc()) {
+    kernel.fg.addSaveRestorePseudoDeclares(builder);
+    gra.fixSrc0IndirFcall();
+  }
+
+  int status = gra.coloringRegAlloc();
+
+  if (auto jitInfo = builder.getJitInfo()) {
+    jitInfo->numBytesScratchGtpin =
+        kernel.getGTPinData()->getNumBytesScratchUse();
+    // verify that spill memory used is within platform's acceptable limit
+    unsigned int totalScratchUsed =
+        jitInfo->stats.spillMemUsed +
+        kernel.getInt32KernelAttr(Attributes::ATTR_SpillMemOffset);
+    if (totalScratchUsed > builder.getMaxPTSS()) {
+      builder.criticalMsgStream()
+          << "Total scratch size used by shader exceeds platform capability: "
+          << totalScratchUsed << "\n";
+      return VISA_SPILL;
     }
+  }
 
-    if (builder.getOption(vISA_DumpDotAll))
-    {
-        kernel.dumpDotFile("PreRegAlloc");
-    }
+  // propagate address takens to gtpin info
+  std::unordered_map<const G4_Declare *, std::vector<G4_Declare *>> addrTakenMap;
+  pointsToAnalysis.getPointsToMap(addrTakenMap);
+  auto gtpinData = kernel.getGTPinData();
+  for (auto &indirRef : addrTakenMap) {
+    for (auto target : indirRef.second)
+      gtpinData->addIndirRef(indirRef.first, target);
+  }
 
-    kernel.fg.callerSaveAreaOffset = kernel.fg.calleeSaveAreaOffset = kernel.fg.paramOverflowAreaOffset =
-        kernel.fg.paramOverflowAreaSize = 0;
-
-    //
-    // Perform flow-insensitive points-to-analysis.
-    //
-    PointsToAnalysis pointsToAnalysis(kernel.Declares, kernel.fg.getNumBB());
-    pointsToAnalysis.doPointsToAnalysis(kernel.fg);
-
-    GlobalRA gra(kernel, regPool, pointsToAnalysis);
-    //
-    // insert pseudo save/restore return address so that reg alloc
-    // can assign registers to hold the return addresses
-    //
-    gra.assignLocForReturnAddr();
-
-    if (kernel.fg.getHasStackCalls() || kernel.fg.getIsStackCallFunc())
-    {
-
-        gra.setABIForStackCallFunctionCalls();
-        kernel.fg.addFrameSetupDeclares(builder, regPool);
-
-        kernel.fg.NormalizeFlowGraph();
-    }
-
-    //FIXME: here is a temp WA
-    if (kernel.fg.funcInfoTable.size() > 0 &&
-        kernel.fg.builder->getOptions()->getTarget() == VISA_3D)
-    {
-        kernel.getOptions()->setOption(vISAOptions::vISA_LocalRA, false);
-    }
-
-    //
-    // Mark block local variables for the whole graph prior to performing liveness analysis.
-    // 1. Is required for flag/address register allocation
-    // 2. We must make sure the reference number, reference BB(which will be identified in local RA as well) happens only one time.
-       // Otherwise, there will be correctness issue
-    gra.markGraphBlockLocalVars();
-
-    //Remove the un-referenced declares
-    gra.removeUnreferencedDcls();
-
-    if (kernel.fg.builder->getOptions()->getTarget() == VISA_CM)
-    {
-        kernel.fg.markScope();
-    }
-
-    //
-    // perform graph coloring for whole program
-    //
-
-    if(kernel.fg.getHasStackCalls() || kernel.fg.getIsStackCallFunc())
-    {
-        kernel.fg.addSaveRestorePseudoDeclares(builder);
-    }
-
-    int status = gra.coloringRegAlloc();
-
-    recordRAStats(builder, kernel, status);
-    if (status != CM_SUCCESS)
-    {
-        return status;
-    }
-
-    if (builder.getOption(vISA_VerifyRA))
-    {
-        LivenessAnalysis liveAnalysis(gra,
-            G4_GRF | G4_INPUT, true);
-        liveAnalysis.computeLiveness();
-
-        gra.verifyRA(liveAnalysis);
-    }
-
-
+  if (status != VISA_SUCCESS) {
     return status;
+  }
+
+  if (builder.getOption(vISA_VerifyRA)) {
+    // Mark local variables to improve the liveness analysis on partially
+    // written local variables.
+    // For example, for some payload decls, the region is not completely
+    // written in the setup. That may cause gen is not blocked by the setup
+    // inst, and the verifier might wrongly report a conflict assignment.
+    //
+    // clang-format off
+    //   .declare M9 (2547)  rf=r size=32 type=ud align=16 words
+    //
+    //   (W) mov (1)              M9(0,2)<1>:ud  0xe0:uw // $211:
+    //   (W) send (8)             V0173(0,0)<1>:d M9(0,0) 0x2184200:ud unaligned oword block read, dstLen=1, src0Len=1
+    // clang-format on
+    gra.markGraphBlockLocalVars();
+    LivenessAnalysis liveAnalysis(gra, G4_GRF | G4_INPUT, true);
+    liveAnalysis.computeLiveness();
+    // Mark scope so that verifier can leverage the scope information to
+    // verify live-in and live-out.
+    kernel.fg.markScope();
+    gra.verifyRA(liveAnalysis);
+  }
+
+  // printf("EU Fusion WA insts for func: %s\n", kernel.getName());
+  for (auto inst : gra.getEUFusionCallWAInsts()) {
+    kernel.setMaskOffset(inst, InstOpt_M16);
+  }
+
+#if defined(_DEBUG)
+  for (auto inst : gra.getEUFusionNoMaskWAInsts()) {
+    if (inst->getPredicate() != nullptr || inst->getCondMod() != nullptr) {
+      vISA_ASSERT(false,
+                  "Don't expect either predicate nor condmod for WA insts!");
+    }
+  }
+#endif
+
+  return status;
 }

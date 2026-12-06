@@ -1,31 +1,15 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+============================= end_copyright_notice ===========================*/
 
 #include "Compiler/Optimizer/OpenCLPasses/WIFuncs/WIFuncsAnalysis.hpp"
+#include "Compiler/CISACodeGen/OpenCLKernelCodeGen.hpp"
 #include "AdaptorCommon/ImplicitArgs.hpp"
+#include "AdaptorCommon/AddImplicitArgs.hpp"
 #include "Compiler/IGCPassSupport.h"
 
 #include "common/LLVMWarningsPush.hpp"
@@ -42,16 +26,18 @@ using namespace IGC;
 #define PASS_DESCRIPTION "Analyzes work item functions"
 #define PASS_CFG_ONLY false
 #define PASS_ANALYSIS false
-IGC_INITIALIZE_PASS_BEGIN(WIFuncsAnalysis, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
+IGC_INITIALIZE_PASS_BEGIN(WIFuncsAnalysisLPM, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
 IGC_INITIALIZE_PASS_DEPENDENCY(MetaDataUtilsWrapper)
-IGC_INITIALIZE_PASS_END(WIFuncsAnalysis, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
+IGC_INITIALIZE_PASS_DEPENDENCY(CodeGenContextWrapper)
+IGC_INITIALIZE_PASS_END(WIFuncsAnalysisLPM, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
 
-char WIFuncsAnalysis::ID = 0;
+char WIFuncsAnalysisLPM::ID = 0;
 
 const llvm::StringRef WIFuncsAnalysis::GET_LOCAL_ID_X = "__builtin_IB_get_local_id_x";
 const llvm::StringRef WIFuncsAnalysis::GET_LOCAL_ID_Y = "__builtin_IB_get_local_id_y";
 const llvm::StringRef WIFuncsAnalysis::GET_LOCAL_ID_Z = "__builtin_IB_get_local_id_z";
 const llvm::StringRef WIFuncsAnalysis::GET_GROUP_ID = "__builtin_IB_get_group_id";
+const llvm::StringRef WIFuncsAnalysis::GET_LOCAL_THREAD_ID = "__builtin_IB_get_local_thread_id";
 const llvm::StringRef WIFuncsAnalysis::GET_GLOBAL_SIZE = "__builtin_IB_get_global_size";
 const llvm::StringRef WIFuncsAnalysis::GET_LOCAL_SIZE = "__builtin_IB_get_local_size";
 const llvm::StringRef WIFuncsAnalysis::GET_GLOBAL_OFFSET = "__builtin_IB_get_global_offset";
@@ -60,127 +46,205 @@ const llvm::StringRef WIFuncsAnalysis::GET_NUM_GROUPS = "__builtin_IB_get_num_gr
 const llvm::StringRef WIFuncsAnalysis::GET_ENQUEUED_LOCAL_SIZE = "__builtin_IB_get_enqueued_local_size";
 const llvm::StringRef WIFuncsAnalysis::GET_STAGE_IN_GRID_ORIGIN = "__builtin_IB_get_stage_in_grid_origin";
 const llvm::StringRef WIFuncsAnalysis::GET_STAGE_IN_GRID_SIZE = "__builtin_IB_get_stage_in_grid_size";
+const llvm::StringRef WIFuncsAnalysis::GET_SYNC_BUFFER = "__builtin_IB_get_sync_buffer";
+const llvm::StringRef WIFuncsAnalysis::GET_ASSERT_BUFFER = "__builtin_IB_get_assert_buffer";
+const llvm::StringRef WIFuncsAnalysis::GET_REGION_GROUP_SIZE = "__builtin_IB_get_region_group_size";
+const llvm::StringRef WIFuncsAnalysis::GET_REGION_GROUP_WG_COUNT = "__builtin_IB_get_region_group_wg_count";
+const llvm::StringRef WIFuncsAnalysis::GET_REGION_GROUP_BARRIER_BUFFER = "__builtin_IB_get_region_group_barrier_buffer";
 
-WIFuncsAnalysis::WIFuncsAnalysis() : ModulePass(ID)
-{
-    initializeWIFuncsAnalysisPass(*PassRegistry::getPassRegistry());
+WIFuncsAnalysisLPM::WIFuncsAnalysisLPM() : ModulePass(ID) {
+  initializeWIFuncsAnalysisLPMPass(*PassRegistry::getPassRegistry());
 }
 
-bool WIFuncsAnalysis::runOnModule(Module& M)
-{
-    // Run on all functions defined in this module
-    for (Module::iterator I = M.begin(), E = M.end(); I != E; ++I)
-    {
-        Function* pFunc = &(*I);
-        if (pFunc->isDeclaration()) continue;
-        runOnFunction(*pFunc);
-    }
+bool WIFuncsAnalysis::run(Module &M, IGCMD::MetaDataUtils *pMdUtils, IGC::CodeGenContext *pCtx) {
+  m_pMDUtils = pMdUtils;
+  m_ctx = pCtx;
+  // Run on all functions defined in this module
+  for (Module::iterator I = M.begin(), E = M.end(); I != E; ++I) {
+    Function *pFunc = &(*I);
+    if (pFunc->isDeclaration())
+      continue;
+    runOnFunction(*pFunc);
+  }
 
-    return true;
+  // Update LLVM metadata based on IGC MetadataUtils
+  m_pMDUtils->save(M.getContext());
+
+  return true;
 }
 
-bool WIFuncsAnalysis::runOnFunction(Function& F)
-{
-    // Processing new function
-    m_hasLocalID = false;
-    m_hasGlobalSize = false;
-    m_hasLocalSize = false;
-    m_hasWorkDim = false;
-    m_hasNumGroups = false;
-    m_hasEnqueuedLocalSize = false;
-    m_hasStageInGridOrigin = false;
-    m_hasStageInGridSize = false;
+bool WIFuncsAnalysis::runOnFunction(Function &F) {
+  // Processing new function
+  m_hasGroupID = false;
+  m_hasLocalThreadID = false;
+  m_hasGlobalOffset = false;
+  m_hasLocalID = false;
+  m_hasGlobalSize = false;
+  m_hasLocalSize = false;
+  m_hasWorkDim = false;
+  m_hasNumGroups = false;
+  m_hasEnqueuedLocalSize = false;
+  m_hasStageInGridOrigin = false;
+  m_hasStageInGridSize = false;
+  m_hasSyncBuffer = false;
+  m_hasAssertBuffer = false;
+  m_hasStackCalls = false;
+  m_hasRegionGroupSize = false;
+  m_hasRegionGroupBarrierBuffer = false;
 
-    // Visit the function
-    visit(F);
+  // Visit the function
+  visit(F);
 
-    //Analyze the implicit arguments needed by this function
-    SmallVector<ImplicitArg::ArgType, ImplicitArg::NUM_IMPLICIT_ARGS> implicitArgs;
+  // Analyze the implicit arguments needed by this function
+  SmallVector<ImplicitArg::ArgType, ImplicitArg::NUM_IMPLICIT_ARGS> implicitArgs;
 
-    // All OpenCL kernels receive R0 and Payload Header implicitly
+  const bool RequirePayloadHeader = m_ctx->m_DriverInfo.RequirePayloadHeader();
+  // 8xi32 payload header packs 3xi32 global offset. If possible, use global offset directly.
+  const auto PayloadHeaderType =
+      AllowShortImplicitPayloadHeader(m_ctx) ? ImplicitArg::GLOBAL_OFFSET : ImplicitArg::PAYLOAD_HEADER;
+
+  // All OpenCL kernels receive R0 and Payload Header implicitly
+  if (isEntryFunc(m_pMDUtils, &F)) {
     implicitArgs.push_back(ImplicitArg::R0);
-    implicitArgs.push_back(ImplicitArg::PAYLOAD_HEADER);
-
-    // Check if additional implicit information is needed based on the function analysis
-    if (m_hasWorkDim)
-    {
-        implicitArgs.push_back(ImplicitArg::WORK_DIM);
-    }
-    if (m_hasNumGroups)
-    {
-        implicitArgs.push_back(ImplicitArg::NUM_GROUPS);
-    }
-    if (m_hasGlobalSize)
-    {
-        implicitArgs.push_back(ImplicitArg::GLOBAL_SIZE);
-    }
-    if (m_hasLocalSize)
-    {
-        implicitArgs.push_back(ImplicitArg::LOCAL_SIZE);
-    }
-    if (m_hasLocalID)
-    {
-        implicitArgs.push_back(ImplicitArg::LOCAL_ID_X);
-        implicitArgs.push_back(ImplicitArg::LOCAL_ID_Y);
-        implicitArgs.push_back(ImplicitArg::LOCAL_ID_Z);
-    }
-    if (m_hasEnqueuedLocalSize)
-    {
-        implicitArgs.push_back(ImplicitArg::ENQUEUED_LOCAL_WORK_SIZE);
-    }
-    if (m_hasStageInGridOrigin)
-    {
-        implicitArgs.push_back(ImplicitArg::STAGE_IN_GRID_ORIGIN);
-    }
-    if (m_hasStageInGridSize)
-    {
-        implicitArgs.push_back(ImplicitArg::STAGE_IN_GRID_SIZE);
+    if (m_ctx->platform.isCoreChildOf(IGFX_XE3P_CORE) && m_ctx->platform.hasEfficient64bEnabled()) {
+      implicitArgs.push_back(ImplicitArg::INDIRECT_DATA_POINTER);
+      implicitArgs.push_back(ImplicitArg::SCRATCH_POINTER);
     }
 
-    // Create the metadata representing the implicit args needed by this function
-    ImplicitArgs::addImplicitArgs(F, implicitArgs, getAnalysis<MetaDataUtilsWrapper>().getMetaDataUtils());
+    if (RequirePayloadHeader)
+      implicitArgs.push_back(PayloadHeaderType);
 
-    return true;
-}
+    if (!m_ctx->platform.isProductChildOf(IGFX_XE_HP_SDV) && IGC_IS_FLAG_ENABLED(EnableGlobalStateBuffer)) {
+      if (m_hasStackCalls) {
+        implicitArgs.push_back(ImplicitArg::ArgType::IMPLICIT_ARG_BUFFER_PTR);
 
-void WIFuncsAnalysis::visitCallInst(CallInst& CI)
-{
-    if (!CI.getCalledFunction())
-    {
-        return;
+        // force add local id implicit args to kernel as we need
+        // those to populate local id buffer that stack call functions
+        // may use.
+        implicitArgs.push_back(ImplicitArg::ArgType::LOCAL_ID_X);
+        implicitArgs.push_back(ImplicitArg::ArgType::LOCAL_ID_Y);
+        implicitArgs.push_back(ImplicitArg::ArgType::LOCAL_ID_Z);
+      }
     }
 
-    // Check for OpenCL WI function calls
-    StringRef funcName = CI.getCalledFunction()->getName();
-    if (funcName.equals(GET_LOCAL_ID_X) ||
-        funcName.equals(GET_LOCAL_ID_Y) ||
-        funcName.equals(GET_LOCAL_ID_Z))
-    {
-        m_hasLocalID = true;
-    }
-    else if (funcName.equals(GET_GLOBAL_SIZE))
-    {
-        m_hasGlobalSize = true;
-    }
-    else if (funcName.equals(GET_LOCAL_SIZE))
-    {
+    if (m_ctx->type == ShaderType::OPENCL_SHADER) {
+      auto *Ctx = static_cast<OpenCLProgramContext *>(m_ctx);
+      if (Ctx->needsDivergentBarrierHandling())
         m_hasLocalSize = true;
     }
-    else if (funcName.equals(GET_WORK_DIM))
-    {
-        m_hasWorkDim = true;
+  } else {
+    if (m_hasGroupID) {
+      implicitArgs.push_back(ImplicitArg::R0);
+    } else if (m_hasLocalThreadID) {
+      implicitArgs.push_back(ImplicitArg::R0);
     }
-    else if (funcName.equals(GET_NUM_GROUPS))
-    {
-        m_hasNumGroups = true;
+    if (m_hasGlobalOffset && RequirePayloadHeader) {
+      implicitArgs.push_back(PayloadHeaderType);
     }
-    else if (funcName.equals(GET_ENQUEUED_LOCAL_SIZE)) {
-        m_hasEnqueuedLocalSize = true;
-    }
-    else if (funcName.equals(GET_STAGE_IN_GRID_ORIGIN)) {
-        m_hasStageInGridOrigin = true;
-    }
-    else if (funcName.equals(GET_STAGE_IN_GRID_SIZE)) {
-        m_hasStageInGridSize = true;
-    }
+  }
+  if (m_hasGlobalOffset && !RequirePayloadHeader) {
+    implicitArgs.push_back(PayloadHeaderType);
+  }
+  if (m_hasWorkDim) {
+    implicitArgs.push_back(ImplicitArg::WORK_DIM);
+  }
+  if (m_hasNumGroups) {
+    implicitArgs.push_back(ImplicitArg::NUM_GROUPS);
+  }
+  if (m_hasGlobalSize) {
+    implicitArgs.push_back(ImplicitArg::GLOBAL_SIZE);
+  }
+  if (m_hasLocalSize) {
+    implicitArgs.push_back(ImplicitArg::LOCAL_SIZE);
+  }
+  if (m_hasLocalID) {
+    implicitArgs.push_back(ImplicitArg::LOCAL_ID_X);
+    implicitArgs.push_back(ImplicitArg::LOCAL_ID_Y);
+    implicitArgs.push_back(ImplicitArg::LOCAL_ID_Z);
+  }
+  if (m_hasEnqueuedLocalSize) {
+    implicitArgs.push_back(ImplicitArg::ENQUEUED_LOCAL_WORK_SIZE);
+  }
+  if (m_hasStageInGridOrigin) {
+    implicitArgs.push_back(ImplicitArg::STAGE_IN_GRID_ORIGIN);
+  }
+  if (m_hasStageInGridSize) {
+    implicitArgs.push_back(ImplicitArg::STAGE_IN_GRID_SIZE);
+  }
+  if (m_hasSyncBuffer) {
+    implicitArgs.push_back(ImplicitArg::SYNC_BUFFER);
+  }
+  if (m_hasAssertBuffer) {
+    implicitArgs.push_back(ImplicitArg::ASSERT_BUFFER_POINTER);
+  }
+  if (m_hasRegionGroupSize) {
+    implicitArgs.push_back(ImplicitArg::REGION_GROUP_SIZE);
+  }
+  if (m_hasRegionGroupWGCount) {
+    implicitArgs.push_back(ImplicitArg::REGION_GROUP_WG_COUNT);
+  }
+  if (m_hasRegionGroupBarrierBuffer) {
+    implicitArgs.push_back(ImplicitArg::REGION_GROUP_BARRIER_BUFFER);
+  }
+
+  // Create the metadata representing the implicit args needed by this function
+  ImplicitArgs::addImplicitArgs(F, implicitArgs, m_pMDUtils, m_ctx->getModuleMetaData());
+
+  return true;
 }
+
+void WIFuncsAnalysis::visitCallInst(CallInst &CI) {
+  Function *F = CI.getCalledFunction();
+
+  if (CI.isIndirectCall() || (F && F->hasFnAttribute("visaStackCall"))) {
+    m_hasStackCalls = true;
+    return;
+  }
+  if (F == nullptr) {
+    return;
+  }
+
+  // Check for OpenCL WI function calls
+  StringRef funcName = F->getName();
+  if (funcName == GET_LOCAL_ID_X || funcName == GET_LOCAL_ID_Y || funcName == GET_LOCAL_ID_Z) {
+    m_hasLocalID = true;
+  } else if (funcName == GET_GROUP_ID) {
+    m_hasGroupID = true;
+  } else if (funcName == GET_LOCAL_THREAD_ID) {
+    m_hasLocalThreadID = true;
+  } else if (funcName == WIFuncsAnalysis::GET_GLOBAL_OFFSET) {
+    m_hasGlobalOffset = true;
+  } else if (funcName == GET_GLOBAL_SIZE) {
+    m_hasGlobalSize = true;
+  } else if (funcName == GET_LOCAL_SIZE) {
+    m_hasLocalSize = true;
+  } else if (funcName == GET_WORK_DIM) {
+    m_hasWorkDim = true;
+  } else if (funcName == GET_NUM_GROUPS) {
+    m_hasNumGroups = true;
+  } else if (funcName == GET_ENQUEUED_LOCAL_SIZE) {
+    m_hasEnqueuedLocalSize = true;
+  } else if (funcName == GET_STAGE_IN_GRID_ORIGIN) {
+    m_hasStageInGridOrigin = true;
+  } else if (funcName == GET_STAGE_IN_GRID_SIZE) {
+    m_hasStageInGridSize = true;
+  } else if (funcName == GET_SYNC_BUFFER) {
+    m_hasSyncBuffer = true;
+  } else if (funcName == GET_ASSERT_BUFFER) {
+    m_hasAssertBuffer = true;
+  } else if (funcName == GET_REGION_GROUP_SIZE) {
+    m_hasRegionGroupSize = true;
+  } else if (funcName == GET_REGION_GROUP_WG_COUNT) {
+    m_hasRegionGroupWGCount = true;
+  } else if (funcName == GET_REGION_GROUP_BARRIER_BUFFER) {
+    m_hasRegionGroupBarrierBuffer = true;
+  }
+}
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses WIFuncsAnalysisNPM::run(Module &M, ModuleAnalysisManager &AM) {
+  auto &MDU = AM.getResult<MetaDataUtilsAnalysis>(M);
+  bool changed = WIFuncsAnalysis().run(M, MDU.MdUtils, AM.getResult<CodeGenContextAnalysis>(M).Ctx);
+  return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+}
+#endif // LLVM_VERSION_MAJOR >= 16

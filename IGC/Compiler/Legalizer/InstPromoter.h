@@ -1,97 +1,89 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2025 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
-
-// vim:ts=2:sw=2:et:
+============================= end_copyright_notice ===========================*/
 
 #ifndef LEGALIZER_INSTPROMOTER_H
 #define LEGALIZER_INSTPROMOTER_H
 
 #include "TypeLegalizer.h"
 #include "common/LLVMWarningsPush.hpp"
-#include "llvmWrapper/IR/InstVisitor.h"
+#include "llvm/IR/InstVisitor.h"
 #include "common/LLVMWarningsPop.hpp"
+#include <optional>
 
 namespace IGC {
 
-    namespace Legalizer {
+namespace Legalizer {
 
-        class InstPromoter : public InstVisitor<InstPromoter, bool> {
-            friend class InstVisitor<InstPromoter, bool>;
+class InstPromoter : public InstVisitor<InstPromoter, bool> {
+  friend class InstVisitor<InstPromoter, bool>;
 
-            TypeLegalizer* TL;
-            BuilderType* IRB;
+  TypeLegalizer *TL;
+  BuilderType *IRB;
 
-            Value* Promoted;
+  Value *Promoted = nullptr;
 
-        public:
-            InstPromoter(TypeLegalizer* L, BuilderType* B) : TL(L), IRB(B) {}
+public:
+  InstPromoter(TypeLegalizer *L, BuilderType *B) : TL(L), IRB(B) {}
 
-            bool promote(Instruction* I);
+  bool promote(Instruction *I);
 
-        private:
-            /// Helpers
-            const char* getSuffix() const { return TL->getSuffix(Promote); }
+private:
+  /// Helpers
+  const char *getSuffix() const { return TL->getSuffix(Promote); }
+  Value *getSinglePromotedValueIfExist(Value *OriginalValue);
+  Type *getSinglePromotedTypeIfExist(Type *OriginalType);
+  std::pair<Value *, Type *> preparePromotedIntrinsicInst(IntrinsicInst &I,
+                                                          std::optional<Instruction::CastOps> ArgExt = std::nullopt);
+  bool promoteIntExt(CastInst &I);
 
-        private:
-            // By default, capture all missing instructions!
-            bool visitInstruction(Instruction& I);
+private:
+  // By default, capture all missing instructions!
+  bool visitInstruction(Instruction &I);
 
-            /// Terminator instructions
-            ///
+  /// Terminator instructions
+  ///
 
-            bool visitTerminatorInst(IGCLLVM::TerminatorInst& I);
+  bool visitTerminatorInst(IGCLLVM::TerminatorInst &I);
 
-            /// Standard binary operators
-            ///
-            bool visitSelectInst(SelectInst& I);
+  /// Standard binary operators
+  ///
+  bool visitSelectInst(SelectInst &I);
 
-            bool visitICmpInst(ICmpInst& I);
+  bool visitICmpInst(ICmpInst &I);
 
-            bool visitBinaryOperator(BinaryOperator& I);
+  bool visitBinaryOperator(BinaryOperator &I);
 
-            /// Memory operators
-            ///
+  /// Memory operators
+  ///
 
-            bool visitLoadInst(LoadInst& I);
-            bool visitStoreInst(StoreInst& I);
+  bool visitAllocaInst(AllocaInst &I);
+  bool visitLoadInst(LoadInst &I);
+  bool visitStoreInst(StoreInst &I);
 
-            /// Cast operators
+  /// Cast operators
 
-            bool visitTruncInst(TruncInst& I);
-            bool visitZExtInst(ZExtInst& I);
-            bool visitBitCastInst(BitCastInst& I);
+  bool visitTruncInst(TruncInst &I);
+  bool visitSExtInst(SExtInst &I);
+  bool visitZExtInst(ZExtInst &I);
+  bool visitBitCastInst(BitCastInst &I);
+  bool visitPtrToIntInst(PtrToIntInst &I);
 
-            /// Other operators
+  /// Other operators
 
-            bool visitGenIntrinsicInst(GenIntrinsicInst& I);
-            bool visitCallInst(CallInst& I);
-        };
+  bool visitExtractElementInst(ExtractElementInst &I);
+  bool visitInsertElementInst(InsertElementInst &I);
+  bool visitGenIntrinsicInst(GenIntrinsicInst &I);
+  bool visitLLVMIntrinsicInst(IntrinsicInst &I);
+  bool visitCallInst(CallInst &I);
+};
 
-    } // End Legalizer namespace
+} // namespace Legalizer
 
-} // End IGC namespace
+} // namespace IGC
 
 #endif // LEGALIZER_INSTPROMOTER_H

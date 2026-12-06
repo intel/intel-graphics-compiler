@@ -1,28 +1,10 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+============================= end_copyright_notice ===========================*/
 
 #include "Compiler/Optimizer/OpenCLPasses/UndefinedReferences/UndefinedReferencesPass.hpp"
 #include "Compiler/IGCPassSupport.h"
@@ -31,8 +13,11 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Function.h>
+#include <llvm/Support/Regex.h>
 #include "common/LLVMWarningsPop.hpp"
 #include "GenISAIntrinsics/GenIntrinsics.h"
+
+#include "Compiler/Optimizer/OpenCLPasses/BufferBoundsChecking/BufferBoundsCheckingPatcher.hpp"
 
 using namespace llvm;
 using namespace IGC;
@@ -42,14 +27,19 @@ using namespace IGC;
 #define PASS_DESCRIPTION "Emit linker warnings to user"
 #define PASS_CFG_ONLY false
 #define PASS_ANALYSIS true
-IGC_INITIALIZE_PASS_BEGIN(UndefinedReferencesPass, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
-IGC_INITIALIZE_PASS_END(UndefinedReferencesPass, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
+IGC_INITIALIZE_PASS_BEGIN(UndefinedReferencesPassLPM, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
+IGC_INITIALIZE_PASS_END(UndefinedReferencesPassLPM, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
 
-char UndefinedReferencesPass::ID = 0;
+char UndefinedReferencesPassLPM::ID = 0;
 
-UndefinedReferencesPass::UndefinedReferencesPass() : ModulePass(ID)
-{
-    initializeUndefinedReferencesPassPass(*PassRegistry::getPassRegistry());
+UndefinedReferencesPassLPM::UndefinedReferencesPassLPM() : ModulePass(ID) {
+  initializeUndefinedReferencesPassLPMPass(*PassRegistry::getPassRegistry());
+}
+
+static void ReportUndefinedReference(CodeGenContext *CGC, StringRef name, Value *ctx) {
+  std::string message;
+  message += "undefined reference to `" + name.str() + "'";
+  CGC->EmitError(message.c_str(), ctx);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -60,81 +50,63 @@ UndefinedReferencesPass::UndefinedReferencesPass() : ModulePass(ID)
 // for LLVM since a declaration in LLVM IR is perfectly valid, it does not make
 // sense to check for any remaining undefined references.  Call this function
 // after linking to determine this.  A true return value indicates there are
-// undefined references and errorMessage will be appended with the appropriate
-// information.
+// undefined references, the errors will be reported to CodeGenContext as they
+// are detected.
 //
-static bool ExistUndefinedReferencesInModule(Module& module, std::string& errorMessage)
-{
-    raw_string_ostream strStream(errorMessage);
-    bool foundUndef = false;
+static bool ExistUndefinedReferencesInModule(Module &module, CodeGenContext *CGC) {
+  bool foundUndef = false;
 
-    std::string msg = "undefined reference to `";
+  Module::global_iterator GVarIter = module.global_begin();
+  for (; GVarIter != module.global_end();) {
+    GlobalVariable *pGVar = &(*GVarIter);
 
-    Module::global_iterator GVarIter = module.global_begin();
-    for (; GVarIter != module.global_end();)
-    {
-        GlobalVariable* pGVar = &(*GVarIter);
-        if (pGVar->isDeclaration() && pGVar->hasNUsesOrMore(1))
-        {
-            strStream << msg << GVarIter->getName().str() << "'\n";
-            foundUndef = true;
-        }
+    // Increment the iterator before attempting to remove a global variable
+    GVarIter++;
 
-        // Increment the iterator before attempting to remove a global variable
-        GVarIter++;
-
-        if ((pGVar->hasAtLeastLocalUnnamedAddr() == false) &&
-            (pGVar->hasExternalLinkage() || pGVar->hasCommonLinkage()))
-        {
-            continue;
-        }
-
-        if (!pGVar->isDeclaration() && pGVar->use_empty())
-        {
-            // Remove the declaration
-            pGVar->eraseFromParent();
-        }
+    if ((pGVar->hasAtLeastLocalUnnamedAddr() == false || pGVar->hasNUsesOrMore(1)) &&
+        (pGVar->hasExternalLinkage() || pGVar->hasCommonLinkage())) {
+      continue;
     }
 
-    for (auto& F : module)
-    {
-        if (F.isDeclaration() && !F.isIntrinsic() && !GenISAIntrinsic::isIntrinsic(&F) && F.hasNUsesOrMore(1))
-        {
-            StringRef funcName = F.getName();
-            if (!funcName.startswith("__builtin_IB") && funcName != "printf" &&
-                !funcName.startswith("__igcbuiltin_") &&
-                !funcName.startswith("__translate_sampler_initializer"))
-            {
-                if (F.hasFnAttribute("referenced-indirectly"))
-                {
-                    F.addFnAttr("visaStackCall");
-                    F.addFnAttr("IndirectlyCalled");
-                    F.setLinkage(GlobalValue::ExternalLinkage);
-                    continue;
-                }
-                strStream << msg << funcName << "()'\n";
-                foundUndef = true;
-            }
-        }
+    if (pGVar->isDeclaration() && pGVar->hasNUsesOrMore(1)) {
+      ReportUndefinedReference(CGC, pGVar->getName(), pGVar);
+      foundUndef = true;
     }
 
-    strStream.flush();
+    if (!pGVar->isDeclaration() && pGVar->use_empty()) {
+      // Remove the declaration
+      pGVar->eraseFromParent();
+    }
+  }
 
-    return foundUndef;
+  for (auto &F : module) {
+    if (F.isDeclaration() && !F.isIntrinsic() && !GenISAIntrinsic::isIntrinsic(&F) && F.hasNUsesOrMore(1)) {
+      StringRef funcName = F.getName();
+      if (!IGCLLVM::starts_with(funcName, "__builtin_IB") && funcName != "printf" &&
+          !Regex("^_Z[0-9]+__builtin_bf16").match(funcName) && !IGCLLVM::starts_with(funcName, "__igcbuiltin_") &&
+          !IGCLLVM::starts_with(funcName, "__translate_sampler_initializer") &&
+          !IGCLLVM::starts_with(funcName, "_Z20__spirv_SampledImage") &&
+          !IGCLLVM::starts_with(funcName, "_Z21__spirv_VmeImageINTEL") &&
+          funcName != BufferBoundsCheckingPatcher::BUFFER_SIZE_PLACEHOLDER_FUNCTION_NAME &&
+          !F.hasFnAttribute("referenced-indirectly")) {
+        ReportUndefinedReference(CGC, funcName, &F);
+        foundUndef = true;
+      }
+    }
+  }
+  return foundUndef;
 }
 
-bool UndefinedReferencesPass::runOnModule(Module& M)
-{
-    // At this point all references should have been linked to definitions, any
-    // undefined references should generate errors.
-    std::string errorMessage;
-    if (ExistUndefinedReferencesInModule(M, errorMessage))
-    {
-        if (!errorMessage.empty())
-        {
-            getAnalysis<CodeGenContextWrapper>().getCodeGenContext()->EmitError(errorMessage.c_str());
-        }
-    }
-
-    return false;
+bool UndefinedReferencesPass::run(Module &M, CodeGenContext *pCtx) {
+  // At this point all references should have been linked to definitions, any
+  // undefined references should generate errors.
+  ExistUndefinedReferencesInModule(M, pCtx);
+  return false;
 }
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses UndefinedReferencesPassNPM::run(Module &M, ModuleAnalysisManager &AM) {
+  bool changed = UndefinedReferencesPass().run(M, AM.getResult<CodeGenContextAnalysis>(M).Ctx);
+  return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+}
+#endif // LLVM_VERSION_MAJOR >= 16

@@ -1,895 +1,362 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
-
-#include "include/BiF_Definitions.cl"
+#include "include/BiF_Definitions.h"
 #include "../Headers/spirv.h"
 
-#define RT_POS 0
-#define RT_NEG 1
-#define RT_Z   2
-#define RT_NE  3
-
-static ulong OVERLOADABLE sat_ulong(half _T, ulong _R);
-#if defined(cl_khr_fp64)
-INLINE float __intel_convert_float_rtp_rtn(double a, uint direction);
-#endif
-
-#if defined(cl_khr_fp16)
-
 /* Helper Functions from IBiF_Conversions.cl */
-#ifdef __IGC_BUILD__
-// Helper function for conversions with saturation
-static ushort OVERLOADABLE sat_ushort(half _T, ushort _R)
-{
-  return __builtin_spirv_OpenCL_select_i16_i16_i16(_R, (ushort)0, __builtin_spirv_OpConvertFToU_i16_f16((_T < (half)0) | __builtin_spirv_OpIsNan_f16(_T)));
-}
-#endif
-
-#ifdef __IGC_BUILD__
-// Helper function for conversions with saturation
-static uint OVERLOADABLE sat_uint(half _T, uint _R)
-{
-  return __builtin_spirv_OpenCL_select_i32_i32_i32(_R, (uint)0, __builtin_spirv_OpConvertFToU_i32_f16((_T < (half)0) | __builtin_spirv_OpIsNan_f16(_T)));
-}
-#endif
-
-static ulong OVERLOADABLE sat_ulong(half _T, ulong _R)
-{
-  return __builtin_spirv_OpenCL_select_i64_i64_i64(_R, (ulong)0, __builtin_spirv_OpConvertFToU_i64_f16((_T < (half)0) | __builtin_spirv_OpIsNan_f16(_T)));
-}
-
-#ifdef __IGC_BUILD__
-// Helper function for conversions with saturation
-static uchar clamp_sat_uchar(half _T, uchar _R)
-{
-  _R = __builtin_spirv_OpenCL_select_i8_i8_i8(_R, (uchar)0, __builtin_spirv_OpConvertFToU_i8_f16(_T < (half)0));
-  _R = __builtin_spirv_OpenCL_select_i8_i8_i8(_R, (uchar)UCHAR_MAX, __builtin_spirv_OpConvertFToU_i8_f16(_T > (half)UCHAR_MAX));
-  _R = __builtin_spirv_OpenCL_select_i8_i8_i8(_R, (uchar)0 , __builtin_spirv_OpConvertFToU_i8_f16(__builtin_spirv_OpIsNan_f16(_T)));
-  return _R;
-}
-#endif
-
-#ifdef __IGC_BUILD__
-// Helper function for conversions with saturation
-static char clamp_sat_char(half _T, char _R)
-{
-  _R = __builtin_spirv_OpenCL_select_i8_i8_i8(_R, (char)CHAR_MIN, __builtin_spirv_OpConvertFToS_i8_f16(_T < (half)CHAR_MIN));
-  _R = __builtin_spirv_OpenCL_select_i8_i8_i8(_R, (char)CHAR_MAX, __builtin_spirv_OpConvertFToS_i8_f16(_T > (half)CHAR_MAX));
-  _R = __builtin_spirv_OpenCL_select_i8_i8_i8(_R, (char)0 , __builtin_spirv_OpConvertFToS_i8_f16(__builtin_spirv_OpIsNan_f16(_T)));
-  return _R;
-}
-#endif
-
-#ifdef __IGC_BUILD__
-// Helper function for conversions with saturation
-static short clamp_sat_short(half _T, short _R)
-{
-  _R = __builtin_spirv_OpenCL_select_i16_i16_i16(_R, (short)SHRT_MIN, __builtin_spirv_OpConvertFToS_i16_f16(_T < (half)SHRT_MIN));
-  _R = __builtin_spirv_OpenCL_select_i16_i16_i16(_R, (short)SHRT_MAX, __builtin_spirv_OpConvertFToS_i16_f16(_T > (half)SHRT_MAX));
-  _R = __builtin_spirv_OpenCL_select_i16_i16_i16(_R, (short)0 , __builtin_spirv_OpConvertFToS_i16_f16(__builtin_spirv_OpIsNan_f16(_T)));
-  return _R;
-}
-#endif
-
-#ifdef __IGC_BUILD__
-// Helper function for conversions with saturation
-static int clamp_sat_int(half _T, int _R)
-{
-  _R = __builtin_spirv_OpenCL_select_i32_i32_i32(_R, (int)INT_MIN, __builtin_spirv_OpConvertFToS_i32_f16(_T < (half)INT_MIN));
-  _R = __builtin_spirv_OpenCL_select_i32_i32_i32(_R, (int)INT_MAX, __builtin_spirv_OpConvertFToS_i32_f16(_T > (half)INT_MAX));
-  _R = __builtin_spirv_OpenCL_select_i32_i32_i32(_R, (int)0 , __builtin_spirv_OpConvertFToS_i32_f16(__builtin_spirv_OpIsNan_f16(_T)));
-  return _R;
-}
-#endif
 
 #ifdef __IGC_BUILD__
 #define UCHAR_MIN ((uchar)0)
 #define USHRT_MIN ((ushort)0)
-#define UINT_MIN  ((uint)0)
+#define UINT_MIN ((uint)0)
 #define ULONG_MIN ((ulong)0)
 // Helper function for conversions with saturation
-#define SAT_CLAMP_HELPER_SIGN(TO, FROM, TONAME, TOA, INTTYPE, FROMA)        \
-static TO clamp_sat_##TO##_##FROM(TO _R, FROM _T)                           \
-{                                                                           \
-  _R = __builtin_spirv_OpenCL_select_##TOA##_##TOA##_##INTTYPE(_R, (TO)TONAME##_MIN, __builtin_spirv_OpConvertFToS##_##FROMA##_##TOA(_T < (FROM)TONAME##_MIN));  \
-  _R = __builtin_spirv_OpenCL_select_##TOA##_##TOA##_##INTTYPE(_R, (TO)TONAME##_MAX, __builtin_spirv_OpConvertFToS##_##FROMA##_##TOA(_T > (FROM)TONAME##_MAX));  \
-  _R = __builtin_spirv_OpenCL_select_##TOA##_##TOA##_##INTTYPE(_R, (TO)0, __builtin_spirv_OpConvertFToS##_##FROMA##_##TOA(__builtin_spirv_OpIsNan##_##TOA(_T))); \
-  return _R;                                                                \
-}
+#define SAT_CLAMP(TO, TONAME, FROM, FROM_MNGL)                                                                         \
+  static TO __clamp_sat_##TO##_##FROM(FROM _T) {                                                                       \
+    /* Produce 0 for NaN values */                                                                                     \
+    FROM NaNClamp = __spirv_IsNan(_T) ? 0 : _T;                                                                        \
+    FROM MinClamp = __spirv_ocl_fmax(NaNClamp, (FROM)TONAME##_MIN);                                                    \
+    return (TO)__spirv_ocl_fmin(MinClamp, (FROM)TONAME##_MAX);                                                         \
+  }
+// We would love to use fmin/fmax clamping logic for all cases, as it yields
+// better ISA. However, for some int <-> FP type pairs, IMAX value 2^n - 1
+// cannot be represented exactly in the target FP type (never an issue for even
+// IMIN values). When we clamp to IMAX, the backwards conversion to such int
+// type will yield IMAX + 1 and result in integer overflow, which is
+// technically UB for runtime values and practically - for compile-time known
+// constants. Move the upper limit clamping to int type's realm for such cases.
+#define SAT_CLAMP_INEXACT_MAX(TO, TONAME, FROM, FROM_MNGL)                                                             \
+  static TO __clamp_sat_##TO##_##FROM(FROM _T) {                                                                       \
+    FROM NaNClamp = __spirv_IsNan(_T) ? 0 : _T;                                                                        \
+    FROM MinClamp = __spirv_ocl_fmax(NaNClamp, (FROM)TONAME##_MIN);                                                    \
+    return MinClamp >= (FROM)TONAME##_MAX ? TONAME##_MAX : (TO)MinClamp;                                               \
+  }
+// If 'TO' int type limits include 'FROM' FP type normal limits, only INF
+// checks are needed. We need direct comparison to INF to account for
+// compile-time known constant values - with these, LLVM InstSimplifier will
+// view integer min/max conversions to "lesser" FP type as invalid, resulting
+// in UB.
+// TODO: This is but a workaround for LLVM language limitation, because our HW
+// min/max instructions handle infinity values just fine. Should any negative
+// effects on performance be observed, consider re-implementing the convert_sat
+// builtins as intrinsic calls (llvm.fpto*i.sat or synonymic GenISA intrinsics)
+// similarly to fmin/fmax.
+#define SAT_CLAMP_INF_ONLY_SIGNED(TO, TONAME, FROM, FROM_MNGL)                                                         \
+  static TO __clamp_sat_##TO##_##FROM(FROM _T) {                                                                       \
+    FROM NaNClamp = __spirv_IsNan(_T) ? 0 : _T;                                                                        \
+    TO MinClamp = _T == (FROM) - INFINITY ? TONAME##_MIN : (TO)NaNClamp;                                               \
+    return _T == (FROM)INFINITY ? TONAME##_MAX : MinClamp;                                                             \
+  }
+#define SAT_CLAMP_INF_ONLY_UNSIGNED(TO, TONAME, FROM, FROM_MNGL)                                                       \
+  static TO __clamp_sat_##TO##_##FROM(FROM _T) {                                                                       \
+    FROM NaNClamp = __spirv_IsNan(_T) ? 0 : _T;                                                                        \
+    /* For unsigned, we still need a regular check of lower limit*/                                                    \
+    TO MinClamp = (TO)__spirv_ocl_fmax(NaNClamp, 0);                                                                   \
+    return _T == (FROM)INFINITY ? TONAME##_MAX : MinClamp;                                                             \
+  }
 
-#define SAT_CLAMP_HELPER_UNSIGNED(TO, FROM, TONAME, TOA, INTTYPE, FROMA)    \
-static TO clamp_sat_##TO##_##FROM(TO _R, FROM _T)                           \
-{                                                                           \
-  _R = __builtin_spirv_OpenCL_select_##TOA##_##TOA##_##INTTYPE(_R, (TO)TONAME##_MIN, __builtin_spirv_OpConvertFToU##_##FROMA##_##TOA(_T < (FROM)TONAME##_MIN));  \
-  _R = __builtin_spirv_OpenCL_select_##TOA##_##TOA##_##INTTYPE(_R, (TO)TONAME##_MAX, __builtin_spirv_OpConvertFToU##_##FROMA##_##TOA(_T > (FROM)TONAME##_MAX));  \
-  _R = __builtin_spirv_OpenCL_select_##TOA##_##TOA##_##INTTYPE(_R, (TO)0, __builtin_spirv_OpConvertFToU##_##FROMA##_##TOA(__builtin_spirv_OpIsNan##_##TOA(_T))); \
-  return _R;                                                                \
-}
+// Half - normal limits are [-65504, 65504]
+#if defined(cl_khr_fp16)
+SAT_CLAMP(uchar, UCHAR, half, f16)
+SAT_CLAMP_INF_ONLY_UNSIGNED(ushort, USHRT, half, f16)
+SAT_CLAMP_INF_ONLY_UNSIGNED(uint, UINT, half, f16)
+SAT_CLAMP_INF_ONLY_UNSIGNED(ulong, ULONG, half, f16)
+SAT_CLAMP(char, CHAR, half, f16)
+SAT_CLAMP_INEXACT_MAX(short, SHRT, half, f16)
+SAT_CLAMP_INF_ONLY_SIGNED(int, INT, half, f16)
+SAT_CLAMP_INF_ONLY_SIGNED(long, LONG, half, f16)
+#endif // defined(cl_khr_fp16)
+// Float - normal limits are approx. [-3.4e+38, 3.4e+38] - exceeds all ints
+SAT_CLAMP(uchar, UCHAR, float, f32)
+SAT_CLAMP(ushort, USHRT, float, f32)
+SAT_CLAMP(uint, UINT, float, f32)
+SAT_CLAMP_INEXACT_MAX(ulong, ULONG, float, f32)
+SAT_CLAMP(char, CHAR, float, f32)
+SAT_CLAMP(short, SHRT, float, f32)
+SAT_CLAMP(int, INT, float, f32)
+SAT_CLAMP_INEXACT_MAX(long, LONG, float, f32)
+// Double - normal limmits are approx. [-1.8e+308, 1.8e+308]
 #if defined(cl_khr_fp64)
-SAT_CLAMP_HELPER_UNSIGNED(uchar, double, UCHAR, f64, i64, i8)
-SAT_CLAMP_HELPER_UNSIGNED(ushort, double, USHRT, f64, i64, i16)
-SAT_CLAMP_HELPER_UNSIGNED(uint, double, UINT, f64, i64, i32)
-SAT_CLAMP_HELPER_SIGN(char, double, CHAR, f64, i64, i8)
-SAT_CLAMP_HELPER_SIGN(short, double, SHRT, f64, i64, i16)
-SAT_CLAMP_HELPER_SIGN(int, double, INT, f64, i64, i32)
+SAT_CLAMP(uchar, UCHAR, double, f64)
+SAT_CLAMP(ushort, USHRT, double, f64)
+SAT_CLAMP(uint, UINT, double, f64)
+SAT_CLAMP_INEXACT_MAX(ulong, ULONG, double, f64)
+SAT_CLAMP(char, CHAR, double, f64)
+SAT_CLAMP(short, SHRT, double, f64)
+SAT_CLAMP(int, INT, double, f64)
+SAT_CLAMP_INEXACT_MAX(long, LONG, double, f64)
+#endif // defined(cl_khr_fp64)
 
-#endif //defined(cl_khr_fp64)
-#endif
-#endif
+#endif //__IGC_BUILD__
 
 static float convertUItoFP32(ulong value, char roundingMode, bool s);
 static float convertSItoFP32(long value, char roundingMode);
 
+// Conversion Instructions
 
- // Conversion Instructions
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar(half FloatValue) { return FloatValue; }
 
-uchar  __builtin_spirv_OpConvertFToU_i8_f16(half FloatValue)
-{
-    return FloatValue;
-}
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort(half FloatValue) { return FloatValue; }
 
-ushort __builtin_spirv_OpConvertFToU_i16_f16(half FloatValue)
-{
-    return FloatValue;
-}
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint(half FloatValue) { return FloatValue; }
 
-uint   __builtin_spirv_OpConvertFToU_i32_f16(half FloatValue)
-{
-    return FloatValue;
-}
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong(half FloatValue) { return FloatValue; }
 
-ulong  __builtin_spirv_OpConvertFToU_i64_f16(half FloatValue)
-{
-    return FloatValue;
-}
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar(float FloatValue) { return (uchar)FloatValue; }
 
-uchar  __builtin_spirv_OpConvertFToU_i8_f32(float FloatValue)
-{
-    return (uchar)FloatValue;
-}
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort(float FloatValue) { return (ushort)FloatValue; }
 
-ushort __builtin_spirv_OpConvertFToU_i16_f32(float FloatValue)
-{
-    return (ushort)FloatValue;
-}
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint(float FloatValue) { return (uint)FloatValue; }
 
-uint   __builtin_spirv_OpConvertFToU_i32_f32(float FloatValue)
-{
-    return (uint)FloatValue;
-}
-
-ulong  __builtin_spirv_OpConvertFToU_i64_f32(float FloatValue)
-{
-    float FC0 = __builtin_spirv_OpenCL_ldexp_f32_i32(1.0f, -32);
-    float FC1 = __builtin_spirv_OpenCL_ldexp_f32_i32(-1.0f, 32);
-    float HiF = __builtin_spirv_OpenCL_trunc_f32(FloatValue * FC0);
-    float LoF = __builtin_spirv_OpenCL_fma_f32_f32_f32(HiF, FC1, FloatValue);
-    ulong answer = 0;
-    answer = (((uint)HiF | answer) << 32) | ((uint)LoF | answer);
-    return answer;
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong(float FloatValue) {
+  float FC0 = __spirv_ocl_ldexp(1.0f, -32);
+  float FC1 = __spirv_ocl_ldexp(-1.0f, 32);
+  float HiF = __spirv_ocl_trunc(FloatValue * FC0);
+  float LoF = __spirv_ocl_fma(HiF, FC1, FloatValue);
+  ulong answer = 0;
+  answer = (((uint)HiF | answer) << 32) | ((uint)LoF | answer);
+  return answer;
 }
 
 #if defined(cl_khr_fp64)
 
-uchar  __builtin_spirv_OpConvertFToU_i8_f64(double FloatValue)
-{
-    return FloatValue;
-}
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar(double FloatValue) { return FloatValue; }
 
-ushort __builtin_spirv_OpConvertFToU_i16_f64(double FloatValue)
-{
-    return FloatValue;
-}
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort(double FloatValue) { return FloatValue; }
 
-uint   __builtin_spirv_OpConvertFToU_i32_f64(double FloatValue)
-{
-    return FloatValue;
-}
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint(double FloatValue) { return FloatValue; }
 
-ulong  __builtin_spirv_OpConvertFToU_i64_f64(double FloatValue)
-{
-    return FloatValue;
-}
-
-#endif //defined(cl_khr_fp64)
-
-char  __builtin_spirv_OpConvertFToS_i8_f16(half FloatValue)
-{
-    return FloatValue;
-}
-
-short __builtin_spirv_OpConvertFToS_i16_f16(half FloatValue)
-{
-    return FloatValue;
-}
-
-int   __builtin_spirv_OpConvertFToS_i32_f16(half FloatValue)
-{
-    return FloatValue;
-}
-
-long  __builtin_spirv_OpConvertFToS_i64_f16(half FloatValue)
-{
-    return FloatValue;
-}
-
-char  __builtin_spirv_OpConvertFToS_i8_f32(float FloatValue)
-{
-    return (char)FloatValue;
-}
-
-short __builtin_spirv_OpConvertFToS_i16_f32(float FloatValue)
-{
-    return (short)FloatValue;
-}
-
-int   __builtin_spirv_OpConvertFToS_i32_f32(float FloatValue)
-{
-    return (int)FloatValue;
-}
-
-long  __builtin_spirv_OpConvertFToS_i64_f32(float FloatValue)
-{
-    float abs_value = __builtin_spirv_OpenCL_fabs_f32(FloatValue);
-    if (abs_value < 1.0f) //for small numbers and denormals
-    {
-        return (long)0;
-    }
-    uint sign = as_uint(as_int(FloatValue) >> 31);
-    float FC0 = __builtin_spirv_OpenCL_ldexp_f32_i32(1.0f, -32);
-    float FC1 = __builtin_spirv_OpenCL_ldexp_f32_i32(-1.0f, 32);
-    float HiF = __builtin_spirv_OpenCL_trunc_f32(abs_value * FC0);
-    float LoF = __builtin_spirv_OpenCL_fma_f32_f32_f32(HiF, FC1, abs_value);
-    uint Hi = (uint)HiF ^ sign;
-    uint Lo = (uint)LoF ^ sign;
-    uint Lo_new = Lo - sign;
-    if (sign == -1 && Lo == -1)
-    {
-        Hi = Hi + 1;
-    }
-    return as_long(((ulong)Hi << 32) | (ulong)Lo_new);
-}
-
-#if defined(cl_khr_fp64)
-
-char  __builtin_spirv_OpConvertFToS_i8_f64(double FloatValue)
-{
-    return FloatValue;
-}
-
-short __builtin_spirv_OpConvertFToS_i16_f64(double FloatValue)
-{
-    return FloatValue;
-}
-
-int   __builtin_spirv_OpConvertFToS_i32_f64(double FloatValue)
-{
-    return FloatValue;
-}
-
-long  __builtin_spirv_OpConvertFToS_i64_f64(double FloatValue)
-{
-    return FloatValue;
-}
-
-#endif //defined(cl_khr_fp64)
-
-half   __builtin_spirv_OpConvertSToF_f16_i8(char SignedValue)
-{
-    return SignedValue;
-}
-
-float  __builtin_spirv_OpConvertSToF_f32_i8(char SignedValue)
-{
-    return (float)SignedValue;
-}
-
-half   __builtin_spirv_OpConvertSToF_f16_i16(short SignedValue)
-{
-    return SignedValue;
-}
-
-float  __builtin_spirv_OpConvertSToF_f32_i16(short SignedValue)
-{
-    return (float)SignedValue;
-}
-
-half   __builtin_spirv_OpConvertSToF_f16_i32(int SignedValue)
-{
-    return SignedValue;
-}
-
-float  __builtin_spirv_OpConvertSToF_f32_i32(int SignedValue)
-{
-    return (float)SignedValue;
-}
-
-half   __builtin_spirv_OpConvertSToF_f16_i64(long SignedValue)
-{
-    return SignedValue;
-}
-
-float  __builtin_spirv_OpConvertSToF_f32_i64(long SignedValue)
-{
-    return convertSItoFP32(SignedValue, 0);
-}
-
-half   __builtin_spirv_OpConvertUToF_f16_i8(uchar UnsignedValue)
-{
-    return UnsignedValue;
-}
-float  __builtin_spirv_OpConvertUToF_f32_i1(bool BoolValue)
-{
-    return BoolValue ? 1.0 : 0.0;
-}
-
-float  __builtin_spirv_OpConvertUToF_f32_i8(uchar UnsignedValue)
-{
-    return (float)UnsignedValue;
-}
-
-half   __builtin_spirv_OpConvertUToF_f16_i16(ushort UnsignedValue)
-{
-    return UnsignedValue;
-}
-
-float  __builtin_spirv_OpConvertUToF_f32_i16(ushort UnsignedValue)
-{
-    return (float)UnsignedValue;
-}
-
-half   __builtin_spirv_OpConvertUToF_f16_i32(uint UnsignedValue)
-{
-    return UnsignedValue;
-}
-
-float  __builtin_spirv_OpConvertUToF_f32_i32(uint UnsignedValue)
-{
-    return (float)UnsignedValue;
-}
-
-half   __builtin_spirv_OpConvertUToF_f16_i64(ulong UnsignedValue)
-{
-    return UnsignedValue;
-}
-
-float  __builtin_spirv_OpConvertUToF_f32_i64(ulong UnsignedValue)
-{
-    return convertUItoFP32(UnsignedValue, 0, false);
-}
-
-#if defined(cl_khr_fp64)
-
-double __builtin_spirv_OpConvertSToF_f64_i8(char SignedValue)
-{
-    return SignedValue;
-}
-
-double __builtin_spirv_OpConvertSToF_f64_i16(short SignedValue)
-{
-    return SignedValue;
-}
-
-double __builtin_spirv_OpConvertSToF_f64_i32(int SignedValue)
-{
-    return SignedValue;
-}
-
-double __builtin_spirv_OpConvertSToF_f64_i64(long SignedValue)
-{
-    return SignedValue;
-}
-
-double  __builtin_spirv_OpConvertUToF_f64_i1(bool BoolValue)
-{
-    return BoolValue ? 1.0 : 0.0;
-}
-
-double __builtin_spirv_OpConvertUToF_f64_i8(uchar UnsignedValue)
-{
-    return UnsignedValue;
-}
-
-double __builtin_spirv_OpConvertUToF_f64_i16(ushort UnsignedValue)
-{
-    return UnsignedValue;
-}
-
-double __builtin_spirv_OpConvertUToF_f64_i32(uint UnsignedValue)
-{
-    return UnsignedValue;
-}
-
-double __builtin_spirv_OpConvertUToF_f64_i64(ulong UnsignedValue)
-{
-    return UnsignedValue;
-}
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong(double FloatValue) { return FloatValue; }
 
 #endif // defined(cl_khr_fp64)
 
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar(half FloatValue) { return FloatValue; }
 
-uchar  __builtin_spirv_OpUConvert_i8_i8(uchar UnsignedValue)
-{
-    return UnsignedValue;
-}
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort(half FloatValue) { return FloatValue; }
 
-ushort __builtin_spirv_OpUConvert_i16_i8(uchar UnsignedValue)
-{
-    return (ushort)UnsignedValue;
-}
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint(half FloatValue) { return FloatValue; }
 
-uint   __builtin_spirv_OpUConvert_i32_i8(uchar UnsignedValue)
-{
-    return (uint)UnsignedValue;
-}
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong(half FloatValue) { return FloatValue; }
 
-ulong  __builtin_spirv_OpUConvert_i64_i8(uchar UnsignedValue)
-{
-    return (ulong)UnsignedValue;
-}
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar(float FloatValue) { return (char)FloatValue; }
 
-uchar  __builtin_spirv_OpUConvert_i8_i16(ushort UnsignedValue)
-{
-    return (uchar)UnsignedValue;
-}
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort(float FloatValue) { return (short)FloatValue; }
 
-ushort __builtin_spirv_OpUConvert_i16_i16(ushort UnsignedValue)
-{
-    return UnsignedValue;
-}
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint(float FloatValue) { return (int)FloatValue; }
 
-uint   __builtin_spirv_OpUConvert_i32_i16(ushort UnsignedValue)
-{
-    return (uint)UnsignedValue;
-}
-
-ulong  __builtin_spirv_OpUConvert_i64_i16(ushort UnsignedValue)
-{
-    return (ulong)UnsignedValue;
-}
-
-uchar  __builtin_spirv_OpUConvert_i8_i32(uint UnsignedValue)
-{
-    return (uchar)UnsignedValue;
-}
-
-ushort __builtin_spirv_OpUConvert_i16_i32(uint UnsignedValue)
-{
-    return (ushort)UnsignedValue;
-}
-
-uint   __builtin_spirv_OpUConvert_i32_i32(uint UnsignedValue)
-{
-    return UnsignedValue;
-}
-
-ulong  __builtin_spirv_OpUConvert_i64_i32(uint UnsignedValue)
-{
-    return (ulong)UnsignedValue;
-}
-
-uchar  __builtin_spirv_OpUConvert_i8_i64(ulong UnsignedValue)
-{
-    return (uchar)UnsignedValue;
-}
-
-ushort __builtin_spirv_OpUConvert_i16_i64(ulong UnsignedValue)
-{
-    return (ushort)UnsignedValue;
-}
-
-uint   __builtin_spirv_OpUConvert_i32_i64(ulong UnsignedValue)
-{
-    return (uint)UnsignedValue;
-}
-
-ulong  __builtin_spirv_OpUConvert_i64_i64(ulong UnsignedValue)
-{
-    return UnsignedValue;
-}
-
-char  __builtin_spirv_OpSConvert_i8_i8(char SignedValue)
-{
-    return SignedValue;
-}
-
-short __builtin_spirv_OpSConvert_i16_i8(char SignedValue)
-{
-    return (short)SignedValue;
-}
-
-int   __builtin_spirv_OpSConvert_i32_i8(char SignedValue)
-{
-    return (int)SignedValue;
-}
-
-long  __builtin_spirv_OpSConvert_i64_i8(char SignedValue)
-{
-    return (long)SignedValue;
-}
-
-char  __builtin_spirv_OpSConvert_i8_i16(short SignedValue)
-{
-    return (char)SignedValue;
-}
-
-short __builtin_spirv_OpSConvert_i16_i16(short SignedValue)
-{
-    return SignedValue;
-}
-
-int   __builtin_spirv_OpSConvert_i32_i16(short SignedValue)
-{
-    return (int)SignedValue;
-}
-
-long  __builtin_spirv_OpSConvert_i64_i16(short SignedValue)
-{
-    return (long)SignedValue;
-}
-
-char  __builtin_spirv_OpSConvert_i8_i32(int SignedValue)
-{
-    return (char)SignedValue;
-}
-
-short __builtin_spirv_OpSConvert_i16_i32(int SignedValue)
-{
-    return (short)SignedValue;
-}
-
-int   __builtin_spirv_OpSConvert_i32_i32(int SignedValue)
-{
-    return SignedValue;
-}
-
-long  __builtin_spirv_OpSConvert_i64_i32(int SignedValue)
-{
-    return (long)SignedValue;
-}
-
-char  __builtin_spirv_OpSConvert_i8_i64(long SignedValue)
-{
-    return (char)SignedValue;
-}
-
-short __builtin_spirv_OpSConvert_i16_i64(long SignedValue)
-{
-    return (short)SignedValue;
-}
-
-int   __builtin_spirv_OpSConvert_i32_i64(long SignedValue)
-{
-    return (int)SignedValue;
-}
-
-long  __builtin_spirv_OpSConvert_i64_i64(long SignedValue)
-{
-    return SignedValue;
-}
-
-half   __builtin_spirv_OpFConvert_f16_f16(half FloatValue)
-{
-    return FloatValue;
-}
-
-float  __builtin_spirv_OpFConvert_f32_f16(half FloatValue)
-{
-    return FloatValue;
-}
-
-half   __builtin_spirv_OpFConvert_f16_f32(float FloatValue)
-{
-    return FloatValue;
-}
-
-float  __builtin_spirv_OpFConvert_f32_f32(float FloatValue)
-{
-    return FloatValue;
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong(float FloatValue) {
+  float abs_value = __spirv_ocl_fabs(FloatValue);
+  if (abs_value < 1.0f) // for small numbers and denormals
+  {
+    return (long)0;
+  }
+  uint sign = as_uint(as_int(FloatValue) >> 31);
+  float FC0 = __spirv_ocl_ldexp(1.0f, -32);
+  float FC1 = __spirv_ocl_ldexp(-1.0f, 32);
+  float HiF = __spirv_ocl_trunc(abs_value * FC0);
+  float LoF = __spirv_ocl_fma(HiF, FC1, abs_value);
+  uint Hi = (uint)HiF ^ sign;
+  uint Lo = (uint)LoF ^ sign;
+  uint Lo_new = Lo - sign;
+  if (sign == -1 && Lo == -1) {
+    Hi = Hi + 1;
+  }
+  return as_long(((ulong)Hi << 32) | (ulong)Lo_new);
 }
 
 #if defined(cl_khr_fp64)
 
-double __builtin_spirv_OpFConvert_f64_f16(half FloatValue)
-{
-    return FloatValue;
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar(double FloatValue) { return FloatValue; }
+
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort(double FloatValue) { return FloatValue; }
+
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint(double FloatValue) { return FloatValue; }
+
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong(double FloatValue) { return FloatValue; }
+
+#endif // defined(cl_khr_fp64)
+
+half __attribute__((overloadable)) __spirv_ConvertSToF_Rhalf(char SignedValue) { return SignedValue; }
+
+float __attribute__((overloadable)) __spirv_ConvertSToF_Rfloat(char SignedValue) { return (float)SignedValue; }
+
+half __attribute__((overloadable)) __spirv_ConvertSToF_Rhalf(short SignedValue) { return SignedValue; }
+
+float __attribute__((overloadable)) __spirv_ConvertSToF_Rfloat(short SignedValue) { return (float)SignedValue; }
+
+half __attribute__((overloadable)) __spirv_ConvertSToF_Rhalf(int SignedValue) { return SignedValue; }
+
+float __attribute__((overloadable)) __spirv_ConvertSToF_Rfloat(int SignedValue) { return (float)SignedValue; }
+
+half __attribute__((overloadable)) __spirv_ConvertSToF_Rhalf(long SignedValue) { return SignedValue; }
+
+float __attribute__((overloadable)) __spirv_ConvertSToF_Rfloat(long SignedValue) {
+  return convertSItoFP32(SignedValue, 0);
 }
 
-double __builtin_spirv_OpFConvert_f64_f32(float FloatValue)
-{
-    return FloatValue;
+half __attribute__((overloadable)) __spirv_ConvertUToF_Rhalf(uchar UnsignedValue) { return UnsignedValue; }
+float __attribute__((overloadable)) __spirv_ConvertUToF_Rfloat(bool BoolValue) { return BoolValue ? 1.0 : 0.0; }
+
+float __attribute__((overloadable)) __spirv_ConvertUToF_Rfloat(uchar UnsignedValue) { return (float)UnsignedValue; }
+
+half __attribute__((overloadable)) __spirv_ConvertUToF_Rhalf(ushort UnsignedValue) { return UnsignedValue; }
+
+float __attribute__((overloadable)) __spirv_ConvertUToF_Rfloat(ushort UnsignedValue) { return (float)UnsignedValue; }
+
+half __attribute__((overloadable)) __spirv_ConvertUToF_Rhalf(uint UnsignedValue) { return UnsignedValue; }
+
+float __attribute__((overloadable)) __spirv_ConvertUToF_Rfloat(uint UnsignedValue) { return (float)UnsignedValue; }
+
+half __attribute__((overloadable)) __spirv_ConvertUToF_Rhalf(ulong UnsignedValue) { return UnsignedValue; }
+
+float __attribute__((overloadable)) __spirv_ConvertUToF_Rfloat(ulong UnsignedValue) {
+  return convertUItoFP32(UnsignedValue, 0, false);
 }
 
-half   __builtin_spirv_OpFConvert_f16_f64(double FloatValue)
-{
-  double a = FloatValue;
-  ushort hp = (as_ulong(a) >> (DOUBLE_BITS - HALF_BITS)) & HALF_SIGN_MASK;
-  double abs_a = as_double((as_ulong(a) & ~DOUBLE_SIGN_MASK));
+#if defined(cl_khr_fp64)
 
-  // +/- nan
-  if (abs_a != abs_a)
-  {
-    hp = hp | (as_ulong(abs_a) >> (DOUBLE_BITS - HALF_BITS));
-    hp = hp | HALF_MANTISSA_MASK; // Lose and QNANs
-  }
-  // Overflow
-  else if (abs_a >= 0x1.ffep+15)  // max half RTE
-  {
-    hp = hp | 0x7c00; // exp := 0x1f
-  }
-  // Underflow
-  else if (abs_a <= 0x1p-25)      // min half RTE
-  {
-    // nothing
-  }
-  else if (abs_a < 0x1p-24)       // smallest, non-zero exact half
-  {
-    // Very small denormal
-    hp = hp | 0x0001;
-  }
-  else if (abs_a < 0x1p-14)       // larger half denormals
-  {
-    // Shift implicit bit into fract component of a half
-    hp = hp | as_ulong(abs_a * 0x1p-1050);
-  }
-  else
-  {
-    a = a * 0x1p+42;
-    a = as_double(as_ulong(a) & DOUBLE_EXPONENT_MASK);
-    abs_a = abs_a + a;
-    a = abs_a - a;
+double __attribute__((overloadable)) __spirv_ConvertSToF_Rdouble(char SignedValue) { return SignedValue; }
 
-    a = a * 0x1p-1008;
-    hp = hp | (as_ulong(a) >> (DOUBLE_MANTISSA_BITS - HALF_MANTISSA_BITS));
-  }
+double __attribute__((overloadable)) __spirv_ConvertSToF_Rdouble(short SignedValue) { return SignedValue; }
 
-  return as_half(hp);
-}
+double __attribute__((overloadable)) __spirv_ConvertSToF_Rdouble(int SignedValue) { return SignedValue; }
 
-float  __builtin_spirv_OpFConvert_f32_f64(double FloatValue)
-{
-    return FloatValue;
-}
+double __attribute__((overloadable)) __spirv_ConvertSToF_Rdouble(long SignedValue) { return SignedValue; }
 
-double __builtin_spirv_OpFConvert_f64_f64(double FloatValue)
-{
-    return FloatValue;
-}
+double __attribute__((overloadable)) __spirv_ConvertUToF_Rdouble(bool BoolValue) { return BoolValue ? 1.0 : 0.0; }
+
+double __attribute__((overloadable)) __spirv_ConvertUToF_Rdouble(uchar UnsignedValue) { return UnsignedValue; }
+
+double __attribute__((overloadable)) __spirv_ConvertUToF_Rdouble(ushort UnsignedValue) { return UnsignedValue; }
+
+double __attribute__((overloadable)) __spirv_ConvertUToF_Rdouble(uint UnsignedValue) { return UnsignedValue; }
+
+double __attribute__((overloadable)) __spirv_ConvertUToF_Rdouble(ulong UnsignedValue) { return UnsignedValue; }
 
 #endif // defined(cl_khr_fp64)
 
 // OpConvertPtrToU -> ptrtoint, no need.
 
-uchar  __builtin_spirv_OpSatConvertSToU_i8_i8(char SignedValue)
-{
-      //return __builtin_IB_ctouc_sat((char)SignedValue);
-      if (SignedValue <= 0)
-      {
-        return (uchar)0;
-      }
-      return (uchar)SignedValue;
+short __attribute__((overloadable)) __spirv_ConvertFToBF16INTEL(float Value) {
+  if (BIF_FLAG_CTRL_GET(UseNativeBF16Conversion))
+    return __builtin_IB_ftobf_1(Value);
+  // Round to nearest even, then truncate to the high 16 bits.
+  if (__spirv_IsNan(Value))
+    return 0xFFC1; // quiet NaN
+  uint bits = as_uint(Value);
+  uint bias = ((bits >> 16) & 0x1u) + 0x00007FFFu;
+  return (short)((bits + bias) >> 16);
 }
 
-ushort __builtin_spirv_OpSatConvertSToU_i16_i8(char SignedValue)
-{
-      //return __builtin_IB_ctous_sat((char)SignedValue);
-      if( SignedValue <= 0)
-      {
-        return 0;
-      }
-      return (ushort)SignedValue;
+float __attribute__((overloadable)) __spirv_ConvertBF16ToFINTEL(short Value) {
+  if (BIF_FLAG_CTRL_GET(UseNativeBF16Conversion))
+    return __builtin_IB_bftof_1(Value);
+  return as_float((uint)as_ushort(Value) << 16);
 }
 
-uint  __builtin_spirv_OpSatConvertSToU_i32_i8(char SignedValue)
-{
-      //return __builtin_IB_ctoui_sat((char)SignedValue);
-      return (SignedValue <= 0) ? 0 : (uint)SignedValue;
+short2 __attribute__((overloadable)) __spirv_ConvertFToBF16INTEL(float2 Value) {
+  if (BIF_FLAG_CTRL_GET(UseNativeBF16Conversion))
+    return __builtin_IB_ftobf_2(Value);
+  return (short2)(__spirv_ConvertFToBF16INTEL(Value.s0), __spirv_ConvertFToBF16INTEL(Value.s1));
 }
 
-ulong  __builtin_spirv_OpSatConvertSToU_i64_i8(char SignedValue)
-{
-    return (SignedValue <= 0) ? 0 : (ulong)SignedValue;
+short3 __attribute__((overloadable)) __spirv_ConvertFToBF16INTEL(float3 Value) {
+  if (BIF_FLAG_CTRL_GET(UseNativeBF16Conversion))
+    return __builtin_IB_ftobf_3(Value);
+  return (short3)(__spirv_ConvertFToBF16INTEL(Value.s0), __spirv_ConvertFToBF16INTEL(Value.s1),
+                  __spirv_ConvertFToBF16INTEL(Value.s2));
 }
 
-uchar  __builtin_spirv_OpSatConvertSToU_i8_i16(short SignedValue)
-{
-  return (uchar)clamp(SignedValue, (short)0, (short)UCHAR_MAX);
+short4 __attribute__((overloadable)) __spirv_ConvertFToBF16INTEL(float4 Value) {
+  if (BIF_FLAG_CTRL_GET(UseNativeBF16Conversion))
+    return __builtin_IB_ftobf_4(Value);
+  return (short4)(__spirv_ConvertFToBF16INTEL(Value.s0), __spirv_ConvertFToBF16INTEL(Value.s1),
+                  __spirv_ConvertFToBF16INTEL(Value.s2), __spirv_ConvertFToBF16INTEL(Value.s3));
 }
 
-ushort __builtin_spirv_OpSatConvertSToU_i16_i16(short SignedValue)
-{
-      //return __builtin_IB_stous_sat((short)SignedValue);
-      if( SignedValue <= 0)
-      {
-        return 0;
-      }
-      return (ushort)SignedValue;
+short8 __attribute__((overloadable)) __spirv_ConvertFToBF16INTEL(float8 Value) {
+  if (BIF_FLAG_CTRL_GET(UseNativeBF16Conversion))
+    return __builtin_IB_ftobf_8(Value);
+  return (short8)(__spirv_ConvertFToBF16INTEL(Value.s0), __spirv_ConvertFToBF16INTEL(Value.s1),
+                  __spirv_ConvertFToBF16INTEL(Value.s2), __spirv_ConvertFToBF16INTEL(Value.s3),
+                  __spirv_ConvertFToBF16INTEL(Value.s4), __spirv_ConvertFToBF16INTEL(Value.s5),
+                  __spirv_ConvertFToBF16INTEL(Value.s6), __spirv_ConvertFToBF16INTEL(Value.s7));
 }
 
-uint   __builtin_spirv_OpSatConvertSToU_i32_i16(short SignedValue)
-{
-      //return __builtin_IB_stoui_sat((short)SignedValue);
-      return (SignedValue <= 0) ? 0 : (uint)SignedValue;
+short16 __attribute__((overloadable)) __spirv_ConvertFToBF16INTEL(float16 Value) {
+  if (BIF_FLAG_CTRL_GET(UseNativeBF16Conversion))
+    return __builtin_IB_ftobf_16(Value);
+  return (short16)(__spirv_ConvertFToBF16INTEL(Value.s0), __spirv_ConvertFToBF16INTEL(Value.s1),
+                   __spirv_ConvertFToBF16INTEL(Value.s2), __spirv_ConvertFToBF16INTEL(Value.s3),
+                   __spirv_ConvertFToBF16INTEL(Value.s4), __spirv_ConvertFToBF16INTEL(Value.s5),
+                   __spirv_ConvertFToBF16INTEL(Value.s6), __spirv_ConvertFToBF16INTEL(Value.s7),
+                   __spirv_ConvertFToBF16INTEL(Value.s8), __spirv_ConvertFToBF16INTEL(Value.s9),
+                   __spirv_ConvertFToBF16INTEL(Value.sa), __spirv_ConvertFToBF16INTEL(Value.sb),
+                   __spirv_ConvertFToBF16INTEL(Value.sc), __spirv_ConvertFToBF16INTEL(Value.sd),
+                   __spirv_ConvertFToBF16INTEL(Value.se), __spirv_ConvertFToBF16INTEL(Value.sf));
 }
 
-ulong  __builtin_spirv_OpSatConvertSToU_i64_i16(short SignedValue)
-{
-    return (SignedValue <= 0) ? 0 : (ulong)SignedValue;
+float2 __attribute__((overloadable)) __spirv_ConvertBF16ToFINTEL(short2 Value) {
+  if (BIF_FLAG_CTRL_GET(UseNativeBF16Conversion))
+    return __builtin_IB_bftof_2(Value);
+  return (float2)(__spirv_ConvertBF16ToFINTEL(Value.s0), __spirv_ConvertBF16ToFINTEL(Value.s1));
 }
 
-uchar  __builtin_spirv_OpSatConvertSToU_i8_i32(int SignedValue)
-{
-  return (uchar)clamp(SignedValue, 0, (int)UCHAR_MAX);
+float3 __attribute__((overloadable)) __spirv_ConvertBF16ToFINTEL(short3 Value) {
+  if (BIF_FLAG_CTRL_GET(UseNativeBF16Conversion))
+    return __builtin_IB_bftof_3(Value);
+  return (float3)(__spirv_ConvertBF16ToFINTEL(Value.s0), __spirv_ConvertBF16ToFINTEL(Value.s1),
+                  __spirv_ConvertBF16ToFINTEL(Value.s2));
 }
 
-ushort __builtin_spirv_OpSatConvertSToU_i16_i32(int SignedValue)
-{
-      //return __builtin_IB_itous_sat((int)SignedValue);
-      int res = __builtin_spirv_OpenCL_s_clamp_i32_i32_i32(SignedValue, 0, (int)USHRT_MAX);
-      return (ushort)res;
+float4 __attribute__((overloadable)) __spirv_ConvertBF16ToFINTEL(short4 Value) {
+  if (BIF_FLAG_CTRL_GET(UseNativeBF16Conversion))
+    return __builtin_IB_bftof_4(Value);
+  return (float4)(__spirv_ConvertBF16ToFINTEL(Value.s0), __spirv_ConvertBF16ToFINTEL(Value.s1),
+                  __spirv_ConvertBF16ToFINTEL(Value.s2), __spirv_ConvertBF16ToFINTEL(Value.s3));
 }
 
-uint   __builtin_spirv_OpSatConvertSToU_i32_i32(int SignedValue)
-{
-      //return __builtin_IB_itoui_sat((int)SignedValue);
-      return (SignedValue <= 0) ? 0 : (uint)SignedValue;
+float8 __attribute__((overloadable)) __spirv_ConvertBF16ToFINTEL(short8 Value) {
+  if (BIF_FLAG_CTRL_GET(UseNativeBF16Conversion))
+    return __builtin_IB_bftof_8(Value);
+  return (float8)(__spirv_ConvertBF16ToFINTEL(Value.s0), __spirv_ConvertBF16ToFINTEL(Value.s1),
+                  __spirv_ConvertBF16ToFINTEL(Value.s2), __spirv_ConvertBF16ToFINTEL(Value.s3),
+                  __spirv_ConvertBF16ToFINTEL(Value.s4), __spirv_ConvertBF16ToFINTEL(Value.s5),
+                  __spirv_ConvertBF16ToFINTEL(Value.s6), __spirv_ConvertBF16ToFINTEL(Value.s7));
 }
 
-ulong  __builtin_spirv_OpSatConvertSToU_i64_i32(int SignedValue)
-{
-    return (SignedValue <= 0) ? 0 : (ulong)SignedValue;
+float16 __attribute__((overloadable)) __spirv_ConvertBF16ToFINTEL(short16 Value) {
+  if (BIF_FLAG_CTRL_GET(UseNativeBF16Conversion))
+    return __builtin_IB_bftof_16(Value);
+  return (float16)(__spirv_ConvertBF16ToFINTEL(Value.s0), __spirv_ConvertBF16ToFINTEL(Value.s1),
+                   __spirv_ConvertBF16ToFINTEL(Value.s2), __spirv_ConvertBF16ToFINTEL(Value.s3),
+                   __spirv_ConvertBF16ToFINTEL(Value.s4), __spirv_ConvertBF16ToFINTEL(Value.s5),
+                   __spirv_ConvertBF16ToFINTEL(Value.s6), __spirv_ConvertBF16ToFINTEL(Value.s7),
+                   __spirv_ConvertBF16ToFINTEL(Value.s8), __spirv_ConvertBF16ToFINTEL(Value.s9),
+                   __spirv_ConvertBF16ToFINTEL(Value.sa), __spirv_ConvertBF16ToFINTEL(Value.sb),
+                   __spirv_ConvertBF16ToFINTEL(Value.sc), __spirv_ConvertBF16ToFINTEL(Value.sd),
+                   __spirv_ConvertBF16ToFINTEL(Value.se), __spirv_ConvertBF16ToFINTEL(Value.sf));
 }
 
-uchar  __builtin_spirv_OpSatConvertSToU_i8_i64(long SignedValue)
-{
-    if (SignedValue <= 0)
-      {
-        return 0;
-      }
-    else if (SignedValue >= UCHAR_MAX)
-      {
-        return UCHAR_MAX;
-      }
-      return (uchar)SignedValue;
+float __attribute__((overloadable)) __spirv_RoundFToTF32INTEL(float Value) { return __builtin_IB_ftotf32_1(Value); }
+
+float2 __attribute__((overloadable)) __spirv_RoundFToTF32INTEL(float2 Value) { return __builtin_IB_ftotf32_2(Value); }
+
+float3 __attribute__((overloadable)) __spirv_RoundFToTF32INTEL(float3 Value) { return __builtin_IB_ftotf32_3(Value); }
+
+float4 __attribute__((overloadable)) __spirv_RoundFToTF32INTEL(float4 Value) { return __builtin_IB_ftotf32_4(Value); }
+
+float8 __attribute__((overloadable)) __spirv_RoundFToTF32INTEL(float8 Value) { return __builtin_IB_ftotf32_8(Value); }
+
+float16 __attribute__((overloadable)) __spirv_RoundFToTF32INTEL(float16 Value) {
+  return __builtin_IB_ftotf32_16(Value);
 }
-
-ushort __builtin_spirv_OpSatConvertSToU_i16_i64(long SignedValue)
-{
-    if (SignedValue <= 0) {
-        return 0;
-      }
-    else if (SignedValue >= USHRT_MAX) {
-        return USHRT_MAX;
-      }
-      return (ushort)SignedValue;
-}
-
-uint   __builtin_spirv_OpSatConvertSToU_i32_i64(long SignedValue)
-{
-    if (SignedValue <= 0) {
-        return 0;
-      }
-    else if (SignedValue >= UINT_MAX) {
-        return UINT_MAX;
-      }
-      return (uint)SignedValue;
-}
-
-ulong  __builtin_spirv_OpSatConvertSToU_i64_i64(long SignedValue)
-{
-    return (SignedValue <= 0) ? 0 : (ulong)SignedValue;
-}
-
-
-char  __builtin_spirv_OpSatConvertUToS_i8_i8(uchar UnsignedValue)
-{
-      //return __builtin_IB_uctoc_sat((uchar)UnsignedValue);
-      return (UnsignedValue > CHAR_MAX) ? CHAR_MAX : (char)UnsignedValue;
-}
-
-short __builtin_spirv_OpSatConvertUToS_i16_i8(uchar UnsignedValue)
-{
-    return (short)UnsignedValue;
-}
-
-int   __builtin_spirv_OpSatConvertUToS_i32_i8(uchar UnsignedValue)
-{
-    return (int)UnsignedValue;
-}
-
-long  __builtin_spirv_OpSatConvertUToS_i64_i8(uchar UnsignedValue)
-{
-    return (long)UnsignedValue;
-}
-
-char  __builtin_spirv_OpSatConvertUToS_i8_i16(ushort UnsignedValue)
-{
-      //return __builtin_IB_ustoc_sat((ushort)UnsignedValue);
-      return (UnsignedValue > CHAR_MAX) ? CHAR_MAX : (char)UnsignedValue;
-}
-
-short __builtin_spirv_OpSatConvertUToS_i16_i16(ushort UnsignedValue)
-{
-      //return __builtin_IB_ustos_sat((ushort)UnsignedValue);
-      return (UnsignedValue >= SHRT_MAX) ? SHRT_MAX : (ushort)UnsignedValue;
-}
-
-int   __builtin_spirv_OpSatConvertUToS_i32_i16(ushort UnsignedValue)
-{
-    return (int)UnsignedValue;
-}
-
-long  __builtin_spirv_OpSatConvertUToS_i64_i16(ushort UnsignedValue)
-{
-    return (long)UnsignedValue;
-}
-
-char  __builtin_spirv_OpSatConvertUToS_i8_i32(uint UnsignedValue)
-{
-      //return __builtin_IB_uitoc_sat((uint)UnsignedValue);
-      return (UnsignedValue > CHAR_MAX) ? CHAR_MAX : (char)UnsignedValue;
-}
-
-short __builtin_spirv_OpSatConvertUToS_i16_i32(uint UnsignedValue)
-{
-      //return __builtin_IB_uitos_sat((uint)UnsignedValue);
-      return (UnsignedValue >= SHRT_MAX) ? SHRT_MAX : (short)UnsignedValue;
-}
-
-int __builtin_spirv_OpSatConvertUToS_i32_i32(uint UnsignedValue)
-{
-      //return __builtin_IB_uitoi_sat((uint)UnsignedValue);
-      return (UnsignedValue >= INT_MAX) ? INT_MAX : (int)UnsignedValue;
-}
-
-long  __builtin_spirv_OpSatConvertUToS_i64_i32(uint UnsignedValue)
-{
-    return (long)UnsignedValue;
-}
-
-char  __builtin_spirv_OpSatConvertUToS_i8_i64(ulong UnsignedValue)
-{
-    return (UnsignedValue >= CHAR_MAX) ? CHAR_MAX : (char)UnsignedValue;
-}
-
-short __builtin_spirv_OpSatConvertUToS_i16_i64(ulong UnsignedValue)
-{
-    return (UnsignedValue >= SHRT_MAX) ? SHRT_MAX : (short)UnsignedValue;
-}
-
-int   __builtin_spirv_OpSatConvertUToS_i32_i64(ulong UnsignedValue)
-{
-    return (UnsignedValue >= INT_MAX) ? INT_MAX : (int)UnsignedValue;
-}
-
-long  __builtin_spirv_OpSatConvertUToS_i64_i64(ulong UnsignedValue)
-{
-    return (UnsignedValue >= LONG_MAX) ? LONG_MAX : __builtin_spirv_OpSConvert_i64_i64(UnsignedValue);
-}
-
 
 /*
 // Next is all Scalar types with Rounding modes [RTE,RTZ,RTN,RTP] and Sat
@@ -899,283 +366,227 @@ long  __builtin_spirv_OpSatConvertUToS_i64_i64(ulong UnsignedValue)
 //
 */
 
-uchar  __builtin_spirv_OpConvertFToU_RTE_i8_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i8_f16(FloatValue);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_rte(half FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToU_Ruchar(FloatValue);
 }
 
-uchar  __builtin_spirv_OpConvertFToU_RTZ_i8_f16(half FloatValue)
-{
-  return __builtin_spirv_OpConvertFToU_i8_f16(FloatValue);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_rtz(half FloatValue) {
+  return __spirv_ConvertFToU_Ruchar(FloatValue);
 }
 
-uchar  __builtin_spirv_OpConvertFToU_RTP_i8_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i8_f16(FloatValue);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_rtp(half FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToU_Ruchar(FloatValue);
 }
 
-uchar  __builtin_spirv_OpConvertFToU_RTN_i8_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i8_f16(FloatValue);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_rtn(half FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToU_Ruchar(FloatValue);
 }
 
-uchar  __builtin_spirv_OpConvertFToU_Sat_i8_f16(half FloatValue)
-{
-  uchar normal = __builtin_spirv_OpConvertFToU_i8_f16(FloatValue);
-  return clamp_sat_uchar(FloatValue, normal);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_sat(half FloatValue) {
+  return __clamp_sat_uchar_half(FloatValue);
 }
 
-uchar  __builtin_spirv_OpConvertFToU_Sat_RTE_i8_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i8_f16(FloatValue);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_sat_rte(half FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToU_Ruchar_sat(FloatValue);
 }
 
-uchar  __builtin_spirv_OpConvertFToU_Sat_RTZ_i8_f16(half FloatValue)
-{
-  return __builtin_spirv_OpConvertFToU_Sat_i8_f16(FloatValue);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_sat_rtz(half FloatValue) {
+  return __spirv_ConvertFToU_Ruchar_sat(FloatValue);
 }
 
-uchar  __builtin_spirv_OpConvertFToU_Sat_RTP_i8_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i8_f16(FloatValue);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_sat_rtp(half FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToU_Ruchar_sat(FloatValue);
 }
 
-uchar  __builtin_spirv_OpConvertFToU_Sat_RTN_i8_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i8_f16(FloatValue);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_sat_rtn(half FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToU_Ruchar_sat(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_RTE_i16_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i16_f16(FloatValue);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_rte(half FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToU_Rushort(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_RTZ_i16_f16(half FloatValue)
-{
-  return __builtin_spirv_OpConvertFToU_i16_f16(FloatValue);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_rtz(half FloatValue) {
+  return __spirv_ConvertFToU_Rushort(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_RTP_i16_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i16_f16(FloatValue);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_rtp(half FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToU_Rushort(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_RTN_i16_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i16_f16(FloatValue);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_rtn(half FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToU_Rushort(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_Sat_i16_f16(half FloatValue)
-{
-  ushort normal = __builtin_spirv_OpConvertFToU_i16_f16(FloatValue);
-  return sat_ushort(FloatValue, normal);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_sat(half FloatValue) {
+  return __clamp_sat_ushort_half(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_Sat_RTE_i16_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i16_f16(FloatValue);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_sat_rte(half FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToU_Rushort_sat(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_Sat_RTZ_i16_f16(half FloatValue)
-{
-  return __builtin_spirv_OpConvertFToU_Sat_i16_f16(FloatValue);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_sat_rtz(half FloatValue) {
+  return __spirv_ConvertFToU_Rushort_sat(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_Sat_RTP_i16_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i16_f16(FloatValue);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_sat_rtp(half FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToU_Rushort_sat(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_Sat_RTN_i16_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i16_f16(FloatValue);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_sat_rtn(half FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToU_Rushort_sat(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_RTE_i32_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i32_f16(FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_rte(half FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToU_Ruint(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_RTZ_i32_f16(half FloatValue)
-{
-  return __builtin_spirv_OpConvertFToU_i32_f16(FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_rtz(half FloatValue) {
+  return __spirv_ConvertFToU_Ruint(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_RTP_i32_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i32_f16(FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_rtp(half FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToU_Ruint(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_RTN_i32_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i32_f16(FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_rtn(half FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToU_Ruint(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_Sat_i32_f16(half FloatValue)
-{
-  uint normal = __builtin_spirv_OpConvertFToU_i32_f16(FloatValue);
-  return sat_uint(FloatValue, normal);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_sat(half FloatValue) {
+  return __clamp_sat_uint_half(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_Sat_RTE_i32_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i32_f16(FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_sat_rte(half FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToU_Ruint_sat(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_Sat_RTZ_i32_f16(half FloatValue)
-{
-  return __builtin_spirv_OpConvertFToU_Sat_i32_f16(FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_sat_rtz(half FloatValue) {
+  return __spirv_ConvertFToU_Ruint_sat(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_Sat_RTP_i32_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i32_f16(FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_sat_rtp(half FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToU_Ruint_sat(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_Sat_RTN_i32_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i32_f16(FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_sat_rtn(half FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToU_Ruint_sat(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_RTE_i64_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i64_f16(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_rte(half FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToU_Rulong(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_RTZ_i64_f16(half FloatValue)
-{
-  return __builtin_spirv_OpConvertFToU_i64_f16(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_rtz(half FloatValue) {
+  return __spirv_ConvertFToU_Rulong(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_RTP_i64_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i64_f16(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_rtp(half FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToU_Rulong(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_RTN_i64_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i64_f16(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_rtn(half FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToU_Rulong(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_Sat_i64_f16(half FloatValue)
-{
-  ulong normal = __builtin_spirv_OpConvertFToU_i64_f16(FloatValue);
-  return sat_ulong(FloatValue, normal);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_sat(half FloatValue) {
+  return __clamp_sat_ulong_half(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_Sat_RTE_i64_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i64_f16(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_sat_rte(half FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToU_Rulong_sat(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_Sat_RTZ_i64_f16(half FloatValue)
-{
-  return __builtin_spirv_OpConvertFToU_Sat_i64_f16(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_sat_rtz(half FloatValue) {
+  return __spirv_ConvertFToU_Rulong_sat(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_Sat_RTP_i64_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i64_f16(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_sat_rtp(half FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToU_Rulong_sat(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_Sat_RTN_i64_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i64_f16(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_sat_rtn(half FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToU_Rulong_sat(FloatValue);
 }
 
-uchar  __builtin_spirv_OpConvertFToU_RTE_i8_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToU_i8_f32(FloatValue);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_rte(float FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToU_Ruchar(FloatValue);
 }
 
-uchar  __builtin_spirv_OpConvertFToU_RTZ_i8_f32(float FloatValue)
-{
-  if (FloatValue <= 0)
-  {
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_rtz(float FloatValue) {
+  if (FloatValue <= 0) {
     return 0;
-  }
-  else if (FloatValue >= UCHAR_MAX)
-  {
+  } else if (FloatValue >= UCHAR_MAX) {
     return UCHAR_MAX;
   }
   return (uchar)FloatValue;
 }
 
-uchar  __builtin_spirv_OpConvertFToU_RTP_i8_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToU_i8_f32(FloatValue);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_rtp(float FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToU_Ruchar(FloatValue);
 }
 
-uchar  __builtin_spirv_OpConvertFToU_RTN_i8_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToU_i8_f32(FloatValue);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_rtn(float FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToU_Ruchar(FloatValue);
 }
 
-uchar  __builtin_spirv_OpConvertFToU_Sat_i8_f32(float FloatValue)
-{
-  //return __builtin_IB_ftouc_sat((float)FloatValue);
-  float res = __builtin_spirv_OpenCL_fclamp_f32_f32_f32(FloatValue, 0.0f, (float)UCHAR_MAX);
-  return (uchar)res;
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_sat(float FloatValue) {
+  return __clamp_sat_uchar_float(FloatValue);
 }
 
-uchar  __builtin_spirv_OpConvertFToU_Sat_RTE_i8_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f32(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i8_f32(FloatValue);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_sat_rte(float FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToU_Ruchar_sat(FloatValue);
 }
 
-uchar  __builtin_spirv_OpConvertFToU_Sat_RTZ_i8_f32(float FloatValue)
-{
-  return __builtin_spirv_OpConvertFToU_Sat_i8_f32(FloatValue);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_sat_rtz(float FloatValue) {
+  return __spirv_ConvertFToU_Ruchar_sat(FloatValue);
 }
 
-uchar  __builtin_spirv_OpConvertFToU_Sat_RTP_i8_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToU_Sat_i8_f32(FloatValue);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_sat_rtp(float FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToU_Ruchar_sat(FloatValue);
 }
 
-uchar  __builtin_spirv_OpConvertFToU_Sat_RTN_i8_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToU_Sat_i8_f32(FloatValue);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_sat_rtn(float FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToU_Ruchar_sat(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_RTE_i16_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f32(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i16_f32(FloatValue);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_rte(float FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToU_Rushort(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_RTZ_i16_f32(float FloatValue)
-{
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_rtz(float FloatValue) {
   if (FloatValue <= 0) {
     return 0;
   } else if (FloatValue >= USHRT_MAX) {
@@ -1184,672 +595,528 @@ ushort __builtin_spirv_OpConvertFToU_RTZ_i16_f32(float FloatValue)
   return (ushort)FloatValue;
 }
 
-ushort __builtin_spirv_OpConvertFToU_RTP_i16_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToU_i16_f32(FloatValue);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_rtp(float FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToU_Rushort(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_RTN_i16_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToU_i16_f32(FloatValue);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_rtn(float FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToU_Rushort(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_Sat_i16_f32(float FloatValue)
-{
-  //return __builtin_IB_ftous_sat((float)FloatValue);
-  float res = __builtin_spirv_OpenCL_fclamp_f32_f32_f32(FloatValue, 0.0f, (float)USHRT_MAX);
-  return (ushort)res;
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_sat(float FloatValue) {
+  return __clamp_sat_ushort_float(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_Sat_RTE_i16_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f32(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i16_f32(FloatValue);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_sat_rte(float FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToU_Rushort_sat(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_Sat_RTZ_i16_f32(float FloatValue)
-{
-  return __builtin_spirv_OpConvertFToU_Sat_i16_f32(FloatValue);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_sat_rtz(float FloatValue) {
+  return __spirv_ConvertFToU_Rushort_sat(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_Sat_RTP_i16_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToU_Sat_i16_f32(FloatValue);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_sat_rtp(float FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToU_Rushort_sat(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_Sat_RTN_i16_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToU_Sat_i16_f32(FloatValue);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_sat_rtn(float FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToU_Rushort_sat(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_RTE_i32_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f32(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i32_f32(FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_rte(float FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToU_Ruint(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_RTZ_i32_f32(float FloatValue)
-{
-  return __builtin_spirv_OpConvertFToU_i32_f32(FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_rtz(float FloatValue) {
+  return __spirv_ConvertFToU_Ruint(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_RTP_i32_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToU_i32_f32(FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_rtp(float FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToU_Ruint(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_RTN_i32_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToU_i32_f32(FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_rtn(float FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToU_Ruint(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_Sat_i32_f32(float FloatValue)
-{
-    return __builtin_spirv_OpConvertFToU_Sat_RTZ_i32_f32(FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_sat(float FloatValue) {
+  return __clamp_sat_uint_float(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_Sat_RTE_i32_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f32(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i32_f32(FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_sat_rte(float FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToU_Ruint_sat(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_Sat_RTZ_i32_f32(float FloatValue)
-{
-  uint _R = __builtin_spirv_OpConvertFToU_RTZ_i32_f32(FloatValue);
-  _R = __builtin_spirv_OpenCL_select_i32_i32_i32(_R, (uint)UINT_MAX, __builtin_spirv_OpConvertFToU_i32_f32(FloatValue > (float)UINT_MAX));
-  return __builtin_spirv_OpenCL_select_i32_i32_i32(_R, (uint)0, __builtin_spirv_OpConvertFToU_i32_f32((FloatValue < (float)0) | __builtin_spirv_OpIsNan_f32(FloatValue)));
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_sat_rtz(float FloatValue) {
+  return __spirv_ConvertFToU_Ruint_sat(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_Sat_RTP_i32_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToU_Sat_i32_f32(FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_sat_rtp(float FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToU_Ruint_sat(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_Sat_RTN_i32_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToU_Sat_i32_f32(FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_sat_rtn(float FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToU_Ruint_sat(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_RTE_i64_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f32(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i64_f32(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_rte(float FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToU_Rulong(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_RTZ_i64_f32(float FloatValue)
-{
-  return __builtin_spirv_OpConvertFToU_i64_f32(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_rtz(float FloatValue) {
+  return __spirv_ConvertFToU_Rulong(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_RTP_i64_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToU_i64_f32(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_rtp(float FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToU_Rulong(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_RTN_i64_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToU_i64_f32(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_rtn(float FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToU_Rulong(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_Sat_i64_f32(float FloatValue)
-{
-  if (FloatValue <= 0) {
-    return 0;
-  } else if (FloatValue >= ULONG_MAX) {
-    return ULONG_MAX;
-  }
-  return __builtin_spirv_OpConvertFToU_i64_f32(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_sat(float FloatValue) {
+  return __clamp_sat_ulong_float(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_Sat_RTE_i64_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f32(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i64_f32(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_sat_rte(float FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToU_Rulong_sat(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_Sat_RTZ_i64_f32(float FloatValue)
-{
-  return __builtin_spirv_OpConvertFToU_Sat_i64_f32(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_sat_rtz(float FloatValue) {
+  return __spirv_ConvertFToU_Rulong_sat(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_Sat_RTP_i64_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToU_Sat_i64_f32(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_sat_rtp(float FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToU_Rulong_sat(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_Sat_RTN_i64_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToU_Sat_i64_f32(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_sat_rtn(float FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToU_Rulong_sat(FloatValue);
 }
 
 #if defined(cl_khr_fp64)
 
-uchar  __builtin_spirv_OpConvertFToU_RTE_i8_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i8_f64(FloatValue);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_rte(double FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToU_Ruchar(FloatValue);
 }
 
-uchar  __builtin_spirv_OpConvertFToU_RTZ_i8_f64(double FloatValue)
-{
-  return __builtin_spirv_OpConvertFToU_i8_f64(FloatValue);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_rtz(double FloatValue) {
+  return __spirv_ConvertFToU_Ruchar(FloatValue);
 }
 
-uchar  __builtin_spirv_OpConvertFToU_RTP_i8_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i8_f64(FloatValue);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_rtp(double FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToU_Ruchar(FloatValue);
 }
 
-uchar  __builtin_spirv_OpConvertFToU_RTN_i8_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i8_f64(FloatValue);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_rtn(double FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToU_Ruchar(FloatValue);
 }
 
-uchar  __builtin_spirv_OpConvertFToU_Sat_i8_f64(double FloatValue)
-{
-  uchar normal = __builtin_spirv_OpConvertFToU_i8_f64(FloatValue);
-  return clamp_sat_uchar_double(normal, FloatValue);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_sat(double FloatValue) {
+  return __clamp_sat_uchar_double(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_Sat_i16_f64(double FloatValue)
-{
-  ushort normal = __builtin_spirv_OpConvertFToU_i16_f64(FloatValue);
-  return clamp_sat_ushort_double(normal, FloatValue);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_sat(double FloatValue) {
+  return __clamp_sat_ushort_double(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_Sat_i32_f64(double FloatValue)
-{
-  uint normal = __builtin_spirv_OpConvertFToU_i32_f64(FloatValue);
-  return clamp_sat_uint_double(normal, FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_sat(double FloatValue) {
+  return __clamp_sat_uint_double(FloatValue);
 }
 
-char  __builtin_spirv_OpConvertFToS_Sat_i8_f64(double FloatValue)
-{
-  char normal = __builtin_spirv_OpConvertFToS_i8_f64(FloatValue);
-  return clamp_sat_char_double(normal, FloatValue);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_sat(double FloatValue) {
+  return __clamp_sat_char_double(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_Sat_i16_f64(double FloatValue)
-{
-  short normal = __builtin_spirv_OpConvertFToS_i16_f64(FloatValue);
-  return clamp_sat_short_double(normal, FloatValue);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_sat(double FloatValue) {
+  return __clamp_sat_short_double(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_Sat_i32_f64(double FloatValue)
-{
-  int normal = __builtin_spirv_OpConvertFToS_i32_f64(FloatValue);
-  return clamp_sat_int_double(normal, FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_sat(double FloatValue) {
+  return __clamp_sat_int_double(FloatValue);
 }
 
-uchar  __builtin_spirv_OpConvertFToU_Sat_RTE_i8_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i8_f64(FloatValue);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_sat_rte(double FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToU_Ruchar_sat(FloatValue);
 }
 
-uchar  __builtin_spirv_OpConvertFToU_Sat_RTZ_i8_f64(double FloatValue)
-{
-  return __builtin_spirv_OpConvertFToU_Sat_i8_f64(FloatValue);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_sat_rtz(double FloatValue) {
+  return __spirv_ConvertFToU_Ruchar_sat(FloatValue);
 }
 
-uchar  __builtin_spirv_OpConvertFToU_Sat_RTP_i8_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i8_f64(FloatValue);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_sat_rtp(double FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToU_Ruchar_sat(FloatValue);
 }
 
-uchar  __builtin_spirv_OpConvertFToU_Sat_RTN_i8_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i8_f64(FloatValue);
+uchar __attribute__((overloadable)) __spirv_ConvertFToU_Ruchar_sat_rtn(double FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToU_Ruchar_sat(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_RTE_i16_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i16_f64(FloatValue);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_rte(double FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToU_Rushort(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_RTZ_i16_f64(double FloatValue)
-{
-  return __builtin_spirv_OpConvertFToU_i16_f64(FloatValue);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_rtz(double FloatValue) {
+  return __spirv_ConvertFToU_Rushort(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_RTP_i16_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i16_f64(FloatValue);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_rtp(double FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToU_Rushort(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_RTN_i16_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i16_f64(FloatValue);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_rtn(double FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToU_Rushort(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_Sat_RTE_i16_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i16_f64(FloatValue);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_sat_rte(double FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToU_Rushort_sat(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_Sat_RTZ_i16_f64(double FloatValue)
-{
-  return __builtin_spirv_OpConvertFToU_Sat_i16_f64(FloatValue);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_sat_rtz(double FloatValue) {
+  return __spirv_ConvertFToU_Rushort_sat(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_Sat_RTP_i16_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i16_f64(FloatValue);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_sat_rtp(double FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToU_Rushort_sat(FloatValue);
 }
 
-ushort __builtin_spirv_OpConvertFToU_Sat_RTN_i16_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i16_f64(FloatValue);
+ushort __attribute__((overloadable)) __spirv_ConvertFToU_Rushort_sat_rtn(double FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToU_Rushort_sat(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_RTE_i32_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i32_f64(FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_rte(double FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToU_Ruint(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_RTZ_i32_f64(double FloatValue)
-{
-  return __builtin_spirv_OpConvertFToU_i32_f64(FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_rtz(double FloatValue) {
+  return __spirv_ConvertFToU_Ruint(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_RTP_i32_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i32_f64(FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_rtp(double FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToU_Ruint(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_RTN_i32_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i32_f64(FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_rtn(double FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToU_Ruint(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_Sat_RTE_i32_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i32_f64(FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_sat_rte(double FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToU_Ruint_sat(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_Sat_RTZ_i32_f64(double FloatValue)
-{
-  return __builtin_spirv_OpConvertFToU_Sat_i32_f64(FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_sat_rtz(double FloatValue) {
+  return __spirv_ConvertFToU_Ruint_sat(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_Sat_RTP_i32_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i32_f64(FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_sat_rtp(double FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToU_Ruint_sat(FloatValue);
 }
 
-uint   __builtin_spirv_OpConvertFToU_Sat_RTN_i32_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i32_f64(FloatValue);
+uint __attribute__((overloadable)) __spirv_ConvertFToU_Ruint_sat_rtn(double FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToU_Ruint_sat(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_RTE_i64_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i64_f64(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_rte(double FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToU_Rulong(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_RTZ_i64_f64(double FloatValue)
-{
-  return __builtin_spirv_OpConvertFToU_i64_f64(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_rtz(double FloatValue) {
+  return __spirv_ConvertFToU_Rulong(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_RTP_i64_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i64_f64(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_rtp(double FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToU_Rulong(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_RTN_i64_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToU_i64_f64(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_rtn(double FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToU_Rulong(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_Sat_i64_f64(double FloatValue)
-{
-  if (FloatValue <= 0) {
-    return 0;
-  } else if (FloatValue >= ULONG_MAX) {
-    return ULONG_MAX;
-  }
-  return FloatValue;
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_sat(double FloatValue) {
+  return __clamp_sat_ulong_double(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_Sat_RTE_i64_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i64_f64(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_sat_rte(double FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToU_Rulong_sat(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_Sat_RTZ_i64_f64(double FloatValue)
-{
-  return __builtin_spirv_OpConvertFToU_Sat_i64_f64(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_sat_rtz(double FloatValue) {
+  return __spirv_ConvertFToU_Rulong_sat(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_Sat_RTP_i64_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i64_f64(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_sat_rtp(double FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToU_Rulong_sat(FloatValue);
 }
 
-ulong  __builtin_spirv_OpConvertFToU_Sat_RTN_i64_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToU_Sat_i64_f64(FloatValue);
+ulong __attribute__((overloadable)) __spirv_ConvertFToU_Rulong_sat_rtn(double FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToU_Rulong_sat(FloatValue);
 }
 
 #endif // defined(cl_khr_fp64)
 
-char  __builtin_spirv_OpConvertFToS_RTE_i8_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i8_f16(FloatValue);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_rte(half FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToS_Rchar(FloatValue);
 }
 
-char  __builtin_spirv_OpConvertFToS_RTZ_i8_f16(half FloatValue)
-{
-  return __builtin_spirv_OpConvertFToS_i8_f16(FloatValue);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_rtz(half FloatValue) {
+  return __spirv_ConvertFToS_Rchar(FloatValue);
 }
 
-char  __builtin_spirv_OpConvertFToS_RTP_i8_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i8_f16(FloatValue);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_rtp(half FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToS_Rchar(FloatValue);
 }
 
-char  __builtin_spirv_OpConvertFToS_RTN_i8_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i8_f16(FloatValue);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_rtn(half FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToS_Rchar(FloatValue);
 }
 
-char  __builtin_spirv_OpConvertFToS_Sat_i8_f16(half FloatValue)
-{
-  char normal = __builtin_spirv_OpConvertFToS_i8_f16(FloatValue);
-  return clamp_sat_char(FloatValue, normal);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_sat(half FloatValue) {
+  return __clamp_sat_char_half(FloatValue);
 }
 
-char  __builtin_spirv_OpConvertFToS_Sat_RTE_i8_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i8_f16(FloatValue);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_sat_rte(half FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToS_Rchar_sat(FloatValue);
 }
 
-char  __builtin_spirv_OpConvertFToS_Sat_RTZ_i8_f16(half FloatValue)
-{
-  return __builtin_spirv_OpConvertFToS_Sat_i8_f16(FloatValue);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_sat_rtz(half FloatValue) {
+  return __spirv_ConvertFToS_Rchar_sat(FloatValue);
 }
 
-char  __builtin_spirv_OpConvertFToS_Sat_RTP_i8_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i8_f16(FloatValue);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_sat_rtp(half FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToS_Rchar_sat(FloatValue);
 }
 
-char  __builtin_spirv_OpConvertFToS_Sat_RTN_i8_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i8_f16(FloatValue);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_sat_rtn(half FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToS_Rchar_sat(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_RTE_i16_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i16_f16(FloatValue);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_rte(half FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToS_Rshort(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_RTZ_i16_f16(half FloatValue)
-{
-  return __builtin_spirv_OpConvertFToS_i16_f16(FloatValue);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_rtz(half FloatValue) {
+  return __spirv_ConvertFToS_Rshort(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_RTP_i16_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i16_f16(FloatValue);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_rtp(half FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToS_Rshort(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_RTN_i16_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i16_f16(FloatValue);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_rtn(half FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToS_Rshort(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_Sat_i16_f16(half FloatValue)
-{
-  short normal = __builtin_spirv_OpConvertFToS_i16_f16(FloatValue);
-  return clamp_sat_short(FloatValue, normal);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_sat(half FloatValue) {
+  return __clamp_sat_short_half(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_Sat_RTE_i16_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i16_f16(FloatValue);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_sat_rte(half FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToS_Rshort_sat(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_Sat_RTZ_i16_f16(half FloatValue)
-{
-  return __builtin_spirv_OpConvertFToS_Sat_i16_f16(FloatValue);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_sat_rtz(half FloatValue) {
+  return __spirv_ConvertFToS_Rshort_sat(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_Sat_RTP_i16_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i16_f16(FloatValue);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_sat_rtp(half FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToS_Rshort_sat(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_Sat_RTN_i16_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i16_f16(FloatValue);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_sat_rtn(half FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToS_Rshort_sat(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_RTE_i32_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i32_f16(FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_rte(half FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToS_Rint(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_RTZ_i32_f16(half FloatValue)
-{
-  return __builtin_spirv_OpConvertFToS_i32_f16(FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_rtz(half FloatValue) {
+  return __spirv_ConvertFToS_Rint(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_RTP_i32_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i32_f16(FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_rtp(half FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToS_Rint(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_RTN_i32_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i32_f16(FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_rtn(half FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToS_Rint(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_Sat_i32_f16(half FloatValue)
-{
-  int normal = __builtin_spirv_OpConvertFToS_i32_f16(FloatValue);
-  return clamp_sat_int(FloatValue, normal);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_sat(half FloatValue) {
+  return __clamp_sat_int_half(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_Sat_RTE_i32_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i32_f16(FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_sat_rte(half FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToS_Rint_sat(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_Sat_RTZ_i32_f16(half FloatValue)
-{
-  return __builtin_spirv_OpConvertFToS_Sat_i32_f16(FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_sat_rtz(half FloatValue) {
+  return __spirv_ConvertFToS_Rint_sat(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_Sat_RTP_i32_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i32_f16(FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_sat_rtp(half FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToS_Rint_sat(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_Sat_RTN_i32_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i32_f16(FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_sat_rtn(half FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToS_Rint_sat(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_RTE_i64_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i64_f16(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_rte(half FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToS_Rlong(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_RTZ_i64_f16(half FloatValue)
-{
-  return __builtin_spirv_OpConvertFToS_i64_f16(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_rtz(half FloatValue) {
+  return __spirv_ConvertFToS_Rlong(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_RTP_i64_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i64_f16(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_rtp(half FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToS_Rlong(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_RTN_i64_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i64_f16(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_rtn(half FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToS_Rlong(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_Sat_i64_f16(half FloatValue)
-{
-  if (FloatValue <= LONG_MIN) {
-    return LONG_MIN;
-  } else if (FloatValue >= LONG_MAX) {
-    return LONG_MAX;
-  }
-  return FloatValue;
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_sat(half FloatValue) {
+  return __clamp_sat_long_half(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_Sat_RTE_i64_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i64_f16(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_sat_rte(half FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToS_Rlong_sat(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_Sat_RTZ_i64_f16(half FloatValue)
-{
-  return __builtin_spirv_OpConvertFToS_Sat_i64_f16(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_sat_rtz(half FloatValue) {
+  return __spirv_ConvertFToS_Rlong_sat(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_Sat_RTP_i64_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i64_f16(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_sat_rtp(half FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToS_Rlong_sat(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_Sat_RTN_i64_f16(half FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f16(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i64_f16(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_sat_rtn(half FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToS_Rlong_sat(FloatValue);
 }
 
-char  __builtin_spirv_OpConvertFToS_RTE_i8_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f32(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i8_f32(FloatValue);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_rte(float FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToS_Rchar(FloatValue);
 }
 
-char  __builtin_spirv_OpConvertFToS_RTZ_i8_f32(float FloatValue)
-{
-  if (FloatValue <= CHAR_MIN)
-  {
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_rtz(float FloatValue) {
+  if (FloatValue <= CHAR_MIN) {
     return CHAR_MIN;
-  }
-  else if (FloatValue >= CHAR_MAX)
-  {
+  } else if (FloatValue >= CHAR_MAX) {
     return CHAR_MAX;
   }
   return (char)FloatValue;
 }
 
-char  __builtin_spirv_OpConvertFToS_RTP_i8_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToS_i8_f32(FloatValue);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_rtp(float FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToS_Rchar(FloatValue);
 }
 
-char  __builtin_spirv_OpConvertFToS_RTN_i8_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToS_i8_f32(FloatValue);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_rtn(float FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToS_Rchar(FloatValue);
 }
 
-char  __builtin_spirv_OpConvertFToS_Sat_i8_f32(float FloatValue)
-{
-  float res = __builtin_spirv_OpenCL_fclamp_f32_f32_f32(FloatValue, (float)CHAR_MIN, (float)CHAR_MAX);
-  res = __builtin_spirv_OpenCL_select_f32_f32_i32(res, 0.0f , __builtin_spirv_OpIsNan_f32(FloatValue));
-  return (char)res;
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_sat(float FloatValue) {
+  return __clamp_sat_char_float(FloatValue);
 }
 
-char  __builtin_spirv_OpConvertFToS_Sat_RTE_i8_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f32(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i8_f32(FloatValue);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_sat_rte(float FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToS_Rchar_sat(FloatValue);
 }
 
-char  __builtin_spirv_OpConvertFToS_Sat_RTZ_i8_f32(float FloatValue)
-{
-  return __builtin_spirv_OpConvertFToS_Sat_i8_f32(FloatValue);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_sat_rtz(float FloatValue) {
+  return __spirv_ConvertFToS_Rchar_sat(FloatValue);
 }
 
-char  __builtin_spirv_OpConvertFToS_Sat_RTP_i8_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToS_Sat_i8_f32(FloatValue);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_sat_rtp(float FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToS_Rchar_sat(FloatValue);
 }
 
-char  __builtin_spirv_OpConvertFToS_Sat_RTN_i8_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToS_Sat_i8_f32(FloatValue);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_sat_rtn(float FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToS_Rchar_sat(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_RTE_i16_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f32(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i16_f32(FloatValue);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_rte(float FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToS_Rshort(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_RTZ_i16_f32(float FloatValue)
-{
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_rtz(float FloatValue) {
   if (FloatValue <= SHRT_MIN) {
     return SHRT_MIN;
   } else if (FloatValue >= SHRT_MAX) {
@@ -1858,1579 +1125,950 @@ short __builtin_spirv_OpConvertFToS_RTZ_i16_f32(float FloatValue)
   return (short)FloatValue;
 }
 
-short __builtin_spirv_OpConvertFToS_RTP_i16_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToS_i16_f32(FloatValue);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_rtp(float FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToS_Rshort(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_RTN_i16_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToS_i16_f32(FloatValue);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_rtn(float FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToS_Rshort(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_Sat_i16_f32(float FloatValue)
-{
-  float res = __builtin_spirv_OpenCL_fclamp_f32_f32_f32(FloatValue, (float)SHRT_MIN, (float)SHRT_MAX);
-  res = __builtin_spirv_OpenCL_select_f32_f32_i32(res, 0.0f , __builtin_spirv_OpIsNan_f32(FloatValue));
-  return (short)res;
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_sat(float FloatValue) {
+  return __clamp_sat_short_float(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_Sat_RTE_i16_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f32(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i16_f32(FloatValue);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_sat_rte(float FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToS_Rshort_sat(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_Sat_RTZ_i16_f32(float FloatValue)
-{
-  return __builtin_spirv_OpConvertFToS_Sat_i16_f32(FloatValue);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_sat_rtz(float FloatValue) {
+  return __spirv_ConvertFToS_Rshort_sat(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_Sat_RTP_i16_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToS_Sat_i16_f32(FloatValue);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_sat_rtp(float FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToS_Rshort_sat(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_Sat_RTN_i16_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToS_Sat_i16_f32(FloatValue);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_sat_rtn(float FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToS_Rshort_sat(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_RTE_i32_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f32(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i32_f32(FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_rte(float FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToS_Rint(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_RTZ_i32_f32(float FloatValue)
-{
-  return __builtin_spirv_OpConvertFToS_i32_f32(FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_rtz(float FloatValue) {
+  return __spirv_ConvertFToS_Rint(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_RTP_i32_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToS_i32_f32(FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_rtp(float FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToS_Rint(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_RTN_i32_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToS_i32_f32(FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_rtn(float FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToS_Rint(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_Sat_i32_f32(float FloatValue)
-{
-  return __builtin_spirv_OpConvertFToS_Sat_RTZ_i32_f32(FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_sat(float FloatValue) {
+  return __clamp_sat_int_float(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_Sat_RTE_i32_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f32(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i32_f32(FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_sat_rte(float FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToS_Rint_sat(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_Sat_RTZ_i32_f32(float FloatValue)
-{
-    int _R = __builtin_spirv_OpConvertFToS_RTZ_i32_f32(FloatValue);
-    _R = __builtin_spirv_OpenCL_select_i32_i32_i32(_R, (int)INT_MIN, __builtin_spirv_OpConvertFToS_i32_f32(FloatValue < (float)INT_MIN));
-    _R = __builtin_spirv_OpenCL_select_i32_i32_i32(_R, (int)INT_MAX, __builtin_spirv_OpConvertFToS_i32_f32(FloatValue > (float)INT_MAX));
-    return __builtin_spirv_OpenCL_select_i32_i32_i32(_R, (int)0, __builtin_spirv_OpConvertFToS_i32_f32(__builtin_spirv_OpIsNan_f32(FloatValue)));
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_sat_rtz(float FloatValue) {
+  return __spirv_ConvertFToS_Rint_sat(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_Sat_RTP_i32_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToS_Sat_i32_f32(FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_sat_rtp(float FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToS_Rint_sat(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_Sat_RTN_i32_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToS_Sat_i32_f32(FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_sat_rtn(float FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToS_Rint_sat(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_RTE_i64_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f32(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i64_f32(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_rte(float FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToS_Rlong(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_RTZ_i64_f32(float FloatValue)
-{
-  return __builtin_spirv_OpConvertFToS_i64_f32(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_rtz(float FloatValue) {
+  return __spirv_ConvertFToS_Rlong(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_RTP_i64_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToS_i64_f32(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_rtp(float FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToS_Rlong(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_RTN_i64_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToS_i64_f32(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_rtn(float FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToS_Rlong(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_Sat_i64_f32(float FloatValue)
-{
-  if (FloatValue <= LONG_MIN) {
-    return LONG_MIN;
-  } else if (FloatValue >= LONG_MAX) {
-    return LONG_MAX;
-  }
-  return __builtin_spirv_OpConvertFToS_i64_f32(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_sat(float FloatValue) {
+  return __clamp_sat_long_float(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_Sat_RTE_i64_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f32(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i64_f32(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_sat_rte(float FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToS_Rlong_sat(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_Sat_RTZ_i64_f32(float FloatValue)
-{
-  return __builtin_spirv_OpConvertFToS_Sat_i64_f32(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_sat_rtz(float FloatValue) {
+  return __spirv_ConvertFToS_Rlong_sat(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_Sat_RTP_i64_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToS_Sat_i64_f32(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_sat_rtp(float FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToS_Rlong_sat(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_Sat_RTN_i64_f32(float FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f32( FloatValue );
-  return __builtin_spirv_OpConvertFToS_Sat_i64_f32(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_sat_rtn(float FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToS_Rlong_sat(FloatValue);
 }
 
 #if defined(cl_khr_fp64)
 
-char  __builtin_spirv_OpConvertFToS_RTE_i8_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i8_f64(FloatValue);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_rte(double FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToS_Rchar(FloatValue);
 }
 
-char  __builtin_spirv_OpConvertFToS_RTZ_i8_f64(double FloatValue)
-{
-  return __builtin_spirv_OpConvertFToS_i8_f64(FloatValue);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_rtz(double FloatValue) {
+  return __spirv_ConvertFToS_Rchar(FloatValue);
 }
 
-char  __builtin_spirv_OpConvertFToS_RTP_i8_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i8_f64(FloatValue);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_rtp(double FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToS_Rchar(FloatValue);
 }
 
-char  __builtin_spirv_OpConvertFToS_RTN_i8_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i8_f64(FloatValue);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_rtn(double FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToS_Rchar(FloatValue);
 }
 
-char  __builtin_spirv_OpConvertFToS_Sat_RTE_i8_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i8_f64(FloatValue);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_sat_rte(double FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToS_Rchar_sat(FloatValue);
 }
 
-char  __builtin_spirv_OpConvertFToS_Sat_RTZ_i8_f64(double FloatValue)
-{
-  return __builtin_spirv_OpConvertFToS_Sat_i8_f64(FloatValue);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_sat_rtz(double FloatValue) {
+  return __spirv_ConvertFToS_Rchar_sat(FloatValue);
 }
 
-char  __builtin_spirv_OpConvertFToS_Sat_RTP_i8_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i8_f64(FloatValue);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_sat_rtp(double FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToS_Rchar_sat(FloatValue);
 }
 
-char  __builtin_spirv_OpConvertFToS_Sat_RTN_i8_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i8_f64(FloatValue);
+char __attribute__((overloadable)) __spirv_ConvertFToS_Rchar_sat_rtn(double FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToS_Rchar_sat(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_RTE_i16_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i16_f64(FloatValue);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_rte(double FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToS_Rshort(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_RTZ_i16_f64(double FloatValue)
-{
-  return __builtin_spirv_OpConvertFToS_i16_f64(FloatValue);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_rtz(double FloatValue) {
+  return __spirv_ConvertFToS_Rshort(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_RTP_i16_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i16_f64(FloatValue);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_rtp(double FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToS_Rshort(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_RTN_i16_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i16_f64(FloatValue);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_rtn(double FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToS_Rshort(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_Sat_RTE_i16_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i16_f64(FloatValue);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_sat_rte(double FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToS_Rshort_sat(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_Sat_RTZ_i16_f64(double FloatValue)
-{
-  return __builtin_spirv_OpConvertFToS_Sat_i16_f64(FloatValue);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_sat_rtz(double FloatValue) {
+  return __spirv_ConvertFToS_Rshort_sat(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_Sat_RTP_i16_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i16_f64(FloatValue);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_sat_rtp(double FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToS_Rshort_sat(FloatValue);
 }
 
-short __builtin_spirv_OpConvertFToS_Sat_RTN_i16_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i16_f64(FloatValue);
+short __attribute__((overloadable)) __spirv_ConvertFToS_Rshort_sat_rtn(double FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToS_Rshort_sat(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_RTE_i32_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i32_f64(FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_rte(double FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToS_Rint(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_RTZ_i32_f64(double FloatValue)
-{
-  return __builtin_spirv_OpConvertFToS_i32_f64(FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_rtz(double FloatValue) {
+  return __spirv_ConvertFToS_Rint(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_RTP_i32_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i32_f64(FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_rtp(double FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToS_Rint(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_RTN_i32_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i32_f64(FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_rtn(double FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToS_Rint(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_Sat_RTE_i32_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i32_f64(FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_sat_rte(double FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToS_Rint_sat(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_Sat_RTZ_i32_f64(double FloatValue)
-{
-  return __builtin_spirv_OpConvertFToS_Sat_i32_f64(FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_sat_rtz(double FloatValue) {
+  return __spirv_ConvertFToS_Rint_sat(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_Sat_RTP_i32_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i32_f64(FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_sat_rtp(double FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToS_Rint_sat(FloatValue);
 }
 
-int   __builtin_spirv_OpConvertFToS_Sat_RTN_i32_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i32_f64(FloatValue);
+int __attribute__((overloadable)) __spirv_ConvertFToS_Rint_sat_rtn(double FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToS_Rint_sat(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_RTE_i64_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i64_f64(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_rte(double FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToS_Rlong(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_RTZ_i64_f64(double FloatValue)
-{
-  return __builtin_spirv_OpConvertFToS_i64_f64(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_rtz(double FloatValue) {
+  return __spirv_ConvertFToS_Rlong(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_RTP_i64_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i64_f64(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_rtp(double FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToS_Rlong(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_RTN_i64_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToS_i64_f64(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_rtn(double FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToS_Rlong(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_Sat_i64_f64(double FloatValue)
-{
-  if (FloatValue <= LONG_MIN) {
-    return LONG_MIN;
-  } else if (FloatValue >= LONG_MAX) {
-    return LONG_MAX;
-  }
-  return FloatValue;
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_sat(double FloatValue) {
+  return __clamp_sat_long_double(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_Sat_RTE_i64_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_rint_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i64_f64(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_sat_rte(double FloatValue) {
+  FloatValue = __spirv_ocl_rint(FloatValue);
+  return __spirv_ConvertFToS_Rlong_sat(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_Sat_RTZ_i64_f64(double FloatValue)
-{
-  return __builtin_spirv_OpConvertFToS_Sat_i64_f64(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_sat_rtz(double FloatValue) {
+  return __spirv_ConvertFToS_Rlong_sat(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_Sat_RTP_i64_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_ceil_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i64_f64(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_sat_rtp(double FloatValue) {
+  FloatValue = __spirv_ocl_ceil(FloatValue);
+  return __spirv_ConvertFToS_Rlong_sat(FloatValue);
 }
 
-long  __builtin_spirv_OpConvertFToS_Sat_RTN_i64_f64(double FloatValue)
-{
-  FloatValue = __builtin_spirv_OpenCL_floor_f64(FloatValue);
-  return __builtin_spirv_OpConvertFToS_Sat_i64_f64(FloatValue);
+long __attribute__((overloadable)) __spirv_ConvertFToS_Rlong_sat_rtn(double FloatValue) {
+  FloatValue = __spirv_ocl_floor(FloatValue);
+  return __spirv_ConvertFToS_Rlong_sat(FloatValue);
 }
 
-#endif  // defined(cl_khr_fp64)
+#endif // defined(cl_khr_fp64)
 
-half   __builtin_spirv_OpConvertSToF_RTE_f16_i8(char SignedValue)
-{
-  return SignedValue;
+half __attribute__((overloadable)) __spirv_ConvertSToF_Rhalf_rte(char SignedValue) { return SignedValue; }
+
+half __attribute__((overloadable)) __spirv_ConvertSToF_Rhalf_rtz(char SignedValue) {
+  return SignedValue; // A half can represent a char exactly.
 }
 
-half   __builtin_spirv_OpConvertSToF_RTZ_f16_i8(char SignedValue)
-{
-  return SignedValue;    // A half can represent a char exactly.
+half __attribute__((overloadable)) __spirv_ConvertSToF_Rhalf_rtp(char SignedValue) {
+  return SignedValue; // A half can represent a char exactly.
 }
 
-half   __builtin_spirv_OpConvertSToF_RTP_f16_i8(char SignedValue)
-{
-  return SignedValue;    // A half can represent a char exactly.
+half __attribute__((overloadable)) __spirv_ConvertSToF_Rhalf_rtn(char SignedValue) {
+  return SignedValue; // A half can represent a char exactly.
 }
 
-half   __builtin_spirv_OpConvertSToF_RTN_f16_i8(char SignedValue)
-{
-  return SignedValue;    // A half can represent a char exactly.
+float __attribute__((overloadable)) __spirv_ConvertSToF_Rfloat_rte(char SignedValue) {
+  return __spirv_ConvertSToF_Rfloat(SignedValue);
 }
 
-float  __builtin_spirv_OpConvertSToF_RTE_f32_i8(char SignedValue)
-{
-  return __builtin_spirv_OpConvertSToF_f32_i8(SignedValue);
+float __attribute__((overloadable)) __spirv_ConvertSToF_Rfloat_rtz(char SignedValue) {
+  return __spirv_ConvertSToF_Rfloat(SignedValue);
 }
 
-float  __builtin_spirv_OpConvertSToF_RTZ_f32_i8(char SignedValue)
-{
-  return __builtin_spirv_OpConvertSToF_f32_i8(SignedValue);
+float __attribute__((overloadable)) __spirv_ConvertSToF_Rfloat_rtp(char SignedValue) {
+  return __spirv_ConvertSToF_Rfloat(SignedValue);
 }
 
-float  __builtin_spirv_OpConvertSToF_RTP_f32_i8(char SignedValue)
-{
-  return __builtin_spirv_OpConvertSToF_f32_i8(SignedValue);
-}
-
-float  __builtin_spirv_OpConvertSToF_RTN_f32_i8(char SignedValue)
-{
-  return __builtin_spirv_OpConvertSToF_f32_i8(SignedValue);
+float __attribute__((overloadable)) __spirv_ConvertSToF_Rfloat_rtn(char SignedValue) {
+  return __spirv_ConvertSToF_Rfloat(SignedValue);
 }
 
 #if defined(cl_khr_fp64)
 
-double __builtin_spirv_OpConvertSToF_RTE_f64_i8(char SignedValue)
-{
-  return SignedValue;
+double __attribute__((overloadable)) __spirv_ConvertSToF_Rdouble_rte(char SignedValue) { return SignedValue; }
+
+double __attribute__((overloadable)) __spirv_ConvertSToF_Rdouble_rtz(char SignedValue) {
+  return SignedValue; // A double can represent a char exactly.
 }
 
-double __builtin_spirv_OpConvertSToF_RTZ_f64_i8(char SignedValue)
-{
-  return SignedValue;    // A double can represent a char exactly.
+double __attribute__((overloadable)) __spirv_ConvertSToF_Rdouble_rtp(char SignedValue) {
+  return SignedValue; // A double can represent a char exactly.
 }
 
-double __builtin_spirv_OpConvertSToF_RTP_f64_i8(char SignedValue)
-{
-  return SignedValue;    // A double can represent a char exactly.
+double __attribute__((overloadable)) __spirv_ConvertSToF_Rdouble_rtn(char SignedValue) {
+  return SignedValue; // A double can represent a char exactly.
 }
 
-double __builtin_spirv_OpConvertSToF_RTN_f64_i8(char SignedValue)
-{
-  return SignedValue;    // A double can represent a char exactly.
+#endif // defined(cl_khr_fp64)
+
+half __attribute__((overloadable)) __spirv_ConvertSToF_Rhalf_rte(short SignedValue) { return SignedValue; }
+
+half __attribute__((overloadable)) __spirv_ConvertSToF_Rhalf_rtz(short SignedValue) {
+  float f = __spirv_ConvertSToF_Rfloat(SignedValue);
+  return __spirv_FConvert_Rhalf_rtz(f);
 }
 
-#endif //defined(cl_khr_fp64)
-
-half   __builtin_spirv_OpConvertSToF_RTE_f16_i16(short SignedValue)
-{
-  return SignedValue;
+half __attribute__((overloadable)) __spirv_ConvertSToF_Rhalf_rtp(short SignedValue) {
+  float f = __spirv_ConvertSToF_Rfloat(SignedValue);
+  return __spirv_FConvert_Rhalf_rtp(f);
 }
 
-half   __builtin_spirv_OpConvertSToF_RTZ_f16_i16(short SignedValue)
-{
-  float f = __builtin_spirv_OpConvertSToF_f32_i16(SignedValue);
-  return __builtin_spirv_OpFConvert_RTZ_f16_f32(f);
+half __attribute__((overloadable)) __spirv_ConvertSToF_Rhalf_rtn(short SignedValue) {
+  float f = __spirv_ConvertSToF_Rfloat(SignedValue);
+  return __spirv_FConvert_Rhalf_rtn(f);
 }
 
-half   __builtin_spirv_OpConvertSToF_RTP_f16_i16(short SignedValue)
-{
-  float f = __builtin_spirv_OpConvertSToF_f32_i16(SignedValue);
-  return __builtin_spirv_OpFConvert_RTP_f16_f32(f);
+float __attribute__((overloadable)) __spirv_ConvertSToF_Rfloat_rte(short SignedValue) {
+  return __spirv_ConvertSToF_Rfloat(SignedValue);
 }
 
-half   __builtin_spirv_OpConvertSToF_RTN_f16_i16(short SignedValue)
-{
-  float f = __builtin_spirv_OpConvertSToF_f32_i16(SignedValue);
-  return __builtin_spirv_OpFConvert_RTN_f16_f32(f);
+float __attribute__((overloadable)) __spirv_ConvertSToF_Rfloat_rtz(short SignedValue) {
+  return __spirv_ConvertSToF_Rfloat(SignedValue);
 }
 
-float  __builtin_spirv_OpConvertSToF_RTE_f32_i16(short SignedValue)
-{
-  return __builtin_spirv_OpConvertSToF_f32_i16(SignedValue);
+float __attribute__((overloadable)) __spirv_ConvertSToF_Rfloat_rtp(short SignedValue) {
+  return __spirv_ConvertSToF_Rfloat(SignedValue);
 }
 
-float  __builtin_spirv_OpConvertSToF_RTZ_f32_i16(short SignedValue)
-{
-  return __builtin_spirv_OpConvertSToF_f32_i16(SignedValue);
-}
-
-float  __builtin_spirv_OpConvertSToF_RTP_f32_i16(short SignedValue)
-{
-  return __builtin_spirv_OpConvertSToF_f32_i16(SignedValue);
-}
-
-float  __builtin_spirv_OpConvertSToF_RTN_f32_i16(short SignedValue)
-{
-  return __builtin_spirv_OpConvertSToF_f32_i16(SignedValue);
+float __attribute__((overloadable)) __spirv_ConvertSToF_Rfloat_rtn(short SignedValue) {
+  return __spirv_ConvertSToF_Rfloat(SignedValue);
 }
 
 #if defined(cl_khr_fp64)
 
-double __builtin_spirv_OpConvertSToF_RTE_f64_i16(short SignedValue)
-{
-  return SignedValue;
+double __attribute__((overloadable)) __spirv_ConvertSToF_Rdouble_rte(short SignedValue) { return SignedValue; }
+
+double __attribute__((overloadable)) __spirv_ConvertSToF_Rdouble_rtz(short SignedValue) {
+  return SignedValue; // A double can represent a short exactly.
 }
 
-double __builtin_spirv_OpConvertSToF_RTZ_f64_i16(short SignedValue)
-{
-  return SignedValue;    // A double can represent a short exactly.
+double __attribute__((overloadable)) __spirv_ConvertSToF_Rdouble_rtp(short SignedValue) {
+  return SignedValue; // A double can represent a short exactly.
 }
 
-double __builtin_spirv_OpConvertSToF_RTP_f64_i16(short SignedValue)
-{
-  return SignedValue;    // A double can represent a short exactly.
+double __attribute__((overloadable)) __spirv_ConvertSToF_Rdouble_rtn(short SignedValue) {
+  return SignedValue; // A double can represent a short exactly.
 }
 
-double __builtin_spirv_OpConvertSToF_RTN_f64_i16(short SignedValue)
-{
-  return SignedValue;    // A double can represent a short exactly.
+#endif // defined(cl_khr_fp64)
+
+half __attribute__((overloadable)) __spirv_ConvertSToF_Rhalf_rte(int SignedValue) { return SignedValue; }
+
+half __attribute__((overloadable)) __spirv_ConvertSToF_Rhalf_rtz(int SignedValue) {
+  float f = __spirv_ConvertSToF_Rfloat(SignedValue);
+  return __spirv_FConvert_Rhalf_rtz(f);
 }
 
-#endif  // defined(cl_khr_fp64)
-
-half   __builtin_spirv_OpConvertSToF_RTE_f16_i32(int SignedValue)
-{
-  return SignedValue;
+half __attribute__((overloadable)) __spirv_ConvertSToF_Rhalf_rtp(int SignedValue) {
+  float f = __spirv_ConvertSToF_Rfloat(SignedValue);
+  return __spirv_FConvert_Rhalf_rtp(f);
 }
 
-half   __builtin_spirv_OpConvertSToF_RTZ_f16_i32(int SignedValue)
-{
-  float f = __builtin_spirv_OpConvertSToF_f32_i32(SignedValue);
-  return __builtin_spirv_OpFConvert_RTZ_f16_f32(f);
+half __attribute__((overloadable)) __spirv_ConvertSToF_Rhalf_rtn(int SignedValue) {
+  float f = __spirv_ConvertSToF_Rfloat(SignedValue);
+  return __spirv_FConvert_Rhalf_rtn(f);
 }
 
-half   __builtin_spirv_OpConvertSToF_RTP_f16_i32(int SignedValue)
-{
-  float f = __builtin_spirv_OpConvertSToF_f32_i32(SignedValue);
-  return __builtin_spirv_OpFConvert_RTP_f16_f32(f);
+float __attribute__((overloadable)) __spirv_ConvertSToF_Rfloat_rte(int SignedValue) {
+  return __spirv_ConvertSToF_Rfloat(SignedValue);
 }
 
-half   __builtin_spirv_OpConvertSToF_RTN_f16_i32(int SignedValue)
-{
-  float f = __builtin_spirv_OpConvertSToF_f32_i32(SignedValue);
-  return __builtin_spirv_OpFConvert_RTN_f16_f32(f);
-}
-
-float  __builtin_spirv_OpConvertSToF_RTE_f32_i32(int SignedValue)
-{
-  return __builtin_spirv_OpConvertSToF_f32_i32(SignedValue);
-}
-
-float  __builtin_spirv_OpConvertSToF_RTZ_f32_i32(int SignedValue)
-{
+float __attribute__((overloadable)) __spirv_ConvertSToF_Rfloat_rtz(int SignedValue) {
   return __builtin_IB_itof_rtz(SignedValue);
 }
 
-float  __builtin_spirv_OpConvertSToF_RTP_f32_i32(int SignedValue)
-{
+float __attribute__((overloadable)) __spirv_ConvertSToF_Rfloat_rtp(int SignedValue) {
   return __builtin_IB_itof_rtp(SignedValue);
 }
 
-float  __builtin_spirv_OpConvertSToF_RTN_f32_i32(int SignedValue)
-{
+float __attribute__((overloadable)) __spirv_ConvertSToF_Rfloat_rtn(int SignedValue) {
   return __builtin_IB_itof_rtn(SignedValue);
 }
 
 #if defined(cl_khr_fp64)
 
-double __builtin_spirv_OpConvertSToF_RTE_f64_i32(int SignedValue)
-{
-  return SignedValue;
+double __attribute__((overloadable)) __spirv_ConvertSToF_Rdouble_rte(int SignedValue) { return SignedValue; }
+
+double __attribute__((overloadable)) __spirv_ConvertSToF_Rdouble_rtz(int SignedValue) {
+  return SignedValue; // A double can represent an int exactly.
 }
 
-double __builtin_spirv_OpConvertSToF_RTZ_f64_i32(int SignedValue)
-{
-  return SignedValue;    // A double can represent an int exactly.
+double __attribute__((overloadable)) __spirv_ConvertSToF_Rdouble_rtp(int SignedValue) {
+  return SignedValue; // A double can represent an int exactly.
 }
 
-double __builtin_spirv_OpConvertSToF_RTP_f64_i32(int SignedValue)
-{
-  return SignedValue;    // A double can represent an int exactly.
+double __attribute__((overloadable)) __spirv_ConvertSToF_Rdouble_rtn(int SignedValue) {
+  return SignedValue; // A double can represent an int exactly.
 }
 
-double __builtin_spirv_OpConvertSToF_RTN_f64_i32(int SignedValue)
-{
-  return SignedValue;    // A double can represent an int exactly.
+#endif // defined(cl_khr_fp64)
+
+half __attribute__((overloadable)) __spirv_ConvertSToF_Rhalf_rte(long SignedValue) { return SignedValue; }
+
+half __attribute__((overloadable)) __spirv_ConvertSToF_Rhalf_rtz(long SignedValue) {
+  float f = __spirv_ConvertSToF_Rfloat(SignedValue);
+  return __spirv_FConvert_Rhalf_rtz(f);
 }
 
-#endif  // defined(cl_khr_fp64)
-
-half   __builtin_spirv_OpConvertSToF_RTE_f16_i64(long SignedValue)
-{
-  return SignedValue;
+half __attribute__((overloadable)) __spirv_ConvertSToF_Rhalf_rtp(long SignedValue) {
+  float f = __spirv_ConvertSToF_Rfloat(SignedValue);
+  return __spirv_FConvert_Rhalf_rtp(f);
 }
 
-half   __builtin_spirv_OpConvertSToF_RTZ_f16_i64(long SignedValue)
-{
-  float f = __builtin_spirv_OpConvertSToF_f32_i64(SignedValue);
-  return __builtin_spirv_OpFConvert_RTZ_f16_f32(f);
+half __attribute__((overloadable)) __spirv_ConvertSToF_Rhalf_rtn(long SignedValue) {
+  float f = __spirv_ConvertSToF_Rfloat(SignedValue);
+  return __spirv_FConvert_Rhalf_rtn(f);
 }
 
-half   __builtin_spirv_OpConvertSToF_RTP_f16_i64(long SignedValue)
-{
-  float f = __builtin_spirv_OpConvertSToF_f32_i64(SignedValue);
-  return __builtin_spirv_OpFConvert_RTP_f16_f32(f);
+float __attribute__((overloadable)) __spirv_ConvertSToF_Rfloat_rte(long SignedValue) {
+  return __spirv_ConvertSToF_Rfloat(SignedValue);
 }
 
-half   __builtin_spirv_OpConvertSToF_RTN_f16_i64(long SignedValue)
-{
-  float f = __builtin_spirv_OpConvertSToF_f32_i64(SignedValue);
-  return __builtin_spirv_OpFConvert_RTN_f16_f32(f);
-}
-
-float  __builtin_spirv_OpConvertSToF_RTE_f32_i64(long SignedValue)
-{
-  return __builtin_spirv_OpConvertSToF_f32_i64(SignedValue);
-}
-
-float  __builtin_spirv_OpConvertSToF_RTZ_f32_i64(long SignedValue)
-{
+float __attribute__((overloadable)) __spirv_ConvertSToF_Rfloat_rtz(long SignedValue) {
   return convertSItoFP32(SignedValue, 3);
 }
 
-float  __builtin_spirv_OpConvertSToF_RTP_f32_i64(long SignedValue)
-{
+float __attribute__((overloadable)) __spirv_ConvertSToF_Rfloat_rtp(long SignedValue) {
   return convertSItoFP32(SignedValue, 1);
 }
 
-float  __builtin_spirv_OpConvertSToF_RTN_f32_i64(long SignedValue)
-{
+float __attribute__((overloadable)) __spirv_ConvertSToF_Rfloat_rtn(long SignedValue) {
   return convertSItoFP32(SignedValue, 2);
 }
 
 #if defined(cl_khr_fp64)
 
-double __builtin_spirv_OpConvertSToF_RTE_f64_i64(long SignedValue)
-{
-  return SignedValue;
+double __attribute__((overloadable)) __spirv_ConvertSToF_Rdouble_rte(long SignedValue) { return SignedValue; }
+
+double __attribute__((overloadable)) __spirv_ConvertSToF_Rdouble_rtz(long SignedValue) {
+  if (BIF_FLAG_CTRL_GET(UseNative64BitIntBuiltin)) {
+    return __builtin_IB_itofp64_rtz(SignedValue);
+  } else {
+    int hi = SignedValue >> 32;
+    unsigned int lo = SignedValue & 0xFFFFFFFF;
+    long c = 1l << 32;
+
+    double o_lo = (double)lo, o_hi = (double)hi, o_c = (double)c;
+    // o_c * o_hi + o_lo, using round-to-zero
+    return __builtin_IB_fma_rtz_f64(o_c, o_hi, o_lo);
+  }
 }
 
-double __builtin_spirv_OpConvertSToF_RTZ_f64_i64(long SignedValue)
-{
-  return __builtin_IB_itofp64_rtz(SignedValue);
+double __attribute__((overloadable)) __spirv_ConvertSToF_Rdouble_rtp(long SignedValue) {
+  if (BIF_FLAG_CTRL_GET(UseNative64BitIntBuiltin)) {
+    return __builtin_IB_itofp64_rtp(SignedValue);
+  } else {
+    int hi = SignedValue >> 32;
+    unsigned int lo = SignedValue & 0xFFFFFFFF;
+    long c = 1l << 32;
+
+    double o_lo = (double)lo, o_hi = (double)hi, o_c = (double)c;
+    // o_c * o_hi + o_lo, using round-to-positive-infinity
+    return __builtin_IB_fma_rtp_f64(o_c, o_hi, o_lo);
+  }
 }
 
-double __builtin_spirv_OpConvertSToF_RTP_f64_i64(long SignedValue)
-{
-  return __builtin_IB_itofp64_rtp(SignedValue);
+double __attribute__((overloadable)) __spirv_ConvertSToF_Rdouble_rtn(long SignedValue) {
+  if (BIF_FLAG_CTRL_GET(UseNative64BitIntBuiltin)) {
+    return __builtin_IB_itofp64_rtn(SignedValue);
+  } else {
+    int hi = SignedValue >> 32;
+    unsigned int lo = SignedValue & 0xFFFFFFFF;
+    long c = 1l << 32;
+
+    double o_lo = (double)lo, o_hi = (double)hi, o_c = (double)c;
+    // o_c * o_hi + o_lo, using round-to-negative-infinity
+    return __builtin_IB_fma_rtn_f64(o_c, o_hi, o_lo);
+  }
 }
 
-double __builtin_spirv_OpConvertSToF_RTN_f64_i64(long SignedValue)
-{
-  return __builtin_IB_itofp64_rtn(SignedValue);
+#endif // defined(cl_khr_fp64)
+
+half __attribute__((overloadable)) __spirv_ConvertUToF_Rhalf_rte(uchar UnsignedValue) { return UnsignedValue; }
+
+half __attribute__((overloadable)) __spirv_ConvertUToF_Rhalf_rtz(uchar UnsignedValue) {
+  return UnsignedValue; // A half can represent a uchar exactly.
 }
 
-#endif  // defined(cl_khr_fp64)
+half __attribute__((overloadable)) __spirv_ConvertUToF_Rhalf_rtp(uchar UnsignedValue) { return UnsignedValue; }
 
-half   __builtin_spirv_OpConvertUToF_RTE_f16_i8(uchar UnsignedValue)
-{
-  return UnsignedValue;
+half __attribute__((overloadable)) __spirv_ConvertUToF_Rhalf_rtn(uchar UnsignedValue) {
+  return UnsignedValue; // A half can represent a uchar exactly.
 }
 
-half   __builtin_spirv_OpConvertUToF_RTZ_f16_i8(uchar UnsignedValue)
-{
-  return UnsignedValue;    // A half can represent a uchar exactly.
+float __attribute__((overloadable)) __spirv_ConvertUToF_Rfloat_rte(uchar UnsignedValue) {
+  return __spirv_ConvertUToF_Rfloat(UnsignedValue);
 }
 
-half   __builtin_spirv_OpConvertUToF_RTP_f16_i8(uchar UnsignedValue)
-{
-  return UnsignedValue;
+float __attribute__((overloadable)) __spirv_ConvertUToF_Rfloat_rtz(uchar UnsignedValue) {
+  return __spirv_ConvertUToF_Rfloat(UnsignedValue);
 }
 
-half   __builtin_spirv_OpConvertUToF_RTN_f16_i8(uchar UnsignedValue)
-{
-  return UnsignedValue;    // A half can represent a uchar exactly.
+float __attribute__((overloadable)) __spirv_ConvertUToF_Rfloat_rtp(uchar UnsignedValue) {
+  return __spirv_ConvertUToF_Rfloat(UnsignedValue);
 }
 
-float  __builtin_spirv_OpConvertUToF_RTE_f32_i8(uchar UnsignedValue)
-{
-  return __builtin_spirv_OpConvertUToF_f32_i8(UnsignedValue);
-}
-
-float  __builtin_spirv_OpConvertUToF_RTZ_f32_i8(uchar UnsignedValue)
-{
-  return __builtin_spirv_OpConvertUToF_f32_i8(UnsignedValue);
-}
-
-float  __builtin_spirv_OpConvertUToF_RTP_f32_i8(uchar UnsignedValue)
-{
-  return __builtin_spirv_OpConvertUToF_f32_i8(UnsignedValue);
-}
-
-float  __builtin_spirv_OpConvertUToF_RTN_f32_i8(uchar UnsignedValue)
-{
-  return __builtin_spirv_OpConvertUToF_f32_i8(UnsignedValue);
-}
-
-#if defined(cl_khr_fp64)
-
-double __builtin_spirv_OpConvertUToF_RTE_f64_i8(uchar UnsignedValue)
-{
-  return UnsignedValue;
-}
-
-double __builtin_spirv_OpConvertUToF_RTZ_f64_i8(uchar UnsignedValue)
-{
-  return UnsignedValue;    // A double can represent a uchar exactly.
-}
-
-double __builtin_spirv_OpConvertUToF_RTP_f64_i8(uchar UnsignedValue)
-{
-  return UnsignedValue;
-}
-
-double __builtin_spirv_OpConvertUToF_RTN_f64_i8(uchar UnsignedValue)
-{
-  return UnsignedValue;    // A double can represent a uchar exactly.
-}
-
-#endif  // defined(cl_khr_fp64)
-
-half   __builtin_spirv_OpConvertUToF_RTE_f16_i16(ushort UnsignedValue)
-{
-  return UnsignedValue;
-}
-
-half   __builtin_spirv_OpConvertUToF_RTZ_f16_i16(ushort UnsignedValue)
-{
-  float f = __builtin_spirv_OpConvertUToF_f32_i16(UnsignedValue);
-  return __builtin_spirv_OpFConvert_RTZ_f16_f32(f);
-}
-
-half   __builtin_spirv_OpConvertUToF_RTP_f16_i16(ushort UnsignedValue)
-{
-  float f = __builtin_spirv_OpConvertUToF_f32_i16(UnsignedValue);
-  return __builtin_spirv_OpFConvert_RTP_f16_f32(f);
-}
-
-half   __builtin_spirv_OpConvertUToF_RTN_f16_i16(ushort UnsignedValue)
-{
-  float f = __builtin_spirv_OpConvertUToF_f32_i16(UnsignedValue);
-  return __builtin_spirv_OpFConvert_RTN_f16_f32(f);
-}
-
-float  __builtin_spirv_OpConvertUToF_RTE_f32_i16(ushort UnsignedValue)
-{
-  return __builtin_spirv_OpConvertUToF_f32_i16(UnsignedValue);
-}
-
-float  __builtin_spirv_OpConvertUToF_RTZ_f32_i16(ushort UnsignedValue)
-{
-  return __builtin_spirv_OpConvertUToF_f32_i16(UnsignedValue);
-}
-
-float  __builtin_spirv_OpConvertUToF_RTP_f32_i16(ushort UnsignedValue)
-{
-  return __builtin_spirv_OpConvertUToF_f32_i16(UnsignedValue);
-}
-
-float  __builtin_spirv_OpConvertUToF_RTN_f32_i16(ushort UnsignedValue)
-{
-  return __builtin_spirv_OpConvertUToF_f32_i16(UnsignedValue);
+float __attribute__((overloadable)) __spirv_ConvertUToF_Rfloat_rtn(uchar UnsignedValue) {
+  return __spirv_ConvertUToF_Rfloat(UnsignedValue);
 }
 
 #if defined(cl_khr_fp64)
 
-double __builtin_spirv_OpConvertUToF_RTE_f64_i16(ushort UnsignedValue)
-{
-  return UnsignedValue;
+double __attribute__((overloadable)) __spirv_ConvertUToF_Rdouble_rte(uchar UnsignedValue) { return UnsignedValue; }
+
+double __attribute__((overloadable)) __spirv_ConvertUToF_Rdouble_rtz(uchar UnsignedValue) {
+  return UnsignedValue; // A double can represent a uchar exactly.
 }
 
-double __builtin_spirv_OpConvertUToF_RTZ_f64_i16(ushort UnsignedValue)
-{
-  return UnsignedValue;    // A double can represent a ushort exactly.
+double __attribute__((overloadable)) __spirv_ConvertUToF_Rdouble_rtp(uchar UnsignedValue) { return UnsignedValue; }
+
+double __attribute__((overloadable)) __spirv_ConvertUToF_Rdouble_rtn(uchar UnsignedValue) {
+  return UnsignedValue; // A double can represent a uchar exactly.
 }
 
-double __builtin_spirv_OpConvertUToF_RTP_f64_i16(ushort UnsignedValue)
-{
-  return UnsignedValue;    // A double can represent a ushort exactly.
+#endif // defined(cl_khr_fp64)
+
+half __attribute__((overloadable)) __spirv_ConvertUToF_Rhalf_rte(ushort UnsignedValue) { return UnsignedValue; }
+
+half __attribute__((overloadable)) __spirv_ConvertUToF_Rhalf_rtz(ushort UnsignedValue) {
+  float f = __spirv_ConvertUToF_Rfloat(UnsignedValue);
+  return __spirv_FConvert_Rhalf_rtz(f);
 }
 
-double __builtin_spirv_OpConvertUToF_RTN_f64_i16(ushort UnsignedValue)
-{
-  return UnsignedValue;    // A double can represent a ushort exactly.
+half __attribute__((overloadable)) __spirv_ConvertUToF_Rhalf_rtp(ushort UnsignedValue) {
+  float f = __spirv_ConvertUToF_Rfloat(UnsignedValue);
+  return __spirv_FConvert_Rhalf_rtp(f);
 }
 
-#endif  // defined(cl_khr_fp64)
-
-half   __builtin_spirv_OpConvertUToF_RTE_f16_i32(uint UnsignedValue)
-{
-  return UnsignedValue;
+half __attribute__((overloadable)) __spirv_ConvertUToF_Rhalf_rtn(ushort UnsignedValue) {
+  float f = __spirv_ConvertUToF_Rfloat(UnsignedValue);
+  return __spirv_FConvert_Rhalf_rtn(f);
 }
 
-half   __builtin_spirv_OpConvertUToF_RTZ_f16_i32(uint UnsignedValue)
-{
-  float f = __builtin_spirv_OpConvertUToF_f32_i32(UnsignedValue);
-  return __builtin_spirv_OpFConvert_RTZ_f16_f32(f);
+float __attribute__((overloadable)) __spirv_ConvertUToF_Rfloat_rte(ushort UnsignedValue) {
+  return __spirv_ConvertUToF_Rfloat(UnsignedValue);
 }
 
-half   __builtin_spirv_OpConvertUToF_RTP_f16_i32(uint UnsignedValue)
-{
-  float f = __builtin_spirv_OpConvertUToF_f32_i32(UnsignedValue);
-  return __builtin_spirv_OpFConvert_RTP_f16_f32(f);
+float __attribute__((overloadable)) __spirv_ConvertUToF_Rfloat_rtz(ushort UnsignedValue) {
+  return __spirv_ConvertUToF_Rfloat(UnsignedValue);
 }
 
-half   __builtin_spirv_OpConvertUToF_RTN_f16_i32(uint UnsignedValue)
-{
-  float f = __builtin_spirv_OpConvertUToF_f32_i32(UnsignedValue);
-  return __builtin_spirv_OpFConvert_RTN_f16_f32(f);
+float __attribute__((overloadable)) __spirv_ConvertUToF_Rfloat_rtp(ushort UnsignedValue) {
+  return __spirv_ConvertUToF_Rfloat(UnsignedValue);
 }
 
-float  __builtin_spirv_OpConvertUToF_RTE_f32_i32(uint UnsignedValue)
-{
-  return __builtin_spirv_OpConvertUToF_f32_i32(UnsignedValue);
+float __attribute__((overloadable)) __spirv_ConvertUToF_Rfloat_rtn(ushort UnsignedValue) {
+  return __spirv_ConvertUToF_Rfloat(UnsignedValue);
 }
 
-float  __builtin_spirv_OpConvertUToF_RTZ_f32_i32(uint UnsignedValue)
-{
+#if defined(cl_khr_fp64)
+
+double __attribute__((overloadable)) __spirv_ConvertUToF_Rdouble_rte(ushort UnsignedValue) { return UnsignedValue; }
+
+double __attribute__((overloadable)) __spirv_ConvertUToF_Rdouble_rtz(ushort UnsignedValue) {
+  return UnsignedValue; // A double can represent a ushort exactly.
+}
+
+double __attribute__((overloadable)) __spirv_ConvertUToF_Rdouble_rtp(ushort UnsignedValue) {
+  return UnsignedValue; // A double can represent a ushort exactly.
+}
+
+double __attribute__((overloadable)) __spirv_ConvertUToF_Rdouble_rtn(ushort UnsignedValue) {
+  return UnsignedValue; // A double can represent a ushort exactly.
+}
+
+#endif // defined(cl_khr_fp64)
+
+half __attribute__((overloadable)) __spirv_ConvertUToF_Rhalf_rte(uint UnsignedValue) { return UnsignedValue; }
+
+half __attribute__((overloadable)) __spirv_ConvertUToF_Rhalf_rtz(uint UnsignedValue) {
+  float f = __spirv_ConvertUToF_Rfloat(UnsignedValue);
+  return __spirv_FConvert_Rhalf_rtz(f);
+}
+
+half __attribute__((overloadable)) __spirv_ConvertUToF_Rhalf_rtp(uint UnsignedValue) {
+  float f = __spirv_ConvertUToF_Rfloat(UnsignedValue);
+  return __spirv_FConvert_Rhalf_rtp(f);
+}
+
+half __attribute__((overloadable)) __spirv_ConvertUToF_Rhalf_rtn(uint UnsignedValue) {
+  float f = __spirv_ConvertUToF_Rfloat(UnsignedValue);
+  return __spirv_FConvert_Rhalf_rtn(f);
+}
+
+float __attribute__((overloadable)) __spirv_ConvertUToF_Rfloat_rte(uint UnsignedValue) {
+  return __spirv_ConvertUToF_Rfloat(UnsignedValue);
+}
+
+float __attribute__((overloadable)) __spirv_ConvertUToF_Rfloat_rtz(uint UnsignedValue) {
   return __builtin_IB_uitof_rtz(UnsignedValue);
 }
 
-float  __builtin_spirv_OpConvertUToF_RTP_f32_i32(uint UnsignedValue)
-{
+float __attribute__((overloadable)) __spirv_ConvertUToF_Rfloat_rtp(uint UnsignedValue) {
   return __builtin_IB_uitof_rtp(UnsignedValue);
 }
 
-float  __builtin_spirv_OpConvertUToF_RTN_f32_i32(uint UnsignedValue)
-{
+float __attribute__((overloadable)) __spirv_ConvertUToF_Rfloat_rtn(uint UnsignedValue) {
   return __builtin_IB_uitof_rtn(UnsignedValue);
 }
 
 #if defined(cl_khr_fp64)
 
-double __builtin_spirv_OpConvertUToF_RTE_f64_i32(uint UnsignedValue)
-{
-  return UnsignedValue;
+double __attribute__((overloadable)) __spirv_ConvertUToF_Rdouble_rte(uint UnsignedValue) { return UnsignedValue; }
+
+double __attribute__((overloadable)) __spirv_ConvertUToF_Rdouble_rtz(uint UnsignedValue) {
+  return UnsignedValue; // A double can represent a uint exactly.
 }
 
-double __builtin_spirv_OpConvertUToF_RTZ_f64_i32(uint UnsignedValue)
-{
-  return UnsignedValue;    // A double can represent a uint exactly.
+double __attribute__((overloadable)) __spirv_ConvertUToF_Rdouble_rtp(uint UnsignedValue) {
+  return UnsignedValue; // A double can represent a uint exactly.
 }
 
-double __builtin_spirv_OpConvertUToF_RTP_f64_i32(uint UnsignedValue)
-{
-  return UnsignedValue;    // A double can represent a uint exactly.
+double __attribute__((overloadable)) __spirv_ConvertUToF_Rdouble_rtn(uint UnsignedValue) {
+  return UnsignedValue; // A double can represent a uint exactly.
 }
 
-double __builtin_spirv_OpConvertUToF_RTN_f64_i32(uint UnsignedValue)
-{
-  return UnsignedValue;    // A double can represent a uint exactly.
+#endif // defined(cl_khr_fp64)
+
+half __attribute__((overloadable)) __spirv_ConvertUToF_Rhalf_rte(ulong UnsignedValue) { return UnsignedValue; }
+
+half __attribute__((overloadable)) __spirv_ConvertUToF_Rhalf_rtz(ulong UnsignedValue) {
+  float f = __spirv_ConvertUToF_Rfloat(UnsignedValue);
+  return __spirv_FConvert_Rhalf_rtz(f);
 }
 
-#endif  // defined(cl_khr_fp64)
-
-half   __builtin_spirv_OpConvertUToF_RTE_f16_i64(ulong UnsignedValue)
-{
-  return UnsignedValue;
+half __attribute__((overloadable)) __spirv_ConvertUToF_Rhalf_rtp(ulong UnsignedValue) {
+  float f = __spirv_ConvertUToF_Rfloat(UnsignedValue);
+  return __spirv_FConvert_Rhalf_rtp(f);
 }
 
-half   __builtin_spirv_OpConvertUToF_RTZ_f16_i64(ulong UnsignedValue)
-{
-  float f = __builtin_spirv_OpConvertUToF_f32_i64(UnsignedValue);
-  return __builtin_spirv_OpFConvert_RTZ_f16_f32(f);
+half __attribute__((overloadable)) __spirv_ConvertUToF_Rhalf_rtn(ulong UnsignedValue) {
+  float f = __spirv_ConvertUToF_Rfloat(UnsignedValue);
+  return __spirv_FConvert_Rhalf_rtn(f);
 }
 
-half   __builtin_spirv_OpConvertUToF_RTP_f16_i64(ulong UnsignedValue)
-{
-  float f = __builtin_spirv_OpConvertUToF_f32_i64(UnsignedValue);
-  return __builtin_spirv_OpFConvert_RTP_f16_f32(f);
+float __attribute__((overloadable)) __spirv_ConvertUToF_Rfloat_rte(ulong UnsignedValue) {
+  return __spirv_ConvertUToF_Rfloat(UnsignedValue);
 }
 
-half   __builtin_spirv_OpConvertUToF_RTN_f16_i64(ulong UnsignedValue)
-{
-  float f = __builtin_spirv_OpConvertUToF_f32_i64(UnsignedValue);
-  return __builtin_spirv_OpFConvert_RTN_f16_f32(f);
-}
-
-float  __builtin_spirv_OpConvertUToF_RTE_f32_i64(ulong UnsignedValue)
-{
-  return __builtin_spirv_OpConvertUToF_f32_i64(UnsignedValue);
-}
-
-float  __builtin_spirv_OpConvertUToF_RTZ_f32_i64(ulong UnsignedValue)
-{
+float __attribute__((overloadable)) __spirv_ConvertUToF_Rfloat_rtz(ulong UnsignedValue) {
   return convertUItoFP32(UnsignedValue, 3, false);
 }
 
-float  __builtin_spirv_OpConvertUToF_RTP_f32_i64(ulong UnsignedValue)
-{
+float __attribute__((overloadable)) __spirv_ConvertUToF_Rfloat_rtp(ulong UnsignedValue) {
   return convertUItoFP32(UnsignedValue, 1, false);
 }
 
-float  __builtin_spirv_OpConvertUToF_RTN_f32_i64(ulong UnsignedValue)
-{
+float __attribute__((overloadable)) __spirv_ConvertUToF_Rfloat_rtn(ulong UnsignedValue) {
   return convertUItoFP32(UnsignedValue, 2, false);
 }
 
 #if defined(cl_khr_fp64)
 
-double __builtin_spirv_OpConvertUToF_RTE_f64_i64(ulong UnsignedValue)
-{
-  return UnsignedValue;
+double __attribute__((overloadable)) __spirv_ConvertUToF_Rdouble_rte(ulong UnsignedValue) { return UnsignedValue; }
+
+double __attribute__((overloadable)) __spirv_ConvertUToF_Rdouble_rtz(ulong UnsignedValue) {
+  if (BIF_FLAG_CTRL_GET(UseNative64BitIntBuiltin)) {
+    return __builtin_IB_uitofp64_rtz(UnsignedValue);
+  } else {
+    unsigned int hi = UnsignedValue >> 32;
+    unsigned int lo = UnsignedValue & 0xFFFFFFFF;
+    long c = 1l << 32;
+
+    double o_lo = (double)lo, o_hi = (double)hi, o_c = (double)c;
+    // o_c * o_hi + o_lo, using round-to-zero
+    return __builtin_IB_fma_rtz_f64(o_c, o_hi, o_lo);
+  }
 }
 
-double __builtin_spirv_OpConvertUToF_RTZ_f64_i64(ulong UnsignedValue)
-{
-  return __builtin_IB_uitofp64_rtz(UnsignedValue);
+double __attribute__((overloadable)) __spirv_ConvertUToF_Rdouble_rtp(ulong UnsignedValue) {
+  if (BIF_FLAG_CTRL_GET(UseNative64BitIntBuiltin)) {
+    return __builtin_IB_uitofp64_rtp(UnsignedValue);
+  } else {
+    unsigned int hi = UnsignedValue >> 32;
+    unsigned int lo = UnsignedValue & 0xFFFFFFFF;
+    long c = 1l << 32;
+
+    double o_lo = (double)lo, o_hi = (double)hi, o_c = (double)c;
+    // o_c * o_hi + o_lo, using round-to-positive-infinity
+    return __builtin_IB_fma_rtp_f64(o_c, o_hi, o_lo);
+  }
 }
 
-double __builtin_spirv_OpConvertUToF_RTP_f64_i64(ulong UnsignedValue)
-{
-  return __builtin_IB_uitofp64_rtp(UnsignedValue);
-}
+double __attribute__((overloadable)) __spirv_ConvertUToF_Rdouble_rtn(ulong UnsignedValue) {
+  if (BIF_FLAG_CTRL_GET(UseNative64BitIntBuiltin)) {
+    return __builtin_IB_uitofp64_rtn(UnsignedValue);
+  } else {
+    unsigned int hi = UnsignedValue >> 32;
+    unsigned int lo = UnsignedValue & 0xFFFFFFFF;
+    long c = 1l << 32;
 
-double __builtin_spirv_OpConvertUToF_RTN_f64_i64(ulong UnsignedValue)
-{
-  return __builtin_IB_uitofp64_rtn(UnsignedValue);
-}
-
-#endif  // defined(cl_khr_fp64)
-
-uchar  __builtin_spirv_OpUConvert_Sat_i8_i8(uchar UnsignedValue)
-{
-  return UnsignedValue;
-}
-
-ushort __builtin_spirv_OpUConvert_Sat_i16_i8(uchar UnsignedValue)
-{
-  return UnsignedValue;
-}
-
-uint   __builtin_spirv_OpUConvert_Sat_i32_i8(uchar UnsignedValue)
-{
-  return (uint)UnsignedValue;
-}
-
-ulong  __builtin_spirv_OpUConvert_Sat_i64_i8(uchar UnsignedValue)
-{
-  return (ulong)UnsignedValue;
-}
-
-uchar  __builtin_spirv_OpUConvert_Sat_i8_i16(ushort UnsignedValue)
-{
-      //return __builtin_IB_ustouc_sat((ushort)UnsignedValue);
-      if (UnsignedValue > (uchar)0xff)
-      {
-        return (uchar)0xff;
-      }
-      return (uchar)UnsignedValue;
-}
-
-ushort __builtin_spirv_OpUConvert_Sat_i16_i16(ushort UnsignedValue)
-{
-  return UnsignedValue;
-}
-
-uint   __builtin_spirv_OpUConvert_Sat_i32_i16(ushort UnsignedValue)
-{
-  return (uint)UnsignedValue;
-}
-
-ulong  __builtin_spirv_OpUConvert_Sat_i64_i16(ushort UnsignedValue)
-{
-  return (ulong)UnsignedValue;
-}
-
-uchar  __builtin_spirv_OpUConvert_Sat_i8_i32(uint UnsignedValue)
-{
-      //return __builtin_IB_uitouc_sat((uint)UnsignedValue);
-      if (UnsignedValue > UCHAR_MAX)
-      {
-        return UCHAR_MAX;
-      }
-      return (uchar)UnsignedValue;
-}
-
-ushort __builtin_spirv_OpUConvert_Sat_i16_i32(uint UnsignedValue)
-{
-      if (UnsignedValue > (ushort)0xffff) {
-        return (ushort)0xffff;
-      }
-      return (ushort)UnsignedValue;
-}
-
-uint   __builtin_spirv_OpUConvert_Sat_i32_i32(uint UnsignedValue)
-{
-  return UnsignedValue;
-}
-
-ulong  __builtin_spirv_OpUConvert_Sat_i64_i32(uint UnsignedValue)
-{
-  return (ulong)UnsignedValue;
-}
-
-uchar  __builtin_spirv_OpUConvert_Sat_i8_i64(ulong UnsignedValue)
-{
-  return (UnsignedValue >= UCHAR_MAX) ? UCHAR_MAX : (uchar)UnsignedValue;
-}
-
-ushort __builtin_spirv_OpUConvert_Sat_i16_i64(ulong UnsignedValue)
-{
-  return (UnsignedValue >= USHRT_MAX) ? USHRT_MAX : (ushort)UnsignedValue;
-}
-
-uint   __builtin_spirv_OpUConvert_Sat_i32_i64(ulong UnsignedValue)
-{
-  return (UnsignedValue >= UINT_MAX) ? UINT_MAX : (uint)UnsignedValue;
-}
-
-ulong  __builtin_spirv_OpUConvert_Sat_i64_i64(ulong UnsignedValue)
-{
-  return UnsignedValue;
-}
-
-char  __builtin_spirv_OpSConvert_Sat_i8_i8(char SignedValue)
-{
-  return SignedValue;
-}
-
-short __builtin_spirv_OpSConvert_Sat_i16_i8(char SignedValue)
-{
-  return (short)SignedValue;
-}
-
-int   __builtin_spirv_OpSConvert_Sat_i32_i8(char SignedValue)
-{
-  return (int)SignedValue;
-}
-
-long  __builtin_spirv_OpSConvert_Sat_i64_i8(char SignedValue)
-{
-  return __builtin_spirv_OpSConvert_i64_i8(SignedValue);
-}
-
-char  __builtin_spirv_OpSConvert_Sat_i8_i16(short SignedValue)
-{
-      //return __builtin_IB_stoc_sat((short)SignedValue);
-      short res = __builtin_spirv_OpenCL_s_clamp_i16_i16_i16(SignedValue, (short)CHAR_MIN, (short)CHAR_MAX);
-      return (char)res;
-}
-
-short __builtin_spirv_OpSConvert_Sat_i16_i16(short SignedValue)
-{
-  return SignedValue;
-}
-
-int   __builtin_spirv_OpSConvert_Sat_i32_i16(short SignedValue)
-{
-  return (int)SignedValue;
-}
-
-long  __builtin_spirv_OpSConvert_Sat_i64_i16(short SignedValue)
-{
-  return __builtin_spirv_OpSConvert_i64_i16(SignedValue);
-}
-
-char  __builtin_spirv_OpSConvert_Sat_i8_i32(int SignedValue)
-{
-      //return __builtin_IB_itoc_sat((int)SignedValue);
-      int res = __builtin_spirv_OpenCL_s_clamp_i32_i32_i32(SignedValue, (int)CHAR_MIN, (int)CHAR_MAX);
-      return (char)res;
-}
-
-short __builtin_spirv_OpSConvert_Sat_i16_i32(int SignedValue)
-{
-      //return __builtin_IB_itos_sat((int)SignedValue);
-      int res = __builtin_spirv_OpenCL_s_clamp_i32_i32_i32(SignedValue, (int)SHRT_MIN, (int)SHRT_MAX);
-      return (short)res;
-}
-
-int   __builtin_spirv_OpSConvert_Sat_i32_i32(int SignedValue)
-{
-  return SignedValue;
-}
-
-long  __builtin_spirv_OpSConvert_Sat_i64_i32(int SignedValue)
-{
-  return __builtin_spirv_OpSConvert_i64_i32(SignedValue);
-}
-
-char  __builtin_spirv_OpSConvert_Sat_i8_i64(long SignedValue)
-{
-    if (SignedValue <= CHAR_MIN)
-    {
-        return CHAR_MIN;
-    }
-    else if (SignedValue >= CHAR_MAX)
-    {
-        return CHAR_MAX;
-    }
-    return (char)SignedValue;
-}
-
-short __builtin_spirv_OpSConvert_Sat_i16_i64(long SignedValue)
-{
-    if (SignedValue <= SHRT_MIN)
-    {
-        return SHRT_MIN;
-    }
-    else if (SignedValue >= SHRT_MAX)
-    {
-        return SHRT_MAX;
-    }
-    return (short)SignedValue;
-}
-
-int   __builtin_spirv_OpSConvert_Sat_i32_i64(long SignedValue)
-{
-    if (SignedValue <= INT_MIN)
-    {
-        return INT_MIN;
-    }
-    else if (SignedValue >= INT_MAX)
-    {
-        return INT_MAX;
-    }
-    return (int)SignedValue;
-}
-
-long  __builtin_spirv_OpSConvert_Sat_i64_i64(long SignedValue)
-{
-  return __builtin_spirv_OpSConvert_i64_i64(SignedValue);
-}
-
-half   __builtin_spirv_OpFConvert_RTE_f16_f16(half FloatValue)
-{
-  return FloatValue;
-}
-
-half   __builtin_spirv_OpFConvert_RTZ_f16_f16(half FloatValue)
-{
-  return FloatValue;
-}
-
-half   __builtin_spirv_OpFConvert_RTP_f16_f16(half FloatValue)
-{
-  return FloatValue;
-}
-
-half   __builtin_spirv_OpFConvert_RTN_f16_f16(half FloatValue)
-{
-  return FloatValue;
-}
-
-float  __builtin_spirv_OpFConvert_RTE_f32_f16(half FloatValue)
-{
-  return FloatValue;
-}
-
-float  __builtin_spirv_OpFConvert_RTZ_f32_f16(half FloatValue)
-{
-  return FloatValue;
-}
-
-float  __builtin_spirv_OpFConvert_RTP_f32_f16(half FloatValue)
-{
-  return FloatValue;
-}
-
-float  __builtin_spirv_OpFConvert_RTN_f32_f16(half FloatValue)
-{
-  return FloatValue;
-}
-
-#if defined(cl_khr_fp64)
-
-double __builtin_spirv_OpFConvert_RTE_f64_f16(half FloatValue)
-{
-  return FloatValue;
-}
-
-double __builtin_spirv_OpFConvert_RTZ_f64_f16(half FloatValue)
-{
-  return FloatValue;
-}
-
-double __builtin_spirv_OpFConvert_RTP_f64_f16(half FloatValue)
-{
-  return FloatValue;
-}
-
-double __builtin_spirv_OpFConvert_RTN_f64_f16(half FloatValue)
-{
-  return FloatValue;
+    double o_lo = (double)lo, o_hi = (double)hi, o_c = (double)c;
+    // o_c * o_hi + o_lo, using round-to-negative-infinity
+    return __builtin_IB_fma_rtn_f64(o_c, o_hi, o_lo);
+  }
 }
 
 #endif // defined(cl_khr_fp64)
 
-half   __builtin_spirv_OpFConvert_RTE_f16_f32(float FloatValue)
-{
-  return FloatValue;
-}
-
-half   __builtin_spirv_OpFConvert_RTZ_f16_f32(float FloatValue)
-{
-  return __builtin_IB_ftoh_rtz(FloatValue);
-}
-
-half   __builtin_spirv_OpFConvert_RTP_f16_f32(float FloatValue)
-{
-  return __builtin_IB_ftoh_rtp(FloatValue);
-}
-
-half   __builtin_spirv_OpFConvert_RTN_f16_f32(float FloatValue)
-{
-  return __builtin_IB_ftoh_rtn(FloatValue);
-}
-
-float  __builtin_spirv_OpFConvert_RTE_f32_f32(float FloatValue)
-{
-  return __builtin_spirv_OpFConvert_f32_f32(FloatValue);
-}
-
-float  __builtin_spirv_OpFConvert_RTZ_f32_f32(float FloatValue)
-{
-  return __builtin_spirv_OpFConvert_f32_f32(FloatValue);
-}
-
-float  __builtin_spirv_OpFConvert_RTP_f32_f32(float FloatValue)
-{
-  return __builtin_spirv_OpFConvert_f32_f32(FloatValue);
-}
-
-float  __builtin_spirv_OpFConvert_RTN_f32_f32(float FloatValue)
-{
-  return __builtin_spirv_OpFConvert_f32_f32(FloatValue);
-}
-
+GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_SignedToFloat(ConvertSToF, half, f16)
+    GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_SignedToFloat(ConvertSToF, float, f32)
 #if defined(cl_khr_fp64)
-
-double __builtin_spirv_OpFConvert_RTE_f64_f32(float FloatValue)
-{
-  return FloatValue;
-}
-
-double __builtin_spirv_OpFConvert_RTZ_f64_f32(float FloatValue)
-{
-  return FloatValue;    // A double can represent a float exactly.
-}
-
-double __builtin_spirv_OpFConvert_RTP_f64_f32(float FloatValue)
-{
-  return FloatValue;    // A double can represent a float exactly.
-}
-
-double __builtin_spirv_OpFConvert_RTN_f64_f32(float FloatValue)
-{
-  return FloatValue;    // A double can represent a float exactly.
-}
-
-half   __builtin_spirv_OpFConvert_RTE_f16_f64(double FloatValue)
-{
-  return __builtin_spirv_OpFConvert_f16_f64(FloatValue);
-}
-
-half   __builtin_spirv_OpFConvert_RTZ_f16_f64(double FloatValue)
-{
-  float f = __builtin_spirv_OpFConvert_RTZ_f32_f64(FloatValue);
-  return __builtin_spirv_OpFConvert_RTZ_f16_f32(f);
-}
-
-half   __builtin_spirv_OpFConvert_RTP_f16_f64(double FloatValue)
-{
-  float f = __builtin_spirv_OpFConvert_RTP_f32_f64(FloatValue);
-  return __builtin_spirv_OpFConvert_RTP_f16_f32(f);
-}
-
-half   __builtin_spirv_OpFConvert_RTN_f16_f64(double FloatValue)
-{
-  float f = __builtin_spirv_OpFConvert_RTN_f32_f64(FloatValue);
-  return __builtin_spirv_OpFConvert_RTN_f16_f32(f);
-}
-
-float  __builtin_spirv_OpFConvert_RTE_f32_f64(double FloatValue)
-{
-  return FloatValue;
-}
-
-float  __builtin_spirv_OpFConvert_RTZ_f32_f64(double FloatValue)
-{
-  double a = FloatValue;
-  uint fp = (as_ulong(a) >> (DOUBLE_BITS - FLOAT_BITS)) & FLOAT_SIGN_MASK;  // sign bit
-  double abs_a = as_double((as_ulong(a) & ~DOUBLE_SIGN_MASK));
-
-  // +/- nan
-  if (abs_a != abs_a)
-  {
-    fp = fp | (as_ulong(abs_a) >> (DOUBLE_BITS - FLOAT_BITS));
-    fp = fp | FLOAT_MANTISSA_MASK;  // Lose any QNANs
-  }
-  else if (abs_a == (double)INFINITY)
-  {
-    fp = fp | as_uint(INFINITY);
-  }
-  // overflow
-  else if( abs_a > 0x1.fffffep+127) // max float
-  {
-    fp = fp | as_uint(0x1.fffffep+127f);
-  }
-  // underflow
-  else if (abs_a <= 0x1p-150)       // min float
-  {
-    // nothing
-  }
-  // denormal
-  else if (abs_a < 0x1p-126)        // largest float, non-denormal
-  {
-    // Multiply/shift abs_a by 0x1p149 in order to represent the eventual
-    // float denormal part as a double integer before truncating.
-    uint* abs_a_ptr = (uint*)&abs_a;
-    abs_a_ptr[1] = abs_a_ptr[1] + 0x09500000;         // abs_a = abs_a * 0x1p149
-    int abs_fp = (int)abs_a;                          // truncate
-
-    fp = fp | abs_fp;
-  }
-  else
-  {
-    ulong a2 = as_ulong(a);
-    a2 = a2 & 0xFFFFFFFFE0000000ULL;    // Mask/truncate all usable bits of float type
-    a2 = a2 - 0x3800000000000000ULL;    // Convert from double bias to float bias
-    fp = fp | (uint)(a2 >> (DOUBLE_MANTISSA_BITS - FLOAT_MANTISSA_BITS));
-  }
-
-  return as_float(fp);
-}
-
-float  __builtin_spirv_OpFConvert_RTP_f32_f64(double FloatValue)
-{
-  return __intel_convert_float_rtp_rtn(FloatValue, RT_POS);
-}
-
-float  __builtin_spirv_OpFConvert_RTN_f32_f64(double FloatValue)
-{
-  return __intel_convert_float_rtp_rtn(FloatValue, RT_NEG);
-}
-
-double __builtin_spirv_OpFConvert_RTE_f64_f64(double FloatValue)
-{
-  return FloatValue;
-}
-
-double __builtin_spirv_OpFConvert_RTZ_f64_f64(double FloatValue)
-{
-  return FloatValue;
-}
-
-double __builtin_spirv_OpFConvert_RTP_f64_f64(double FloatValue)
-{
-  return FloatValue;
-}
-
-double __builtin_spirv_OpFConvert_RTN_f64_f64(double FloatValue)
-{
-  return FloatValue;
-}
-
-#endif // defined(cl_khr_fp64)
-
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_SignedToFloat( __builtin_spirv_OpConvertSToF, half, f16)
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_SignedToFloat( __builtin_spirv_OpConvertSToF, float, f32)
-#if defined(cl_khr_fp64)
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_SignedToFloat( __builtin_spirv_OpConvertSToF, double, f64)
+        GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_SignedToFloat(ConvertSToF, double, f64)
 #endif
 
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_UnsignedToFloat( __builtin_spirv_OpConvertUToF, half, f16)
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_UnsignedToFloat( __builtin_spirv_OpConvertUToF, float, f32)
+            GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_UnsignedToFloat(ConvertUToF, half, f16)
+                GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_UnsignedToFloat(ConvertUToF, float, f32)
 #if defined(cl_khr_fp64)
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_UnsignedToFloat( __builtin_spirv_OpConvertUToF, double, f64)
+                    GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_UnsignedToFloat(ConvertUToF, double, f64)
 #endif
 
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_Float( __builtin_spirv_OpFConvert, half, f16)
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_Float( __builtin_spirv_OpFConvert, float, f32)
-#if defined(cl_khr_fp64)
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_Float( __builtin_spirv_OpFConvert, double, f64)
-#endif
+                        GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_FloatToInteger(ConvertFToS, char, i8)
+                            GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_FloatToInteger(ConvertFToS, short, i16)
+                                GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_FloatToInteger(ConvertFToS, int, i32)
+                                    GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_FloatToInteger(ConvertFToS, long, i64)
 
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_Signed( __builtin_spirv_OpSConvert, char, i8)
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_Signed( __builtin_spirv_OpSConvert, short, i16)
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_Signed( __builtin_spirv_OpSConvert, int, i32)
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_Signed( __builtin_spirv_OpSConvert, long, i64)
+                                        GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_FloatToInteger(ConvertFToU, uchar, i8)
+                                            GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_FloatToInteger(ConvertFToU, ushort,
+                                                                                                    i16)
+                                                GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_FloatToInteger(ConvertFToU,
+                                                                                                        uint, i32)
+                                                    GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_FloatToInteger(ConvertFToU,
+                                                                                                            ulong, i64)
 
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_Unsigned( __builtin_spirv_OpUConvert, uchar, i8)
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_Unsigned( __builtin_spirv_OpUConvert, ushort, i16)
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_Unsigned( __builtin_spirv_OpUConvert, uint, i32)
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_Unsigned( __builtin_spirv_OpUConvert, ulong, i64)
+                                                        float convertUItoFP32(ulong value, char roundingMode, bool s) {
+  uint Hi = (uint)(value >> 32);
+  uint Lo = (uint)(value & 0x00000000FFFFFFFF);
+  float Res_Rounded;
+  float NewValue;
+  uint ShiftAmount = __spirv_ocl_clz((int)Hi);
 
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_FloatToInteger( __builtin_spirv_OpConvertFToS, char, i8)
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_FloatToInteger( __builtin_spirv_OpConvertFToS, short, i16)
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_FloatToInteger( __builtin_spirv_OpConvertFToS, int, i32)
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_FloatToInteger( __builtin_spirv_OpConvertFToS, long, i64)
+  // For rtn and rtp we need to switch the rounding mode if
+  // the sign bit is negative in order get the correct magnitude
 
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_FloatToInteger( __builtin_spirv_OpConvertFToU, uchar, i8)
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_FloatToInteger( __builtin_spirv_OpConvertFToU, ushort, i16)
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_FloatToInteger( __builtin_spirv_OpConvertFToU, uint, i32)
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_FloatToInteger( __builtin_spirv_OpConvertFToU, ulong, i64)
-
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_Special_Sat_SignedToUnsigned( __builtin_spirv_OpSatConvertSToU, uchar, i8)
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_Special_Sat_SignedToUnsigned( __builtin_spirv_OpSatConvertSToU, ushort, i16)
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_Special_Sat_SignedToUnsigned( __builtin_spirv_OpSatConvertSToU, uint, i32)
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_Special_Sat_SignedToUnsigned( __builtin_spirv_OpSatConvertSToU, ulong, i64)
-
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_Special_Sat_UnsignedToSigned( __builtin_spirv_OpSatConvertUToS, char, i8)
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_Special_Sat_UnsignedToSigned( __builtin_spirv_OpSatConvertUToS, short, i16)
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_Special_Sat_UnsignedToSigned( __builtin_spirv_OpSatConvertUToS, int, i32)
-GENERATE_CONVERSIONS_FUNCTIONS_ALL_TYPES_Special_Sat_UnsignedToSigned( __builtin_spirv_OpSatConvertUToS, long, i64)
-
-#if defined(cl_khr_fp64)
-
-INLINE float __intel_convert_float_rtp_rtn(double a, uint direction)
-{
-  uint fp = (as_ulong(a) >> (DOUBLE_BITS - FLOAT_BITS)) & FLOAT_SIGN_MASK;  // sign bit
-  uint sign = fp >> (FLOAT_BITS - 1);
-  double abs_a = as_double((as_ulong(a) & ~DOUBLE_SIGN_MASK));
-
-  // +/- nan
-  if (abs_a != abs_a)
-  {
-    fp = fp | (as_ulong(abs_a) >> (DOUBLE_BITS - FLOAT_BITS));
-    fp = fp | FLOAT_MANTISSA_MASK;      // Lose any QNANs
+  if (roundingMode == 1 && s) {
+    roundingMode = 2;
+  } else if (roundingMode == 2 && s) {
+    roundingMode = 1;
   }
-  // overflow
-  else if( abs_a > 0x1.fffffep+127)     // max float
-  {
-    // overflow in the direction of the round?
-    if (sign == direction)
-    {
-      fp = fp | as_uint(INFINITY);
+
+  if (Hi != 0) {
+    uint InnerResHi = Hi;
+    uint InnerResLo = Lo;
+    if (ShiftAmount != 0) {
+      uint L, H;
+      L = Lo << ShiftAmount;
+      H = (Hi << ShiftAmount) | (Lo >> -ShiftAmount);
+      InnerResHi = H;
+      InnerResLo = L;
     }
-    else
-    {
-      if (abs_a == (double)INFINITY)
-      {
-        fp = fp | as_uint(INFINITY);
-      }
+
+    switch (roundingMode) {
+    case 0: // rte (same as default)
+      Res_Rounded = InnerResLo ? (float)(InnerResHi | 1) : (float)InnerResHi;
+      break;
+    case 1: // rtp
+      if (InnerResLo != 0)
+        Res_Rounded = __spirv_ConvertUToF_Rfloat_rtp(InnerResHi | 1);
       else
-      {
-        fp = fp | as_uint(0x1.fffffep+127f);
-      }
+        Res_Rounded = __spirv_ConvertUToF_Rfloat_rtp(InnerResHi);
+      break;
+    case 2: // rtn
+    case 3: // rtz
+      Res_Rounded = __spirv_ConvertUToF_Rfloat_rtz(InnerResHi);
+      break;
+    default:
+      Res_Rounded = InnerResLo ? (float)(InnerResHi | 1) : (float)InnerResHi;
     }
-  }
-  // underflow
-  else if (abs_a <= 0x1p-150)    // min float
-  {
-    // non-zero
-    if (as_ulong(abs_a) && (sign == direction))
-    {
-      // round away from zero
-      fp = fp | 0x00000001;
-    }
-  }
-  // denormal
-  else if (abs_a < 0x1p-126)     // largest float, non-denormal
-  {
-    // Multiply/shift abs_a by 0x1p149 in order to represent the eventual
-    // float denormal part as a double integer before truncating.
-    uint* abs_a_ptr = (uint*)&abs_a;
-    abs_a_ptr[1] = abs_a_ptr[1] + 0x09500000;         // abs_a = abs_a * 0x1p149
-    int abs_fp = (int)abs_a;                          // truncate
-
-    if (sign == direction)
-    {
-      // If any factional precision was lost in truncation, round away from
-      // zero.
-      abs_fp += (double)abs_fp != abs_a;
-    }
-
-    fp = fp | abs_fp;
-  }
-  else
-  {
-    ulong a2 = as_ulong(a);
-    a2 = a2 & 0xFFFFFFFFE0000000ULL;                  // Mask/truncate all usable bits of float type
-    if ((as_ulong(a) != a2) && (sign == direction))   // Losing any fractional component? And is negative?
-    {
-      a2 = a2 + 0x0000000020000000ULL;                //   yes, round float away from zero
-    }
-    a2 = a2 - 0x3800000000000000ULL;                  // Convert from double bias to float bias
-    fp = fp | (uint)(a2 >> (DOUBLE_MANTISSA_BITS - FLOAT_MANTISSA_BITS));
-  }
-
-  return as_float(fp);
-}
-
-#endif // defined(cl_khr_fp64)
-
-
-float convertUItoFP32(ulong value, char roundingMode, bool s)
-{
-    uint Hi = (uint)(value >> 32);
-    uint Lo = (uint)(value & 0x00000000FFFFFFFF);
-    float Res_Rounded;
-    float NewValue;
-    uint ShiftAmount = __builtin_spirv_OpenCL_clz_i32(Hi);
-
-    //For rtn and rtp we need to switch the rounding mode if
-    //the sign bit is negative in order get the correct magnitude
-
-    if (roundingMode == 1 && s )
-    {
-        roundingMode = 2;
-    }
-    else if (roundingMode == 2 && s )
-    {
-        roundingMode = 1;
-    }
-
-    if (Hi != 0)
-    {
-        uint InnerResHi = Hi;
-        uint InnerResLo = Lo;
-        if(ShiftAmount != 0)
-        {
-            uint L, H;
-            L = Lo << ShiftAmount;
-            H = (Hi << ShiftAmount) | (Lo >> -ShiftAmount);
-            InnerResHi = H;
-            InnerResLo = L;
-        }
-
-        switch(roundingMode)
-        {
-            case 0: //rte (same as default)
-                Res_Rounded = InnerResLo ? (float)(InnerResHi | 1) : (float)InnerResHi;
-                break;
-            case 1: //rtp
-                if (InnerResLo != 0)
-                    Res_Rounded = __builtin_spirv_OpConvertUToF_RTP_f32_i32(InnerResHi | 1);
-                else
-                    Res_Rounded = __builtin_spirv_OpConvertUToF_RTP_f32_i32(InnerResHi);
-                break;
-            case 2: //rtn
-            case 3: //rtz
-                Res_Rounded = __builtin_spirv_OpConvertUToF_RTZ_f32_i32(InnerResHi);
-                break;
-            default:
-                Res_Rounded = InnerResLo ? (float)(InnerResHi | 1) : (float)InnerResHi;
-        }
-    }
+  } else {
+    if (roundingMode == 1) // rtp
+      Res_Rounded = __spirv_ConvertUToF_Rfloat_rtp(Lo);
+    else if (roundingMode > 1) // rtn and rtz
+      Res_Rounded = __spirv_ConvertUToF_Rfloat_rtz(Lo);
     else
-    {
-        if (roundingMode == 1) //rtp
-            Res_Rounded = __builtin_spirv_OpConvertUToF_RTP_f32_i32(Lo);
-        else if (roundingMode > 1)  //rtn and rtz
-            Res_Rounded = __builtin_spirv_OpConvertUToF_RTZ_f32_i32(Lo);
-        else
-            Res_Rounded = (float)Lo;
-    }
+      Res_Rounded = (float)Lo;
+  }
 
-    float exp = as_float((159 - ShiftAmount) << 23);
-    NewValue = Res_Rounded * exp;
-    return NewValue;
+  float exp = as_float((159 - ShiftAmount) << 23);
+  NewValue = Res_Rounded * exp;
+  return NewValue;
 }
 
+float convertSItoFP32(long value, char roundingMode) {
+  uint Hi = (uint)(value >> 32);
+  uint Lo = (uint)(value & 0x00000000FFFFFFFF);
+  uint sign_bit = as_uint(as_int(Hi) >> 31);
+  float NewValue;
+  Lo = Lo ^ sign_bit;
+  uint Hi_add = Hi ^ sign_bit;
 
-float convertSItoFP32(long value, char roundingMode)
-{
-    uint Hi = (uint)(value >> 32);
-    uint Lo = (uint)(value & 0x00000000FFFFFFFF);
-    uint sign_bit = as_uint(as_int(Hi) >> 31);
-    float NewValue;
-    Lo = Lo ^ sign_bit;
-    uint Hi_add = Hi ^ sign_bit;
+  uint Lo_new = Lo - sign_bit;
+  uint acc = Lo < sign_bit ? 1 : 0;
+  Hi = Hi_add - sign_bit - acc;
 
-    uint Lo_new = Lo - sign_bit;
-    uint acc = Lo < sign_bit ? 1 : 0;
-    Hi = Hi_add - sign_bit - acc;
+  ulong combined = ((ulong)Hi << 32) | (ulong)Lo_new;
+  if (sign_bit == 0) {
+    NewValue = convertUItoFP32(combined, roundingMode, false);
+  } else {
+    NewValue = convertUItoFP32(combined, roundingMode, true);
+  }
 
-    ulong combined = ((ulong)Hi << 32) | (ulong)Lo_new;
-    if (sign_bit == 0)
-    {
-        NewValue = convertUItoFP32(combined, roundingMode, false );
-    }
-    else
-    {
-        NewValue = convertUItoFP32(combined, roundingMode, true );
-    }
+  sign_bit = sign_bit & 0x80000000;
 
-    sign_bit = sign_bit & 0x80000000;
-
-    return as_float(as_uint(NewValue) | sign_bit);
+  return as_float(as_uint(NewValue) | sign_bit);
 }
 
-#if (__OPENCL_C_VERSION__ >= CL_VERSION_2_0)
-INLINE private void* __builtin_spirv_OpGenericCastToPtrExplicit_p0i8_p4i8_i32(const generic void *Pointer, StorageClass_t Storage)
-{
-    return __builtin_IB_to_private(Pointer);
+// lfsr scalar
+char __attribute__((overloadable)) __spirv_GaloisLFSRINTEL(char seed, char polynomial) {
+  char4 seed4, poly4;
+  seed4.x = seed;
+  poly4.x = polynomial;
+  uint result = __builtin_IB_lfsr_b8v4(as_uint(seed4), as_uint(poly4));
+  return as_char4(result).x;
 }
-
-INLINE local   void* __builtin_spirv_OpGenericCastToPtrExplicit_p3i8_p4i8_i32(const generic void *Pointer, StorageClass_t Storage)
-{
-    return __builtin_IB_to_local(Pointer);
+short __attribute__((overloadable)) __spirv_GaloisLFSRINTEL(short seed, short polynomial) {
+  short2 seed2, poly2;
+  seed2.x = seed;
+  poly2.x = polynomial;
+  uint result = __builtin_IB_lfsr_b16v2(as_uint(seed2), as_uint(poly2));
+  return as_short2(result).x;
 }
-
-INLINE global  void* __builtin_spirv_OpGenericCastToPtrExplicit_p1i8_p4i8_i32(const generic void *Pointer, StorageClass_t Storage)
-{
-    if((__builtin_spirv_OpGenericCastToPtrExplicit_p3i8_p4i8_i32(Pointer, Storage) == NULL) &
-       (__builtin_spirv_OpGenericCastToPtrExplicit_p0i8_p4i8_i32(Pointer, Storage) == NULL))
-    {
-        return (global void*)(Pointer);
-    }
-
-    return NULL;
+int __attribute__((overloadable)) __spirv_GaloisLFSRINTEL(int seed, int polynomial) {
+  return __builtin_IB_lfsr_b32(seed, polynomial);
 }
-
-INLINE uint __builtin_spirv_OpGenericPtrMemSemantics_p4i8(const generic void *Pointer)
-{
-    if (__builtin_spirv_OpGenericCastToPtrExplicit_p3i8_p4i8_i32(Pointer, StorageWorkgroup) != NULL)
-    {
-        return WorkgroupMemory;
-    }
-
-    return CrossWorkgroupMemory;
+// lfsr vec2
+char2 __attribute__((overloadable)) __spirv_GaloisLFSRINTEL(char2 seed, char polynomial) {
+  char4 seed4, poly4;
+  seed4.xy = seed;
+  poly4.xy = polynomial;
+  uint result = __builtin_IB_lfsr_b8v4(as_uint(seed4), as_uint(poly4));
+  return as_char4(result).xy;
 }
-
-#endif // (__OPENCL_C_VERSION__ >= CL_VERSION_2_0)
-
-
+short2 __attribute__((overloadable)) __spirv_GaloisLFSRINTEL(short2 seed, short polynomial) {
+  short2 poly = (short2)polynomial;
+  uint result = __builtin_IB_lfsr_b16v2(as_uint(seed), as_uint(poly));
+  return as_short2(result);
+}
+int2 __attribute__((overloadable)) __spirv_GaloisLFSRINTEL(int2 seed, int polynomial) {
+  uint2 poly = as_uint2((int2)polynomial);
+  return as_int2(__builtin_IB_lfsr_b32_v2(as_uint2(seed), poly));
+}
+// lfsr vec3
+char3 __attribute__((overloadable)) __spirv_GaloisLFSRINTEL(char3 seed, char polynomial) {
+  char4 seed4, poly4;
+  seed4.xyz = seed;
+  poly4.xyz = polynomial;
+  uint result = __builtin_IB_lfsr_b8v4(as_uint(seed4), as_uint(poly4));
+  return as_char4(result).xyz;
+}
+short3 __attribute__((overloadable)) __spirv_GaloisLFSRINTEL(short3 seed, short polynomial) {
+  short2 poly2 = (short2)polynomial;
+  uint res_xy = __builtin_IB_lfsr_b16v2(as_uint(seed.xy), as_uint(poly2));
+  short2 seed_z;
+  seed_z.x = seed.z;
+  uint res_z = __builtin_IB_lfsr_b16v2(as_uint(seed_z), as_uint(poly2));
+  short3 result;
+  result.xy = as_short2(res_xy);
+  result.z = as_short2(res_z).x;
+  return result;
+}
+int3 __attribute__((overloadable)) __spirv_GaloisLFSRINTEL(int3 seed, int polynomial) {
+  uint3 result;
+  result.x = __builtin_IB_lfsr_b32(as_uint(seed.x), as_uint(polynomial));
+  result.y = __builtin_IB_lfsr_b32(as_uint(seed.y), as_uint(polynomial));
+  result.z = __builtin_IB_lfsr_b32(as_uint(seed.z), as_uint(polynomial));
+  return as_int3(result);
+}
+// lfsr vec4
+char4 __attribute__((overloadable)) __spirv_GaloisLFSRINTEL(char4 seed, char polynomial) {
+  char4 poly = (char4)polynomial;
+  return as_char4(__builtin_IB_lfsr_b8v4(as_uint(seed), as_uint(poly)));
+}
+short4 __attribute__((overloadable)) __spirv_GaloisLFSRINTEL(short4 seed, short polynomial) {
+  short4 poly4 = (short4)polynomial;
+  uint2 poly = as_uint2(poly4);
+  return as_short4(__builtin_IB_lfsr_b16v2_v2(as_uint2(seed), poly));
+}
+int4 __attribute__((overloadable)) __spirv_GaloisLFSRINTEL(int4 seed, int polynomial) {
+  uint4 poly = as_uint4((int4)polynomial);
+  return as_int4(__builtin_IB_lfsr_b32_v4(as_uint4(seed), poly));
+}
+// lfsr vec8
+char8 __attribute__((overloadable)) __spirv_GaloisLFSRINTEL(char8 seed, char polynomial) {
+  char8 poly8 = (char8)polynomial;
+  uint2 poly = as_uint2(poly8);
+  return as_char8(__builtin_IB_lfsr_b8v4_v2(as_uint2(seed), poly));
+}
+short8 __attribute__((overloadable)) __spirv_GaloisLFSRINTEL(short8 seed, short polynomial) {
+  short8 poly8 = (short8)polynomial;
+  uint4 poly = as_uint4(poly8);
+  return as_short8(__builtin_IB_lfsr_b16v2_v4(as_uint4(seed), poly));
+}
+int8 __attribute__((overloadable)) __spirv_GaloisLFSRINTEL(int8 seed, int polynomial) {
+  uint8 poly = as_uint8((int8)polynomial);
+  return as_int8(__builtin_IB_lfsr_b32_v8(as_uint8(seed), poly));
+}
+// lfsr vec16
+char16 __attribute__((overloadable)) __spirv_GaloisLFSRINTEL(char16 seed, char polynomial) {
+  char16 poly16 = (char16)polynomial;
+  uint4 poly = as_uint4(poly16);
+  return as_char16(__builtin_IB_lfsr_b8v4_v4(as_uint4(seed), poly));
+}
+short16 __attribute__((overloadable)) __spirv_GaloisLFSRINTEL(short16 seed, short polynomial) {
+  short16 poly16 = (short16)polynomial;
+  uint8 poly = as_uint8(poly16);
+  return as_short16(__builtin_IB_lfsr_b16v2_v8(as_uint8(seed), poly));
+}
+int16 __attribute__((overloadable)) __spirv_GaloisLFSRINTEL(int16 seed, int polynomial) {
+  uint16 poly = as_uint16((int16)polynomial);
+  return as_int16(__builtin_IB_lfsr_b32_v16(as_uint16(seed), poly));
+}

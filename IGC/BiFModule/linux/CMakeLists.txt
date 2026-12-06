@@ -1,3 +1,11 @@
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2017-2021 Intel Corporation
+#
+# SPDX-License-Identifier: MIT
+#
+#============================ end_copyright_notice =============================
+
 # ======================================================================================================
 # ================================================ UTILS ===============================================
 # ======================================================================================================
@@ -36,16 +44,13 @@ function(igc_resource_embed_file symbolFilesVarName symbolName embeddedFilePath)
     set(_dependency "${embeddedFilePath}")
   endif()
 
-  if(CMAKE_SYSTEM_NAME MATCHES "Windows")
-    set(IGC_PYTHON "${BS_DIR_EXTERNAL_COMPONENTS}/build-tools/python2-win32/python.exe")
-  else()
-    find_program(IGC_PYTHON NAMES "python2" "python")
-  endif()
+  find_program(IGC_PYTHON NAMES "python3" "python")
 
   add_custom_command(OUTPUT "${_symbolFilePath}"
                             COMMAND "${CMAKE_COMMAND}" -E make_directory "${IGC_BUILD__BIF_EMBEDDER_DIR}"
                             COMMAND "${IGC_PYTHON}"
-                            ARGS "${IGC_TOOLS_RESOURCE_LINKER}" "${embeddedFilePath}" "${_symbolFilePath}" "${symbolName}"
+                            ARGS "${IGC_TOOLS_RESOURCE_LINKER}" "${embeddedFilePath}" "${_symbolFilePath}"
+                                 "${symbolName}" "visibility"
                             DEPENDS ${IGC_TOOLS_RESOURCE_LINKER} ${_dependency} ${ARGN}
                             COMMENT "Linking Builtins"
                     )
@@ -64,9 +69,7 @@ endfunction()
 set(_oclResSymbolFiles)
 set(_rsResSymbolFiles)
 
-igc_resource_embed_file(_oclResSymbolFiles _igc_bif_BC_120 "${IGC_BUILD__BIF_DIR}/IGCsize_t_32.bc" "${IGC_BUILD__PROJ__BiFModule_OCL}")
-igc_resource_embed_file(_oclResSymbolFiles _igc_bif_BC_121 "${IGC_BUILD__BIF_DIR}/IGCsize_t_64.bc" "${IGC_BUILD__PROJ__BiFModule_OCL}")
-igc_resource_embed_file(_oclResSymbolFiles _igc_bif_BC_122 "${IGC_BUILD__BIF_DIR}/OCLBiFImpl.bc"   "${IGC_BUILD__PROJ__BiFModule_OCL}")
+igc_resource_embed_file(_oclResSymbolFiles _igc_bif_BIFBC_122 "${IGC_BUILD__BIF_DIR}/OCLBiFImpl.bifbc")
 
 # =========================================== Custom targets ============================================
 

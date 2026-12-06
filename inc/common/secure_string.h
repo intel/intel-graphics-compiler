@@ -1,29 +1,13 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2019-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
 #pragma once
+
 #if ((!defined _WIN32) && ( !defined __STDC_LIB_EXT1__ ))
 
 #include <stdlib.h>
@@ -33,7 +17,16 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 static inline int
 strcpy_s(char *strDestination, size_t numberOfElements, const char *strSource)
 {
+#ifndef __clang__
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wstringop-overflow"
+    // As WA for issue in Fedora build
+    // need to rework this
+#endif
     strncpy(strDestination, strSource, numberOfElements);
+#ifndef __clang__
+#pragma GCC diagnostic pop
+#endif
     strDestination[numberOfElements - 1] = '\0';
     return 0;
 }
@@ -42,10 +35,28 @@ static inline int
 strncpy_s(char *strDestination, size_t numberOfElements, const char *strSource, size_t count)
 {
     if( numberOfElements - 1 > count ) {
+#ifndef __clang__
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wstringop-overflow"
+        // As WA for issue in Fedora build
+        // need to rework this
+#endif
         strncpy(strDestination, strSource, count);
+#ifndef __clang__
+#pragma GCC diagnostic pop
+#endif
         strDestination[count] = '\0';
     } else {
+#ifndef __clang__
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wstringop-overflow"
+        // As WA for issue in Fedora build
+        // need to rework this
+#endif
         strncpy(strDestination, strSource, numberOfElements - 1);
+#ifndef __clang__
+#pragma GCC diagnostic pop
+#endif
         strDestination[numberOfElements - 1] = '\0';
     }
     return 0;
@@ -59,10 +70,28 @@ strncat_s(char *strDestination, size_t numberOfElements, const char *strSource, 
     unsigned int elementsLeft = numberOfElements - existingIndex;
 
     if( elementsLeft > count ) {
+#ifndef __clang__
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wstringop-overflow"
+        // As WA for issue in Fedora build
+        // need to rework this
+#endif
         strncpy(strDestination + existingIndex, strSource, count);
+#ifndef __clang__
+#pragma GCC diagnostic pop
+#endif
         strDestination[existingIndex + count] = '\0';
     } else if( elementsLeft > 1 ) {
+#ifndef __clang__
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wstringop-overflow"
+        // As WA for issue in Fedora build
+        // need to rework this
+#endif
         strncpy(strDestination + existingIndex, strSource, elementsLeft - 1);
+#ifndef __clang__
+#pragma GCC diagnostic pop
+#endif
         strDestination[existingIndex + elementsLeft] = '\0';
     }
     return 0;

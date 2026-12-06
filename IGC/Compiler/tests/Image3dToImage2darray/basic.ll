@@ -1,0 +1,96 @@
+;=========================== begin_copyright_notice ============================
+;
+; Copyright (C) 2022-2024 Intel Corporation
+;
+; SPDX-License-Identifier: MIT
+;
+;============================ end_copyright_notice =============================
+;
+; RUN: igc_opt --opaque-pointers -debugify --igc-3d-to-2darray -igc-serialize-metadata -check-debugify -S < %s 2>&1 | FileCheck %s
+; ------------------------------------------------
+; Image3dToImage2darray
+; ------------------------------------------------
+
+; Debug-info related check
+; CHECK-NOT: WARNING
+; CHECK: CheckModuleDebugify: PASS
+
+define void @test_i3dto2da(ptr %a) {
+; CHECK-LABEL: @test_i3dto2da(
+; CHECK:    [[TMP1:%.*]] = call <16 x i32> @llvm.genx.GenISA.ldptr.v16i32.p0.p0(i32 1, i32 2, i32 3, i32 4, ptr [[A:%.*]], ptr [[A]], i32 0, i32 1, i32 2)
+; CHECK:    call void @use.v16i32(<16 x i32> [[TMP1]])
+; CHECK:    ret void
+;
+  %1 = call <16 x i32> @llvm.genx.GenISA.ldptr.v16i32.p0.p0(i32 1, i32 2, i32 3, i32 4, ptr %a, ptr %a, i32 0, i32 1, i32 2)
+  call void @use.v16i32(<16 x i32> %1)
+  ret void
+}
+
+define void @test_i3dto2da_f32(ptr %a, ptr %b) {
+; CHECK-LABEL: @test_i3dto2da_f32(
+; CHECK:    [[TMP1:%.*]] = call <4 x float> @llvm.genx.GenISA.sampleLptr.v4f32.f32.p0.p0.p0(float 1.000000e+00, float 2.000000e+00, float 3.000000e+00, float 4.500000e+00, float 5.000000e+00, ptr null, ptr [[A:%.*]], ptr [[B:%.*]], i32 1, i32 2, i32 3)
+; CHECK:    call void @use.v4f32(<4 x float> [[TMP1]])
+; CHECK:    ret void
+;
+  %1 = call <4 x float> @llvm.genx.GenISA.sampleLptr.v4f32.f32.p0.p0.p0(float 1.000000e+00, float 2.000000e+00, float 3.000000e+00, float 4.500000e+00, float 5.000000e+00, ptr null, ptr %a, ptr %b, i32 1, i32 2, i32 3)
+  call void @use.v4f32(<4 x float> %1)
+  ret void
+}
+
+; Image3dToImage2darray now records per-arg image access through FuncMD argInfoList
+; (serialized by -igc-serialize-metadata) rather than the legacy igc.functions arg_desc.
+; CHECK-DAG: [[ARGID:![0-9]*]] = !{!"argId", i32 -1}
+; CHECK-DAG: [[EXP_ARG:![0-9]*]] = !{!"explicitArgNum", i32 0}
+; CHECK-DAG: [[STRUCT_OFF:![0-9]*]] = !{!"structArgOffset", i32 -1}
+; CHECK-DAG: [[FI_IMG_FLOAT:![0-9]*]] = !{!"imgAccessFloatCoords", i32 0}
+; CHECK-DAG: [[FI_IMG_INT:![0-9]*]] = !{!"imgAccessIntCoords", i32 1}
+; CHECK-DAG: [[FI_VEC:![0-9]*]] = !{!"argInfoListVec[0]", [[ARGID]], [[EXP_ARG]], [[STRUCT_OFF]], [[FI_IMG_FLOAT]], [[FI_IMG_INT]]}
+; CHECK-DAG: !{!"argInfoList", [[FI_VEC]]}
+
+; CHECK-DAG: [[FF_IMG_FLOAT:![0-9]*]] = !{!"imgAccessFloatCoords", i32 1}
+; CHECK-DAG: [[FF_IMG_INT:![0-9]*]] = !{!"imgAccessIntCoords", i32 0}
+; CHECK-DAG: [[FF_VEC:![0-9]*]] = !{!"argInfoListVec[0]", [[ARGID]], [[EXP_ARG]], [[STRUCT_OFF]], [[FF_IMG_FLOAT]], [[FF_IMG_INT]]}
+; CHECK-DAG: !{!"argInfoList", [[FF_VEC]]}
+
+
+declare void @use.v16i32(<16 x i32>)
+
+declare void @use.v4f32(<4 x float>)
+
+declare <16 x i32> @llvm.genx.GenISA.ldptr.v16i32.p0.p0(i32, i32, i32, i32, ptr, ptr, i32, i32, i32)
+
+declare <4 x float> @llvm.genx.GenISA.sampleLptr.v4f32.f32.p0.p0.p0(float, float, float, float, float, ptr, ptr, ptr, i32, i32, i32)
+
+!igc.functions = !{!0, !4}
+!IGCMetadata = !{!5}
+
+!0 = !{ptr @test_i3dto2da, !1}
+!1 = !{!2}
+!2 = !{!"function_type", i32 0}
+!4 = !{ptr @test_i3dto2da_f32, !1}
+!5 = !{!"ModuleMD", !6}
+!6 = !{!"FuncMD", !7, !8, !29, !30}
+!7 = !{!"FuncMDMap[0]", ptr @test_i3dto2da}
+!8 = !{!"FuncMDValue[0]", !9}
+!9 = !{!"resAllocMD", !10, !11}
+!10 = !{!"samplersNumType", i32 0}
+!11 = !{!"argAllocMDList", !12, !16, !18, !22, !23, !24, !25, !26, !27, !28}
+!12 = !{!"argAllocMDListVec[0]", !13, !14, !15}
+!13 = !{!"type", i32 2}
+!14 = !{!"extensionType", i32 0}
+!15 = !{!"indexType", i32 42}
+!16 = !{!"argAllocMDListVec[1]", !17, !14, !15}
+!17 = !{!"type", i32 1}
+!18 = !{!"argAllocMDListVec[2]", !19, !20, !21}
+!19 = !{!"type", i32 4}
+!20 = !{!"extensionType", i32 -1}
+!21 = !{!"indexType", i32 5}
+!22 = !{!"argAllocMDListVec[3]", !19, !20, !21}
+!23 = !{!"argAllocMDListVec[4]", !19, !20, !21}
+!24 = !{!"argAllocMDListVec[5]", !19, !20, !21}
+!25 = !{!"argAllocMDListVec[6]", !19, !20, !21}
+!26 = !{!"argAllocMDListVec[7]", !19, !20, !21}
+!27 = !{!"argAllocMDListVec[8]", !19, !20, !21}
+!28 = !{!"argAllocMDListVec[9]", !17, !20, !15}
+!29 = !{!"FuncMDMap[1]", ptr @test_i3dto2da_f32}
+!30 = !{!"FuncMDValue[1]", !9}

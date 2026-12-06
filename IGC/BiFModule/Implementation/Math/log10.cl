@@ -1,72 +1,78 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
-
-#include "../include/BiF_Definitions.cl"
+#include "../include/BiF_Definitions.h"
 #include "../../Headers/spirv.h"
+#include "../IMF/FP32/log10_s_la.h"
 
-    #include "../ExternalLibraries/libclc/log10.cl"
+#if defined(cl_khr_fp64)
+#include "../IMF/FP64/log10_d_la.h"
+#include "../IMF/FP64/log10_d_la_noLUT.h"
+#endif // defined(cl_khr_fp64)
 
-#define _M_LOG10_E_DBL  (as_double(0x3fdbcb7b1526e50e)) // 0.4342944819032518276511289
+#define _M_LOG10_E_DBL (as_double(0x3fdbcb7b1526e50e)) // 0.4342944819032518276511289
 
-INLINE float __builtin_spirv_OpenCL_log10_f32( float x )
-{
-    float result;
+INLINE float __attribute__((overloadable)) __spirv_ocl_log10(float x) {
+  float result;
 
-    if(__FastRelaxedMath)
-    {
-        result = __builtin_spirv_OpenCL_native_log10_f32(x);
+  if (BIF_FLAG_CTRL_GET(FastRelaxedMath)) {
+    result = __spirv_ocl_native_log10(x);
+  } else if (BIF_FLAG_CTRL_GET(HasAccurateLog2) && (x < 0.5f || x >= 1.5f)) {
+    float w = __spirv_ocl_native_log2(x);
+
+    uint ux = as_uint(x);
+    // Implies !isnan(x) && !isinf(x) && x >= 0
+    bool isposfinite = ux < 0x7f800000u;
+    bool isnonzero = BIF_FLAG_CTRL_GET(FlushDenormals) ? ux > FLOAT_MANTISSA_MASK : ux > 0u;
+
+    if (isposfinite && isnonzero) {
+      // c1 + c2 == log10(2), split into two parts to improve accuracy
+      const float c1 = 10100891.0f / 33554432.0f;      // exact value
+      const float c2 = -503875.0f / 35184372088832.0f; // exact value
+      result = __spirv_ocl_fma(c1, w, c2 * w);
+    } else {
+      // The native log2 already handles special cases (negative, zero, NaN, Inf)
+      result = w;
     }
-    else
-    {
-            result = libclc_log10_f32(x);
-    }
+  } else {
+    result = __ocl_svml_log10f(x);
+  }
 
-    return result;
+  return result;
 }
 
-GENERATE_VECTOR_FUNCTIONS_1ARG_LOOP( __builtin_spirv_OpenCL_log10, float, float, f32 )
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1ARG_LOOP(log10, float, float, f32)
 
 #if defined(cl_khr_fp64)
 
-INLINE double __builtin_spirv_OpenCL_log10_f64( double x )
-{
-    return __builtin_spirv_OpenCL_log_f64(x) * _M_LOG10_E_DBL;
+INLINE double __attribute__((overloadable)) __spirv_ocl_log10(double x) {
+  double result;
+  if (BIF_FLAG_CTRL_GET(UseHighAccuracyMath)) {
+    result = __ocl_svml_log10_noLUT(x);
+  } else {
+    result = __ocl_svml_log10_v2(x);
+  }
+  return result;
 }
 
-GENERATE_VECTOR_FUNCTIONS_1ARG_LOOP( __builtin_spirv_OpenCL_log10, double, double, f64 )
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1ARG_LOOP(log10, double, double, f64)
 
 #endif // defined(cl_khr_fp64)
 
 #if defined(cl_khr_fp16)
 
-INLINE half __builtin_spirv_OpenCL_log10_f16( half x )
-{
-    return __builtin_spirv_OpenCL_log10_f32((float)x);
+INLINE half __attribute__((overloadable)) __spirv_ocl_log10(half x) {
+  if (BIF_FLAG_CTRL_GET(HasAccurateLog2)) {
+    return __spirv_ocl_native_log10(x);
+  }
+  return __spirv_ocl_log10((float)x);
 }
 
-GENERATE_VECTOR_FUNCTIONS_1ARG_LOOP( __builtin_spirv_OpenCL_log10, half, half, f16 )
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1ARG_LOOP(log10, half, half, f16)
 
 #endif // defined(cl_khr_fp16)

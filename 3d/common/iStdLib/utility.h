@@ -1,28 +1,11 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
 #pragma once
 
 #include "types.h"
@@ -30,7 +13,13 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include <stdlib.h>
 
 #if defined _WIN32
+#   include <BaseTsd.h>
 #   include <intrin.h>
+#endif
+
+#if !defined(_WIN32)
+#   include "../../inc/common/secure_mem.h"
+#   include "../../inc/common/secure_string.h"
 #endif
 
 namespace iSTD
@@ -73,7 +62,7 @@ MACRO: QWBITMASK
 PURPOSE: Creates a mask of n bits
 \*****************************************************************************/
 #ifndef QWBITMASK
-#define QWBITMASK( n )    ( ~( (0xffffffffffffffffull) << (n) ) )
+#define QWBITMASK( n ) ((n) >= 64 ? 0xffffffffffffffffull : (~((0xffffffffffffffffull) << (n))))
 #endif
 
 #ifndef QWBITMASK_RANGE
@@ -204,11 +193,7 @@ MACRO: CEIL_DIV
 MACRO: STRCAT
 \*****************************************************************************/
 #ifndef STRCAT
-#if defined(ISTDLIB_KMD) || !defined(_WIN32)
-#define STRCAT( dst, size, src ) strcat( (dst), (src) )
-#else
 #define STRCAT( dst, size, src ) strcat_s( (dst), (size), (src) )
-#endif
 #endif
 
 /*****************************************************************************\
@@ -237,11 +222,7 @@ MACRO: WCSNCAT
 MACRO: STRCPY
 \*****************************************************************************/
 #ifndef STRCPY
-#if defined(ISTDLIB_KMD) || !defined(_WIN32)
-#define STRCPY( dst, size, src ) strcpy( (dst), (src) )
-#else
 #define STRCPY( dst, size, src ) strcpy_s( (dst), (size), (src) )
-#endif
 #endif
 
 /*****************************************************************************\
@@ -285,7 +266,7 @@ MACRO: MEMCPY
 #define  MEMCPY( dst, size, src, args ) memcpy( (dst), (src), (args) )
 #elif defined(ISTDLIB_KMD) || !defined(_MSC_VER)
 #define MEMCPY( dst, size, src, args ) memcpy( (dst), (src), (args) )
-#else 
+#else
 #define MEMCPY( dst, size, src, args ) memcpy_s( (dst), (size), (src), (args) )
 #endif
 #endif
@@ -704,7 +685,7 @@ Description:
 inline DWORD Log2( const DWORD value )
 {
     ASSERT( IsPowerOfTwo(value) );
-    
+
     DWORD power2 = 0;
     while( value && value != (DWORD)BIT(power2) )
     {
@@ -911,7 +892,7 @@ inline bool MemCompare( const void* dst, const void* src )
             }
 
             pSrc    = reinterpret_cast<const UINT64*>(bSrc);
-            pDst    = reinterpret_cast<const UINT64*>(bDst);     
+            pDst    = reinterpret_cast<const UINT64*>(bDst);
         }
     }
 #endif
@@ -1049,8 +1030,8 @@ Description:
     Jenkins 96-bit mixing function with 32-bit feedback-loop and 64-bit state.
 
     All magic values are DWORDs of SHA2-256 mixing data:
-    0x428a2f98 0x71374491 0xb5c0fbcf 0xe9b5dba5 
-    0x3956c25b 0x59f111f1 0x923f82a4 0xab1c5ed5 
+    0x428a2f98 0x71374491 0xb5c0fbcf 0xe9b5dba5
+    0x3956c25b 0x59f111f1 0x923f82a4 0xab1c5ed5
 
     Could be speed-up by processing 2 or 3 DWORDs at time.
 
@@ -1070,13 +1051,26 @@ Description:
 
 inline QWORD Hash( const DWORD *data, DWORD count )
 {
-    DWORD   a = 0x428a2f98, hi = 0x71374491, lo = 0xb5c0fbcf; 
+    DWORD   a = 0x428a2f98, hi = 0x71374491, lo = 0xb5c0fbcf;
     while( count-- )
     {
         a ^= *(data++);
         HASH_JENKINS_MIX( a, hi, lo );
     }
     return (((QWORD)hi)<<32)|lo;
+}
+
+// This is a modified version of the hash combine function from boost
+// https://www.boost.org/doc/libs/1_84_0/boost/intrusive/detail/hash_combine.hpp
+// 0xffffffffffffffff / 0x517cc1b727220a95 = M_PI
+inline QWORD HashCombine(const QWORD hash1, const QWORD hash2 )
+{
+    return hash1 ^ (hash2 + 0x517cc1b727220a95 + (hash1 << 6) + (hash1 >> 2));
+}
+
+inline QWORD AddEntryToHash(const DWORD data, const QWORD hash)
+{
+    return HashCombine(hash, Hash(&data, 1));
 }
 
 struct HashJenkinsMixReturnAggregate

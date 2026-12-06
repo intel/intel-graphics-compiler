@@ -1,50 +1,25 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+============================= end_copyright_notice ===========================*/
 
 #ifndef GED_INS_H
 #define GED_INS_H
 
 #include <set>
-# if GED_VALIDATION_API
 #include <vector>
-# endif // GED_VALIDATION_API
 #include "common/ged_base.h"
 #include "common/ged_ins_decoding_table.h"
 #include "common/ged_compact_mapping_table.h"
-#include "common/ged_ins_disassembly_table.h"
-# if GED_VALIDATION_API
 #include "common/ged_validation_utils.h"
-# endif // GED_VALIDATION_API
 #include "xcoder/ged_internal_api.h"
 #include "xcoder/ged_restrictions_handler.h"
 
 using std::set;
-# if GED_VALIDATION_API
 using std::vector;
-# endif // GED_VALIDATION_API
 
 
 enum GED_INS_STATUS
@@ -72,7 +47,7 @@ public:
     /*!
      * Initialize an empty instruction with a new opcode.
      *
-     * @param[in]   modelId     GEN version as specified by @ref GED_MODEL.
+     * @param[in]   modelId     GED model version as specified by @ref GED_MODEL.
      * @param[in]   opcode      The enumerator representing the new opcode.
      *
      * @return      GED_RETURN_VALUE indicating success or invalid opcode.
@@ -83,7 +58,7 @@ public:
     /*!
      * Assign raw (undecoded) bytes to the GEDIns object. If the instruction is compact, it is mapped to the native format.
      *
-     * @param[in]   modelId     GEN version as specified by @ref GED_MODEL.
+     * @param[in]   modelId     GED model version as specified by @ref GED_MODEL.
      * @param[in]   rawBytes    An array of size "size" containing the raw bytes.
      * @param[in]   size        The size of the array.
      *
@@ -152,9 +127,22 @@ public:
 
 # endif // GED_VALIDATION_API
 
+    /*!
+    * Return description of how a field is encoded within instructions. Top 16bits of
+    * each fragment specifies the length, whereas bottom 16bits specifies LSB of field.
+    * Pass NULL as fragments to have a function return the number of elements in 'length'.
+    *
+    * @param[in]   field   Id of the requested field.
+    * @param[in]   fragments Array of fragments (*length in size)
+    * @param[in]   length  Number of entries in fragments
+    *
+    * @return      GED_RETURN_VALUE indicating success or encoding error.
+    *
+    */
+    GED_RETURN_VALUE QueryFieldBitLocation(const /* GED_INS_FIELD */ uint32_t field, uint32_t *fragments, uint32_t *length) const;
 
     /*!
-     * Get the GED_MODEL Id for the GEN version by which this instruction is decoded.
+     * Get the GED_MODEL Id for the GED model version by which this instruction is decoded.
      *
      * @return      The requested GED_MODEL Id.
      */
@@ -163,7 +151,7 @@ public:
 
     /*!
      * Get the instruction's opcode in the form of a GED_OPCODE enumerator. Use @ref GetRawOpcode for obtaining the raw encoding of
-     * the opcode in the GEN instruction.
+     * the opcode in the GED model instruction.
      *
      * @return      The enumerator representing the instruction's opcode.
      *
@@ -173,7 +161,7 @@ public:
 
 
     /*!
-     * Get the instruction raw opcode as it is encoded in the GEN instruction. Use @ref GetOpcode for obtaining the GED_OPCODE for
+     * Get the instruction raw opcode as it is encoded in the GED model instruction. Use @ref GetOpcode for obtaining the GED_OPCODE for
      * this opcode.
      *
      * @return      The opcode encoding.
@@ -181,16 +169,6 @@ public:
      * @note        This function is predefined and does not depend on the active model.
      */
     inline uint8_t GetRawOpcode() const { return _opcode; }
-
-
-# if GED_DISASSEMBLY
-    /*!
-    * Get a string representation of the instruction's opcode i.e. its mnemonic.
-    *
-    * @return      The instruction's mnemonic.
-    */
-    inline const char* GetMnemonic() const { return stringGettersByField[opcodeFieldEnumId][GetOpcode()]; }
-# endif // GED_DISASSEMBLY
 
 
     /*!
@@ -626,11 +604,11 @@ private:
     string GetInstructionBytes(const unsigned char* instructionBytes, int dwords) const;
 # if GED_VALIDATION_API
     bool RecordPadding(vector<ged_ins_field_mapping_fragment_t> &mappingFragments, const ged_ins_field_entry_t* dataEntry) const;
+# endif // GED_VALIDATION_API
     bool RecordPosition(vector<ged_ins_field_mapping_fragment_t> &mappingFragments, const ged_ins_field_entry_t* dataEntry) const;
     void RecordSingleFragment(vector<ged_ins_field_mapping_fragment_t> &mappingFragments,
                               const ged_ins_field_position_fragment_t &position) const;
     void MergeFragments(vector<ged_ins_field_mapping_fragment_t> &mappingFragments) const;
-# endif // GED_VALIDATION_API
 
 private:
     // PRIVATE STATIC DATA MEMBERS
@@ -759,12 +737,6 @@ NumType GEDIns::GetField(const /* GED_INS_FIELD */ uint32_t field, GED_RETURN_VA
     if (GetCurrentModelData().numberOfInstructionFields <= field)
     {
         return (NumType) - 1;
-    }
-    else
-    {
-# if GED_DISASSEMBLY // TODO: This should be guarded by a different define, probably GED_LOG.
-        GEDASSERT(NULL != GetMnemonic());
-# endif // GED_DISASSEMBLY
     }
 
     // Try to use the native format first. It may not be valid if we are in the middle of encoding a compact instruction, in which

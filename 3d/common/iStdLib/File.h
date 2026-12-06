@@ -1,33 +1,17 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2019-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
 #pragma once
 
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
+#include <string>
 #include <errno.h>
 #include "MemCopy.h"
 
@@ -41,7 +25,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 // disable warning about deprecated functions:
 // 'vsprintf' and 'fopen'
 #   pragma warning(push)
-#   pragma warning(disable: 4996)  
+#   pragma warning(disable: 4996)
 #elif defined(__GNUC__)
 #   include <libgen.h>
 #   include <sys/stat.h>
@@ -144,7 +128,7 @@ inline void* FileOpen( const char * fileName,
 #if defined(_WIN32)
     // Clear extra error information = ERROR_ALREADY_EXISTS set by windows when function success
     // It is necessary, cause it could be wrongly interpreted as fail of other function.
-    if ( pFile &&  GetLastError() == ERROR_ALREADY_EXISTS ) 
+    if ( pFile &&  GetLastError() == ERROR_ALREADY_EXISTS )
     {
         SetLastError( 0 );
     }
@@ -189,7 +173,7 @@ inline void FileWrite( const void* pFile, const char * str, ... )
     if( str != NULL )
     {
         va_list args;
-        
+
         va_start( args, str );
         const size_t length = _vscprintf( str, args );
         va_end( args );
@@ -305,19 +289,19 @@ inline void LogToFile( const char* filename, const char * str, ... )
     if( str != NULL )
     {
         va_list args;
-        
+
         va_start( args, str );
         const size_t length = _vscprintf( str, args );
         va_end( args );
-        
+
         char* temp = new char[ length + 1 ];
-        
+
         if( temp )
         {
             va_start( args, str );
             VSNPRINTF( temp, length + 1, length + 1, str, args );
             va_end( args );
-            
+
             FILE* file = fopen( filename, "a" );
             if( file )
             {
@@ -379,11 +363,11 @@ Inline Function:
     CreateAppOutputDir
 
 Description:
-    Creates folder path based on outputDirectory string and input parameters. 
+    Creates folder path based on outputDirectory string and input parameters.
     Then writes it in pathBuf.
 
 Input:
-    unsigned int    bufSize 
+    unsigned int    bufSize
     const char*     outputDirectory
     bool            addSystemDrive
     bool            addProcName
@@ -479,7 +463,7 @@ inline int CreateAppOutputDir(
         currDirectory[currDirIter++] = *cPtr;
         currDirectory[currDirIter] = 0;
 
-        // If we found backslash, create directory.
+        // If we found backslash, create directory
         // Omit first backslash - this is the root
         if( *cPtr == '\\' )
         {
@@ -509,14 +493,16 @@ inline int CreateAppOutputDir(
     MemCopy( pathBuf, outputDirPath, length );
     pathBuf[length] = 0;
 
-#elif !defined(_WIN32) 
+#elif !defined(_WIN32)
 //if not Win, need to be Linux or Android.
 //not _WIN32 is needed because not all projects define ISTDLIB_UMD
     char *path = (char*)malloc(sizeof(char)*bufSize);
     char *outputDirectoryCopy = (char*)malloc(sizeof(char)*bufSize);
 
-    if (NULL == path)
+    if (!path || !outputDirectoryCopy)
     {
+        free(path);
+        free(outputDirectoryCopy);
         return -1;
     }
 
@@ -527,6 +513,7 @@ inline int CreateAppOutputDir(
         const int defaultBuffSize = 1024; //max size for file from /proc/%d/cmdline
         char cmdpath[defaultBuffSize];
         char cmdline[defaultBuffSize] = "\0";
+        char cmdlineoutput[defaultBuffSize] = "/";
         unsigned int pid = getpid();
 
         snprintf(cmdpath, defaultBuffSize - 1, "/proc/%u/cmdline", pid);
@@ -546,7 +533,7 @@ inline int CreateAppOutputDir(
         }
         else
         {
-            for (int i = 0; i < defaultBuffSize && cmdline[i] != '\0'; i++)
+            for (int i = 0; i < defaultBuffSize - 1 && cmdline[i] != '\0'; i++)
             {
                 // If $APPNAME launches another process this another process is named "$APPNAME:another_process".
                 if (cmdline[i] == ':')
@@ -556,17 +543,25 @@ inline int CreateAppOutputDir(
                 }
             }
 
-            char* pch = strrchr(cmdline, '/');
+            // checking sizes.
+            size_t srcLen = strnlen( cmdline, defaultBuffSize );
+            size_t dstLen = strnlen( cmdlineoutput, defaultBuffSize );
+            size_t maxCopyLen = defaultBuffSize - 1 - dstLen;
+            size_t copyLen = srcLen < maxCopyLen ? srcLen : maxCopyLen;
+
+            // using safe macro.
+            STRCPY(cmdlineoutput, copyLen, cmdline);
+            char* pch = strrchr(cmdlineoutput, '/');
             unsigned int i = 0;
             if (pch != NULL)
             {
                 pch++; //remove last occurrence of '/'
-                for (; i < defaultBuffSize - (pch - cmdline) && pch[i] != '\0'; i++)
+                for (; i < defaultBuffSize - (pch - cmdlineoutput) && pch[i] != '\0'; i++)
                 {
-                    cmdline[i] = pch[i];
+                    cmdlineoutput[i] = pch[i];
                 }
             }
-            cmdline[i] = '\0';
+            cmdlineoutput[i] = '\0';
         }
 
         size_t pathLen = strnlen(outputDirectoryCopy, bufSize);
@@ -581,15 +576,15 @@ inline int CreateAppOutputDir(
 
             if (pidEnabled)
             {
-                snprintf(outputDirectoryCopy + pathLen, bufSize - pathLen, "%s_%u/", cmdline, pid);
+                snprintf(outputDirectoryCopy + pathLen, bufSize - pathLen, "%s_%u/", cmdlineoutput, pid);
             }
             else
             {
-                snprintf(outputDirectoryCopy + pathLen, bufSize - pathLen, "%s/", cmdline);
+                snprintf(outputDirectoryCopy + pathLen, bufSize - pathLen, "%s/", cmdlineoutput);
             }
         }
     }
-    
+
     struct stat statbuf;
     unsigned int i = 0;
 
@@ -605,6 +600,7 @@ inline int CreateAppOutputDir(
                 {
                     pathBuf[0] = '\0';
                     free(path);
+                    free(outputDirectoryCopy);
                     return ret;
                 }
             }
@@ -614,6 +610,7 @@ inline int CreateAppOutputDir(
                 {
                     pathBuf[0]= '\0';
                     free(path);
+                    free(outputDirectoryCopy);
                     return ret;
                 }
             }
@@ -637,6 +634,7 @@ inline int CreateAppOutputDir(
     }
 
     free(path);
+    free(outputDirectoryCopy);
 #endif //#elif !defined(_WIN32)
     return ret;
 }
@@ -647,7 +645,7 @@ Inline Function:
     CreateAppOutputDir
 
 Description:
-    Creates folder path based on outputDirectory string. 
+    Creates folder path based on outputDirectory string.
     Then writes it in pathBuf.
 
 Input:
@@ -660,8 +658,8 @@ Output:
 
 \*****************************************************************************/
 inline int CreateAppOutputDir(
-    char*           pathBuf, 
-    unsigned int    bufSize, 
+    char*           pathBuf,
+    unsigned int    bufSize,
     const char*     outputDirectory )
 {
     int ret = CreateAppOutputDir( pathBuf, bufSize, outputDirectory, true, true, false );
@@ -677,15 +675,14 @@ Inline Function:
 Description:
     Creates a directory to hold the given file
 \*****************************************************************************/
-inline int ParentDirectoryCreate(const char * filePath)
-{
-#if defined _WIN32 || _WIN64
-#else
+#if !defined(_WIN32) && !defined(_WIN64)
 #include <limits.h>
 #ifndef MAX_PATH
 #define MAX_PATH PATH_MAX
 #endif
 #endif
+inline int ParentDirectoryCreate(const char * filePath)
+{
     char pathBuf[MAX_PATH];
     char parentBuf[MAX_PATH];
 

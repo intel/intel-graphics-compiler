@@ -1,60 +1,56 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
 #pragma once
 
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/Pass.h>
+#include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
 #include "Compiler/CodeGenContextWrapper.hpp"
 
-namespace IGC
-{
+namespace IGC {
 
-    class UndefinedReferencesPass : public llvm::ModulePass
-    {
-    public:
+// Shared implementation. Holds the logic and is used by both the legacy and the
+// new-pass-manager wrappers below; it is not itself an llvm::Pass.
+class UndefinedReferencesPass {
+public:
+  UndefinedReferencesPass() {}
 
-        // Pass identification, replacement for typeid
-        static char ID;
+  static llvm::StringRef getPassName() { return "UndefinedReferencesPass"; }
 
-        UndefinedReferencesPass();
+  bool run(llvm::Module &M, CodeGenContext *pCtx);
+};
 
-        ~UndefinedReferencesPass() {}
+// Legacy Pass Manager wrapper.
+class UndefinedReferencesPassLPM : public llvm::ModulePass {
+public:
+  static char ID;
 
-        virtual llvm::StringRef getPassName() const override
-        {
-            return "UndefinedReferencesPass";
-        }
-        virtual void getAnalysisUsage(llvm::AnalysisUsage& AU) const override
-        {
-            AU.addRequired<CodeGenContextWrapper>();
-        }
+  UndefinedReferencesPassLPM();
 
-        virtual bool runOnModule(llvm::Module& M) override;
+  llvm::StringRef getPassName() const override { return UndefinedReferencesPass::getPassName(); }
+  void getAnalysisUsage(llvm::AnalysisUsage &AU) const override { AU.addRequired<CodeGenContextWrapper>(); }
 
-    };
+  bool runOnModule(llvm::Module &M) override {
+    return UndefinedReferencesPass().run(M, getAnalysis<CodeGenContextWrapper>().getCodeGenContext());
+  }
+};
+
+#if LLVM_VERSION_MAJOR >= 16
+// New Pass Manager wrapper. name() returns the legacy pass argument so that
+// PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
+class UndefinedReferencesPassNPM : public llvm::PassInfoMixin<UndefinedReferencesPassNPM> {
+public:
+  llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
+  static llvm::StringRef name() { return "undefined-references"; }
+  static bool isRequired() { return true; }
+};
+#endif // LLVM_VERSION_MAJOR >= 16
 
 } // namespace IGC

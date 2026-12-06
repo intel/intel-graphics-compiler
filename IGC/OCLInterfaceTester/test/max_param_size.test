@@ -1,0 +1,32 @@
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2026 Intel Corporation
+#
+# SPDX-License-Identifier: MIT
+#
+#============================ end_copyright_notice =============================
+
+# The reported max kernel arguments size (CL_DEVICE_MAX_PARAMETER_SIZE in the runtime) is 32 KB
+# on platforms that pull kernel arguments over the 2 KB push budget from memory, 2 KB otherwise.
+
+REQUIRES: regkeys
+
+# Pulling disabled: the push budget is reported
+# RUN: IGCOCLInterfaceTester max_param_size --platform bmg 2>&1 | FileCheck %s --check-prefix=PUSHED
+
+# Pulling enabled, Xe2+ platforms
+# RUN: env IGC_PullKernelArgs=1 IGCOCLInterfaceTester max_param_size --platform bmg 2>&1 | FileCheck %s --check-prefix=PULLED
+# RUN: env IGC_PullKernelArgs=1 IGCOCLInterfaceTester max_param_size --platform lnl 2>&1 | FileCheck %s --check-prefix=PULLED
+# RUN: env IGC_PullKernelArgs=1 IGCOCLInterfaceTester max_param_size --platform ptl 2>&1 | FileCheck %s --check-prefix=PULLED
+# RUN: env IGC_PullKernelArgs=1 IGCOCLInterfaceTester max_param_size --platform cri 2>&1 | FileCheck %s --check-prefix=PULLED
+
+# Pulling enabled, platforms before Xe2
+# RUN: env IGC_PullKernelArgs=1 IGCOCLInterfaceTester max_param_size --platform arl 2>&1 | FileCheck %s --check-prefix=PUSHED
+# RUN: env IGC_PullKernelArgs=1 IGCOCLInterfaceTester max_param_size --platform dg2 2>&1 | FileCheck %s --check-prefix=PUSHED
+# RUN: env IGC_PullKernelArgs=1 IGCOCLInterfaceTester max_param_size --platform pvc 2>&1 | FileCheck %s --check-prefix=PUSHED
+
+# RUN: not IGCOCLInterfaceTester max_param_size 2>&1 | FileCheck %s --check-prefix=NO-PLATFORM
+
+# PUSHED: MaxOCLParamSize=2048
+# PULLED: MaxOCLParamSize=32768
+# NO-PLATFORM: error: check 'max_param_size' requires --platform <name>

@@ -1,3 +1,11 @@
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2017-2021 Intel Corporation
+#
+# SPDX-License-Identifier: MIT
+#
+#============================ end_copyright_notice =============================
+
 set(IGA_API
   ${CMAKE_CURRENT_SOURCE_DIR}/iga.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/kv.cpp
@@ -18,6 +26,7 @@ set(IGA_API_HeadersOpen
 )
 
 set(IGA_API_Source
+  ${CMAKE_CURRENT_SOURCE_DIR}/iga_bxml_enums.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/iga_types_swsb.cpp
   PARENT_SCOPE
 )

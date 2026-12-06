@@ -1,32 +1,16 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
-#ifdef _MSC_VER
-#pragma warning(disable: 4005)
-#endif
 #pragma once
+
+#ifdef _MSC_VER
+#pragma warning(disable : 4005)
+#endif
 
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/Support/ScaledNumber.h>
@@ -41,91 +25,106 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "common/LLVMWarningsPop.hpp"
 
 #include <vector>
+#include <memory>
 #include <stdint.h>
 
 #include "usc.h"
 
-#include "../AdaptorOCL/OCL/LoadBuffer.h"
+#include "AdaptorOCL/OCL/LoadBuffer.h"
 #include "Compiler/CISACodeGen/Platform.hpp"
 #include "common/debug/Debug.hpp"
+#include "Probe/Assertion.h"
 
-#include "common/SIPKernels/Gen10SIPCSR.h"
-#include "common/SIPKernels/Gen10SIPCSRDebug.h"
-#include "common/SIPKernels/Gen10SIPDebug.h"
-#include "common/SIPKernels/Gen10SIPDebugBindless.h"
-#include "common/SIPKernels/Gen9BXTSIPCSR.h"
-#include "common/SIPKernels/Gen9SIPCSR.h"
-#include "common/SIPKernels/Gen9SIPCSRDebug.h"
-#include "common/SIPKernels/Gen9SIPCSRDebugLocal.h"
-#include "common/SIPKernels/Gen9SIPDebug.h"
-#include "common/SIPKernels/Gen9SIPDebugBindless.h"
-#include "common/SIPKernels/Gen9GLVSIPCSR.h"
-#include "common/SIPKernels/Gen11HPSIPCSR.h"
-#include "common/SIPKernels/Gen11SIPCSR.h"
-#include "common/SIPKernels/Gen11LKFSIPCSR.h"
-#include "common/SIPKernels/Gen12LPSIPCSR.h"
+namespace SIP {
+enum SIP_ID {
+  GEN10_SIP_DEBUG = 0,
+  GEN10_SIP_CSR,
+  GEN10_SIP_CSR_DEBUG,
 
+  GEN10_SIP_DEBUG_BINDLESS,
 
-namespace SIP
-{
-    enum SIP_ID {
-        GEN9_SIP_DEBUG = 0,
-        GEN9_SIP_CSR,
-        GEN9_SIP_CSR_DEBUG,
+  GEN11_SIP_CSR,
+  GEN11_SIP_CSR_DEBUG,
+  GEN11_SIP_CSR_DEBUG_BINDLESS,
+  GEN11_LKF_SIP_CSR,
+  GEN12_LP_CSR,
+  GEN12_LP_CSR_DEBUG,
+  GEN12_LP_CSR_DEBUG_BINDLESS,
+  XE_HP_CSR,
+  XE_HP_CSR_DEBUG,
+  XE_HP_CSR_DEBUG_BINDLESS,
+  XE_HPG_CSR_DEBUG,
+  XE_HPG_CSR_DEBUG_BINDLESS,
+  XE_HPC_CSR_DEBUG_BINDLESS,
+  XE2_CSR_DEBUG_BINDLESS,
+  XE2_CSR_DEBUG_BINDLESS_config128,
+  XE2_CSR_DEBUG_BINDLESS_config160,
+  XE3G_DEBUG_BINDLESS,
+  XE3_CSR_DEBUG_BINDLESS_config_1x4,
+  XE3_CSR_DEBUG_BINDLESS_config_2x6,
+  XE3P_DEBUG_E64,
+  XE3P_DEBUG_E64_V3_1,
+  XE3P_DEBUG_BINDLESS_LEGACY,
+  XE3P_CSR_DEBUG_LEGACY,
+  XE3P_CSR_DEBUG_E64,
+  XE3P_XPC_CSR_64B,
+  XE3PLPG_DEBUG_E64,
+  XE3PLPG_DEBUG_E64_config3,
+  XE3PLPG_CSR_DEBUG_LEGACY,
+  XE3PLPG_CSR_DEBUG_E64,
+  GEN_SIP_MAX_INDEX
+};
 
-        GEN10_SIP_DEBUG,
-        GEN10_SIP_CSR,
-        GEN10_SIP_CSR_DEBUG,
+enum WMTP_DATA_SIZE {
+  XE2_CSR_DEBUG_BINDLESS_config128_WMTP_DATA_SIZE = 63087744,
+  XE2_CSR_DEBUG_BINDLESS_config160_WMTP_DATA_SIZE = 64408704,
+  XE3_CSR_DEBUG_BINDLESS_PTL_config_1x4_WMTP_DATA_SIZE = 5213312,
+  XE3_CSR_DEBUG_BINDLESS_PTL_config_2x6_WMTP_DATA_SIZE = 15631488,
+  XE3P_CSR_DEBUG_BINDLESS_XE3P_WMTP_DATA_SIZE = 130954432,
+  XE3PLPG_CSR_DEBUG_BINDLESS_WMTP_DATA_SIZE = 13628608,
+};
 
-        GEN9_SIP_DEBUG_BINDLESS,
-        GEN10_SIP_DEBUG_BINDLESS,
+enum SLM_SIZE_SUPPORTED { SLM_ANY, SLM_128 = 128, SLM_160 = 160 };
 
-        GEN9_BXT_SIP_CSR,
-        GEN9_SIP_CSR_DEBUG_LOCAL,
-        GEN9_GLV_SIP_CSR,
-        GEN11_SIP_CSR,
-        GEN11_HP_SIP_CSR,
-        GEN11_LKF_SIP_CSR,
-        GEN12_LP_CSR,
-        GEN_SIP_MAX_INDEX
-    };
+class CSystemThread {
+public:
+  static bool CreateSystemThreadKernel(const IGC::CPlatform &platform, const USC::SYSTEM_THREAD_MODE mode,
+                                       USC::SSystemThreadKernelOutput *&pSystemThread, bool bindlessmode = false);
 
-    class CSystemThread
-    {
-    public:
-        static bool   CreateSystemThreadKernel(
-            const IGC::CPlatform &platform,
-            const USC::SYSTEM_THREAD_MODE mode,
-            USC::SSystemThreadKernelOutput* &pSystemThread,
-            bool bindlessmode = false);
+  static void DeleteSystemThreadKernel(USC::SSystemThreadKernelOutput *&pSystemThread);
 
-        static void   DeleteSystemThreadKernel(
-            USC::SSystemThreadKernelOutput* &pSystemThread );
+private:
+  CSystemThread(void);
+};
 
-    private:
-        CSystemThread( void );
-    };
+class CGenSystemInstructionKernelProgram {
+public:
+  CGenSystemInstructionKernelProgram *Create(const IGC::CPlatform &platform, const USC::SYSTEM_THREAD_MODE mode,
+                                             const bool bindlessMode);
 
+  void Delete(CGenSystemInstructionKernelProgram *&pKernelProgram);
 
-    class CGenSystemInstructionKernelProgram
-    {
-    public:
-        CGenSystemInstructionKernelProgram* Create(
-            const IGC::CPlatform &platform,
-            const USC::SYSTEM_THREAD_MODE mode,
-            const bool bindlessMode);
+  CGenSystemInstructionKernelProgram(const USC::SYSTEM_THREAD_MODE mode);
+  const unsigned int GetProgramSize() const {
+    IGC_ASSERT(m_ProgramSize);
+    return m_ProgramSize;
+  }
+  const void *GetLinearAddress() const {
+    IGC_ASSERT(m_LinearAddress);
+    return m_LinearAddress;
+  }
+  const unsigned int GetStateSaveHeaderSize() const { return m_StateSaveHeaderSize; }
+  const void *GetStateSaveHeaderAddress() const { return m_StateSaveHeaderAddress; }
 
-            void Delete(CGenSystemInstructionKernelProgram* &pKernelProgram );
+protected:
+  unsigned int m_StateSaveHeaderSize;
+  void *m_StateSaveHeaderAddress;
+  unsigned int m_ProgramSize;
+  void *m_LinearAddress;
+  // Owns the SIP binary loaded via the SIPOverrideFilePath dev override so that
+  // m_LinearAddress (which points into this buffer) stays valid for the lifetime
+  // of this object and is released when the object is destroyed.
+  std::unique_ptr<llvm::MemoryBuffer> m_pSIPOverrideBuffer;
+};
 
-            CGenSystemInstructionKernelProgram(const USC::SYSTEM_THREAD_MODE mode);
-            unsigned int  GetProgramSize(){ ASSERT(m_ProgramSize) ; return m_ProgramSize;}
-            void * GetLinearAddress(){ ASSERT(m_LinearAddress); return m_LinearAddress;}
-
-    protected:
-
-         unsigned int m_ProgramSize;
-         void* m_LinearAddress;
-
-    };
-
-} // namespace IGC
+} // namespace SIP

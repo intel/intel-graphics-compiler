@@ -1,194 +1,174 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
-
-#include "../include/BiF_Definitions.cl"
+#include "../include/BiF_Definitions.h"
 #include "../../Headers/spirv.h"
+#include "../IMF/FP32/sincos_s_la.h"
+#include "../IMF/FP32/sincos_s_noLUT.h"
+#include "../ExternalLibraries/libclc/trig.h"
 
-    #include "../ExternalLibraries/libclc/trig.cl"
+#if defined(cl_khr_fp64)
+#include "../IMF/FP64/sincos_d_la.h"
+#include "../IMF/FP64/sincos_d_la_noLUT.h"
+#endif
 
-static INLINE float __intel_sincos_f32_p0f32( float x, __private float* cosval, bool doFast )
-{
-    float   sin_x, cos_x;
-    if(__FastRelaxedMath && (!__APIRS) && doFast)
-    {
-        sin_x = __builtin_spirv_OpenCL_native_sin_f32(x);
-        cos_x = __builtin_spirv_OpenCL_native_cos_f32(x);
+static INLINE float __intel_sincos_f32_p0f32(float x, __private float *cosval, bool doFast) {
+  float sin_x, cos_x;
+  if (BIF_FLAG_CTRL_GET(FastRelaxedMath) && (!BIF_FLAG_CTRL_GET(APIRS)) && doFast) {
+    sin_x = __spirv_ocl_native_sin(x);
+    cos_x = __spirv_ocl_native_cos(x);
+  } else if (BIF_FLAG_CTRL_GET(HasNativeSinCos)) {
+    sin_x = __spirv_ocl_native_sin(x);
+    cos_x = __spirv_ocl_native_cos(x);
+  } else if (BIF_FLAG_CTRL_GET(UseHighAccuracyMath)) {
+    // fabs for sin(-0.0) handling
+    sin_x = __ocl_svml_sincosf_noLUT(__spirv_ocl_fabs(x), &cos_x);
+    sin_x = as_float(as_uint(sin_x) ^ (as_uint(x) & FLOAT_SIGN_MASK));
+  } else if (BIF_FLAG_CTRL_GET(UseMathWithLUT)) {
+    __ocl_svml_sincosf(x, &sin_x, &cos_x);
+  } else {
+    float abs_float = __spirv_ocl_fabs(x);
+    if (abs_float > 10000.0f) {
+      sin_x = libclc_sin_f32(x);
+      cos_x = libclc_cos_f32(x);
+    } else {
+      // abs_float for sin(-0.0) handling
+      sin_x = __ocl_svml_sincosf_noLUT(abs_float, &cos_x);
+      sin_x = as_float(as_uint(sin_x) ^ (as_uint(x) & FLOAT_SIGN_MASK));
     }
-    else
-    {
-            sin_x = libclc_sin_f32(x);
-            cos_x = libclc_cos_f32(x);
-    }
-    *cosval = cos_x;
-    return sin_x;
+  }
+  *cosval = cos_x;
+  return sin_x;
 }
 
-INLINE float __builtin_spirv_OpenCL_sincos_f32_p0f32( float x, __private float* cosval )
-{
-    return __intel_sincos_f32_p0f32(x, cosval, true);
+INLINE float __attribute__((overloadable)) __spirv_ocl_sincos(float x, __private float *cosval) {
+  return __intel_sincos_f32_p0f32(x, cosval, true);
 }
 
-GENERATE_VECTOR_FUNCTIONS_1VAL_1PTRARG_LOOP( __builtin_spirv_OpenCL_sincos, float, float, float, f32, f32 )
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1VAL_1PTRARG_LOOP(sincos, float, float, float, f32, f32)
 
-float __builtin_spirv_OpenCL_sincos_f32_p1f32( float           x,
-                                        __global float* cosval )
-{
-    float   sin_x, cos_x;
-    sin_x = __builtin_spirv_OpenCL_sincos_f32_p0f32( x, &cos_x );
-    cosval[0] = cos_x;
-    return sin_x;
+float __attribute__((overloadable)) __spirv_ocl_sincos(float x, __global float *cosval) {
+  float sin_x, cos_x;
+  sin_x = __spirv_ocl_sincos(x, &cos_x);
+  cosval[0] = cos_x;
+  return sin_x;
 }
 
-INLINE float __builtin_spirv_OpenCL_sincos_f32_p3f32( float          x,
-                                        __local float* cosval )
-{
-    float   sin_x, cos_x;
-    sin_x = __builtin_spirv_OpenCL_sincos_f32_p0f32( x, &cos_x );
-    cosval[0] = cos_x;
-    return sin_x;
+INLINE float __attribute__((overloadable)) __spirv_ocl_sincos(float x, __local float *cosval) {
+  float sin_x, cos_x;
+  sin_x = __spirv_ocl_sincos(x, &cos_x);
+  cosval[0] = cos_x;
+  return sin_x;
 }
 
-GENERATE_VECTOR_FUNCTIONS_1VALARG_1PTRARG( __builtin_spirv_OpenCL_sincos, float, __global, float, f32, p1 )
-GENERATE_VECTOR_FUNCTIONS_1VALARG_1PTRARG( __builtin_spirv_OpenCL_sincos, float, __local, float, f32, p3 )
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1VALARG_1PTRARG(sincos, float, __global, float, f32, p1)
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1VALARG_1PTRARG(sincos, float, __local, float, f32, p3)
 
 #if (__OPENCL_C_VERSION__ >= CL_VERSION_2_0)
 
-INLINE float __builtin_spirv_OpenCL_sincos_f32_p4f32( float            x,
-                                        __generic float* cosval )
-{
-    float   sin_x, cos_x;
-    sin_x = __builtin_spirv_OpenCL_sincos_f32_p0f32( x, &cos_x );
-    cosval[0] = cos_x;
-    return sin_x;
+INLINE float __attribute__((overloadable)) __spirv_ocl_sincos(float x, __generic float *cosval) {
+  float sin_x, cos_x;
+  sin_x = __spirv_ocl_sincos(x, &cos_x);
+  cosval[0] = cos_x;
+  return sin_x;
 }
 
-GENERATE_VECTOR_FUNCTIONS_1VALARG_1PTRARG( __builtin_spirv_OpenCL_sincos, float, __generic, float, f32, p4 )
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1VALARG_1PTRARG(sincos, float, __generic, float, f32, p4)
 
-#endif //#if (__OPENCL_C_VERSION__ >= CL_VERSION_2_0)
+#endif // #if (__OPENCL_C_VERSION__ >= CL_VERSION_2_0)
 
 #if defined(cl_khr_fp16)
 
-INLINE half __builtin_spirv_OpenCL_sincos_f16_p0f16( half            x,
-                                       __private half* cosval )
-{
-    float   sin_x, cos_x;
-    sin_x = __builtin_spirv_OpenCL_sincos_f32_p0f32( __builtin_spirv_OpFConvert_f32_f16(x), &cos_x );
-    cosval[0] = __builtin_spirv_OpFConvert_f16_f32(cos_x);
-    return __builtin_spirv_OpFConvert_f16_f32(sin_x);
+INLINE half __attribute__((overloadable)) __spirv_ocl_sincos(half x, __private half *cosval) {
+  float sin_x, cos_x;
+  sin_x = __spirv_ocl_sincos(__spirv_FConvert_Rfloat(x), &cos_x);
+  cosval[0] = __spirv_FConvert_Rhalf(cos_x);
+  return __spirv_FConvert_Rhalf(sin_x);
 }
 
-GENERATE_VECTOR_FUNCTIONS_1VAL_1PTRARG_LOOP( __builtin_spirv_OpenCL_sincos, half, half, half, f16, f16 )
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1VAL_1PTRARG_LOOP(sincos, half, half, half, f16, f16)
 
-INLINE half __builtin_spirv_OpenCL_sincos_f16_p1f16( half           x,
-                                       __global half* cosval )
-{
-    float   sin_x, cos_x;
-    sin_x = __builtin_spirv_OpenCL_sincos_f32_p0f32( __builtin_spirv_OpFConvert_f32_f16(x), &cos_x );
-    cosval[0] = __builtin_spirv_OpFConvert_f16_f32(cos_x);
-    return __builtin_spirv_OpFConvert_f16_f32(sin_x);
+INLINE half __attribute__((overloadable)) __spirv_ocl_sincos(half x, __global half *cosval) {
+  float sin_x, cos_x;
+  sin_x = __spirv_ocl_sincos(__spirv_FConvert_Rfloat(x), &cos_x);
+  cosval[0] = __spirv_FConvert_Rhalf(cos_x);
+  return __spirv_FConvert_Rhalf(sin_x);
 }
 
-INLINE half __builtin_spirv_OpenCL_sincos_f16_p3f16( half          x,
-                                       __local half* cosval )
-{
-    float   sin_x, cos_x;
-    sin_x = __builtin_spirv_OpenCL_sincos_f32_p0f32( __builtin_spirv_OpFConvert_f32_f16(x), &cos_x );
-    cosval[0] = __builtin_spirv_OpFConvert_f16_f32(cos_x);
-    return __builtin_spirv_OpFConvert_f16_f32(sin_x);
+INLINE half __attribute__((overloadable)) __spirv_ocl_sincos(half x, __local half *cosval) {
+  float sin_x, cos_x;
+  sin_x = __spirv_ocl_sincos(__spirv_FConvert_Rfloat(x), &cos_x);
+  cosval[0] = __spirv_FConvert_Rhalf(cos_x);
+  return __spirv_FConvert_Rhalf(sin_x);
 }
 
-GENERATE_VECTOR_FUNCTIONS_1VALARG_1PTRARG( __builtin_spirv_OpenCL_sincos, half, __global, half, f16, p1 )
-GENERATE_VECTOR_FUNCTIONS_1VALARG_1PTRARG( __builtin_spirv_OpenCL_sincos, half, __local, half, f16, p3 )
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1VALARG_1PTRARG(sincos, half, __global, half, f16, p1)
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1VALARG_1PTRARG(sincos, half, __local, half, f16, p3)
 
 #if (__OPENCL_C_VERSION__ >= CL_VERSION_2_0)
 
-INLINE half __builtin_spirv_OpenCL_sincos_f16_p4f16( half            x,
-                                       __generic half* cosval )
-{
-    float   sin_x, cos_x;
-    sin_x = __builtin_spirv_OpenCL_sincos_f32_p0f32( __builtin_spirv_OpFConvert_f32_f16(x), &cos_x );
-    cosval[0] = __builtin_spirv_OpFConvert_f16_f32(cos_x);
-    return __builtin_spirv_OpFConvert_f16_f32(sin_x);
+INLINE half __attribute__((overloadable)) __spirv_ocl_sincos(half x, __generic half *cosval) {
+  float sin_x, cos_x;
+  sin_x = __spirv_ocl_sincos(__spirv_FConvert_Rfloat(x), &cos_x);
+  cosval[0] = __spirv_FConvert_Rhalf(cos_x);
+  return __spirv_FConvert_Rhalf(sin_x);
 }
 
-GENERATE_VECTOR_FUNCTIONS_1VALARG_1PTRARG( __builtin_spirv_OpenCL_sincos, half, __generic, half, f16, p4 )
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1VALARG_1PTRARG(sincos, half, __generic, half, f16, p4)
 
-#endif //#if (__OPENCL_C_VERSION__ >= CL_VERSION_2_0)
+#endif // #if (__OPENCL_C_VERSION__ >= CL_VERSION_2_0)
 
 #endif // defined(cl_khr_fp16)
 
 #if defined(cl_khr_fp64)
 
-INLINE double __builtin_spirv_OpenCL_sincos_f64_p0f64( double            x,
-                                         __private double* cosval )
-{
-    double sin_x, cos_x;
+INLINE double __attribute__((overloadable)) __spirv_ocl_sincos(double x, __private double *cosval) {
+  double sin_x, cos_x;
 
-        sin_x = __builtin_spirv_OpenCL_sin_f64(x);
-        cos_x = __builtin_spirv_OpenCL_cos_f64(x);
+  if (BIF_FLAG_CTRL_GET(UseHighAccuracyMath)) {
+    __ocl_svml_sincos_noLUT(x, &sin_x, &cos_x);
+  } else {
+    __ocl_svml_sincos(x, &sin_x, &cos_x);
+  }
 
-    *cosval = cos_x;
-    return sin_x;
+  *cosval = cos_x;
+  return sin_x;
 }
 
-GENERATE_VECTOR_FUNCTIONS_1VAL_1PTRARG_LOOP( __builtin_spirv_OpenCL_sincos, double, double, double, f64, f64 )
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1VAL_1PTRARG_LOOP(sincos, double, double, double, f64, f64)
 
-double __builtin_spirv_OpenCL_sincos_f64_p3f64( double          x,
-                                         __local double* cosval )
-{
-    double   sin_x, cos_x;
-    sin_x = __builtin_spirv_OpenCL_sincos_f64_p0f64( x, &cos_x );
-    cosval[0] = cos_x;
-    return sin_x;
+double __attribute__((overloadable)) __spirv_ocl_sincos(double x, __local double *cosval) {
+  double sin_x, cos_x;
+  sin_x = __spirv_ocl_sincos(x, &cos_x);
+  cosval[0] = cos_x;
+  return sin_x;
 }
 
-INLINE double __builtin_spirv_OpenCL_sincos_f64_p1f64( double           x,
-                                         __global double* cosval )
-{
-    double   sin_x, cos_x;
-    sin_x = __builtin_spirv_OpenCL_sincos_f64_p0f64( x, &cos_x );
-    cosval[0] = cos_x;
-    return sin_x;
+INLINE double __attribute__((overloadable)) __spirv_ocl_sincos(double x, __global double *cosval) {
+  double sin_x, cos_x;
+  sin_x = __spirv_ocl_sincos(x, &cos_x);
+  cosval[0] = cos_x;
+  return sin_x;
 }
 
-GENERATE_VECTOR_FUNCTIONS_1VALARG_1PTRARG( __builtin_spirv_OpenCL_sincos, double, __global, double, f64, p1 )
-GENERATE_VECTOR_FUNCTIONS_1VALARG_1PTRARG( __builtin_spirv_OpenCL_sincos, double, __local, double, f64, p3 )
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1VALARG_1PTRARG(sincos, double, __global, double, f64, p1)
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1VALARG_1PTRARG(sincos, double, __local, double, f64, p3)
 
 #if (__OPENCL_C_VERSION__ >= CL_VERSION_2_0)
 
-INLINE double __builtin_spirv_OpenCL_sincos_f64_p4f64( double          x,
-                                         __generic double* cosval )
-{
-    double   sin_x, cos_x;
-    sin_x = __builtin_spirv_OpenCL_sincos_f64_p0f64( x, &cos_x );
-    cosval[0] = cos_x;
-    return sin_x;
+INLINE double __attribute__((overloadable)) __spirv_ocl_sincos(double x, __generic double *cosval) {
+  double sin_x, cos_x;
+  sin_x = __spirv_ocl_sincos(x, &cos_x);
+  cosval[0] = cos_x;
+  return sin_x;
 }
 
-GENERATE_VECTOR_FUNCTIONS_1VALARG_1PTRARG( __builtin_spirv_OpenCL_sincos, double, __generic, double, f64, p4 )
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1VALARG_1PTRARG(sincos, double, __generic, double, f64, p4)
 
 #endif // (__OPENCL_C_VERSION__ >= CL_VERSION_2_0)
 

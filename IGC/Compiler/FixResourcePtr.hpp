@@ -1,28 +1,11 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
 #pragma once
 #include "Compiler/CISACodeGen/helper.h"
 #include "Compiler/CISACodeGen/ShaderCodeGen.hpp"
@@ -35,63 +18,73 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include <llvm/IR/InstVisitor.h>
 #include "common/LLVMWarningsPop.hpp"
 
-namespace IGC
-{
-    /// @brief  This pass fixes the usage of GetBufferPtr, remove the combination of GetBufferPtr and GetElementPtr
-    class FixResourcePtr : public llvm::FunctionPass
-    {
-    public:
-        /// Pass identification, replacement for typeid
-        static char ID;
+namespace IGC {
+/// @brief  This pass fixes the usage of GetBufferPtr, remove the combination of GetBufferPtr and GetElementPtr
+// Shared implementation. Holds the logic and is used by both the legacy and the
+// new-pass-manager wrappers below; it is not itself an llvm::Pass.
+class FixResourcePtr {
+public:
+  FixResourcePtr() {}
+  ~FixResourcePtr() {}
 
-        /// @brief  Constructor
-        FixResourcePtr();
+  static llvm::StringRef getPassName() { return "FixResourcePtrPass"; }
 
-        /// @brief  Destructor
-        ~FixResourcePtr() {}
+  /// @brief  Main entry point.
+  /// @param  F The destination function.
+  bool run(llvm::Function &F);
 
-        /// @brief  Provides name of pass
-        virtual llvm::StringRef getPassName() const override
-        {
-            return "FixResourcePtrPass";
-        }
+private:
+  llvm::Value *ResolveBufferIndex(llvm::Value *bufferIndex, llvm::Value *vectorIndex = nullptr);
 
-        /// @brief  Main entry point.
-        /// @param  F The destination function.
-        virtual bool runOnFunction(llvm::Function& F) override;
+  void RemoveGetBufferPtr(llvm::GenIntrinsicInst *bufPtr, llvm::Value *bufIdx);
 
-        virtual void getAnalysisUsage(llvm::AnalysisUsage& AU) const override
-        {
-        }
+  void FindGetElementPtr(llvm::Instruction *bufPtr, llvm::Instruction *searchPtr);
 
-    private:
+  void FindLoadStore(llvm::Instruction *bufPtr, llvm::Instruction *eltPtr, llvm::Instruction *searchPtr);
 
-        llvm::Value* ResolveBufferIndex(llvm::Value* bufferIndex, llvm::Value* vectorIndex = nullptr);
+  llvm::Value *GetByteOffset(llvm::Instruction *eltPtr);
 
-        void RemoveGetBufferPtr(llvm::GenIntrinsicInst* bufPtr, llvm::Value* bufIdx);
+  llvm::Value *CreateLoadIntrinsic(llvm::LoadInst *inst, llvm::Instruction *bufPtr, llvm::Value *offsetVal);
 
-        void FindGetElementPtr(llvm::Instruction* bufPtr, llvm::Instruction* searchPtr);
+  llvm::Value *CreateStoreIntrinsic(llvm::StoreInst *inst, llvm::Instruction *bufPtr, llvm::Value *offsetVal);
 
-        void FindLoadStore(llvm::Instruction* bufPtr, llvm::Instruction* eltPtr, llvm::Instruction* searchPtr);
+  /// @brief  Indicates if the pass changed the processed function
+  bool m_changed;
+  /// Function we are processing
+  llvm::Function *curFunc;
+  /// Need data-layout for fixing pointer
+  const llvm::DataLayout *DL;
+  /// agent to modify the llvm-ir
+  llvm::IRBuilder<> *builder;
+  /// list of clean up after change
+  std::vector<llvm::Instruction *> eraseList;
+};
 
-        llvm::Value* GetByteOffset(llvm::Instruction* eltPtr);
+// Legacy Pass Manager wrapper.
+class FixResourcePtrLPM : public llvm::FunctionPass {
+public:
+  /// Pass identification, replacement for typeid
+  static char ID;
 
-        llvm::Value* CreateLoadIntrinsic(llvm::LoadInst* inst, llvm::Instruction* bufPtr, llvm::Value* offsetVal);
+  FixResourcePtrLPM();
+  ~FixResourcePtrLPM() {}
 
-        llvm::Value* CreateStoreIntrinsic(llvm::StoreInst* inst, llvm::Instruction* bufPtr, llvm::Value* offsetVal);
+  virtual llvm::StringRef getPassName() const override { return FixResourcePtr::getPassName(); }
 
-        void FixAddressSpaceInAllUses(llvm::Value* ptr, uint newAS, uint oldAS);
+  virtual bool runOnFunction(llvm::Function &F) override { return FixResourcePtr().run(F); }
 
-        /// @brief  Indicates if the pass changed the processed function
-        bool m_changed;
-        /// Function we are processing
-        llvm::Function* curFunc;
-        /// Need data-layout for fixing pointer
-        const llvm::DataLayout* DL;
-        /// agent to modify the llvm-ir
-        llvm::IRBuilder<>* builder;
-        /// list of clean up after change
-        std::vector<llvm::Instruction*> eraseList;
-    };
+  virtual void getAnalysisUsage(llvm::AnalysisUsage &AU) const override { IGC_UNUSED(AU); }
+};
+
+#if LLVM_VERSION_MAJOR >= 16
+// New Pass Manager wrapper. No analysis dependencies, so a plain function pass. name()
+// returns the legacy pass argument so PrintBefore/PrintAfter matches under the new pass manager.
+class FixResourcePtrNPM : public llvm::PassInfoMixin<FixResourcePtrNPM> {
+public:
+  llvm::PreservedAnalyses run(llvm::Function &F, llvm::FunctionAnalysisManager &AM);
+  static llvm::StringRef name() { return "igc-fix-resource-ptr"; }
+  static bool isRequired() { return true; }
+};
+#endif // LLVM_VERSION_MAJOR >= 16
 
 } // namespace IGC

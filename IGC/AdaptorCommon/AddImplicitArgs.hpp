@@ -1,175 +1,204 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
 #pragma once
 
 #include "AdaptorCommon/ImplicitArgs.hpp"
 #include "Compiler/MetaDataUtilsWrapper.h"
 
 #include "common/LLVMWarningsPush.hpp"
+#include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/Pass.h>
 #include <llvm/Analysis/CallGraph.h>
+#include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
 
 #include <set>
 #include <map>
 
-namespace IGC
-{
-    class CodeGenContext;
+namespace IGC {
+class CodeGenContext;
 }
 
-namespace IGC
-{
-    class ImplicitArgs;
+namespace IGC {
+// struct
+typedef std::map<unsigned int, llvm::Argument *> InfoToImpArgMap;
+typedef std::map<llvm::Function *, InfoToImpArgMap> FuncInfoToImpArgMap;
 
-    struct ImplicitStructArgument
-    {
-        union _DW0
-        {
-            struct _All
-            {
-                unsigned int argId : 11;
-                unsigned int argOffset : 11;
-                unsigned int argExplictNum : 10;
-            } All;
-            unsigned int Value;
-        } DW0;
-    };
+typedef std::map<llvm::Argument *, unsigned int> ImpArgToExpNum;
+typedef std::map<llvm::Function *, ImpArgToExpNum> FuncImpToExpNumMap;
 
-    // struct
-    typedef std::map<unsigned int, llvm::Argument*> InfoToImpArgMap;
-    typedef std::map<llvm::Function*, InfoToImpArgMap> FuncInfoToImpArgMap;
+/// @brief  AddImplicitArgs pass used for changing the function signatures and calls to represent
+///         the implicit arguments needed by each function and passed from the OpenCL runtime
+///         This pass depdends on the WIFuncAnalysis pass runing before it
+/// @Author Marina Yatsina
+// Shared implementation. Holds the logic and is used by both the legacy and the
+// new-pass-manager wrappers below; it is not itself an llvm::Pass.
+class AddImplicitArgs {
+public:
+  /// @brief  Constructor
+  AddImplicitArgs() {}
 
+  /// @brief  Destructor
+  ~AddImplicitArgs() {}
 
-    typedef std::map<llvm::Argument*, unsigned int> ImpArgToExpNum;
-    typedef std::map<llvm::Function*, ImpArgToExpNum> FuncImpToExpNumMap;
+  /// @brief  Provides name of pass
+  static llvm::StringRef getPassName() { return "AddImplicitArgs"; }
 
-    /// @brief  AddImplicitArgs pass used for changing the function signatures and calls to represent
-    ///         the implicit arguments needed by each function and passed from the OpenCL runtime
-    ///         This pass depdends on the WIFuncAnalysis pass runing before it
-    /// @Author Marina Yatsina
-    class AddImplicitArgs : public llvm::ModulePass
-    {
-    public:
-        // Pass identification, replacement for typeid
-        static char ID;
+  /// @brief  Main entry point.
+  ///         Goes over all functions and changes their signature to contain the implicit arguments
+  ///         needed by each function, goes over all function calls and adds the implicit arguments
+  ///         to the function calls
+  /// @param  M The destination module.
+  bool run(llvm::Module &M, IGC::IGCMD::MetaDataUtils *pMdUtils, IGC::CodeGenContext *pCtx);
 
-        /// @brief  Constructor
-        AddImplicitArgs();
+  /// @brief  Check if a function has a stackcall in its call path to
+  ///         decide whether implicit args should be added
+  /// @param  pFunc           Source function
+  static bool hasStackCallInCG(const llvm::Function *pFunc);
 
-        /// @brief  Destructor
-        ~AddImplicitArgs() {}
+private:
+  /// @brief  hasStackCallInCG worker. Tracks visited functions so call graph cycles terminate.
+  static bool hasStackCallInCG(const llvm::Function *pFunc, llvm::SmallPtrSetImpl<const llvm::Function *> &Visited);
 
-        /// @brief  Provides name of pass
-        virtual llvm::StringRef getPassName() const override
-        {
-            return "AddImplictArgs";
-        }
+  /// @brief  Create the type of the new function,
+  ///         including all explicit and needed impliict parameters
+  /// @param  pFunc           The old function
+  /// @param  pImplicitArgs   The implicit arguments needed by this function
+  /// @returns    The new function type
+  static llvm::FunctionType *getNewFuncType(const llvm::Function *pFunc, const ImplicitArgs &implicitArgs);
 
-        virtual void getAnalysisUsage(llvm::AnalysisUsage &AU) const override
-        {
-            AU.addRequired<CodeGenContextWrapper>();
-            AU.addRequired<MetaDataUtilsWrapper>();
-        }
+  /// @brief  Transfers uses of old arguments to new arguments, sets names of all arguments
+  /// @param  pFunc           The old function
+  /// @param  pNewFunc        The new function
+  /// @param  pImplicitArgs   The implicit arguments needed by this function
+  void updateNewFuncArgs(llvm::Function *pFunc, llvm::Function *pNewFunc, const ImplicitArgs &implicitArgs);
 
-        /// @brief  Main entry point.
-        ///         Goes over all functions and changes their signature to contain the implict arguments
-        //          needed by each function, goes over all function calls and adds the implicit arguments
-        ///         to the function calls
-        /// @param  M The destination module.
-        virtual bool runOnModule(llvm::Module &M) override;
+  /// @brief  Replace old CallInst with new CallInst
+  void replaceAllUsesWithNewOCLBuiltinFunction(llvm::Function *old_func, llvm::Function *new_func);
 
-    private:
-        /// @brief  Create the type of the new function,
-        ///         including all explicit and needed impliict parameters
-        /// @param  pFunc           The old function
-        /// @param  pImplicitArgs   The impliict arguments needed by this function
-        /// @returns    The new functuin type
-        llvm::FunctionType* getNewFuncType(llvm::Function* pFunc, const ImplicitArgs* pImplicitArgs);
+  static llvm::Value *coerce(llvm::Value *arg, llvm::Type *type, llvm::Instruction *insertBefore);
 
-        /// @brief  Transfers uses of old arguments to new arguments, sets names of all arguments
-        /// @param  pFunc           The old function
-        /// @param  pNewFunc        The new function
-        /// @param  pImplicitArgs   The impliict arguments needed by this function
-        void updateNewFuncArgs(llvm::Function* pFunc, llvm::Function* pNewFunc, const ImplicitArgs* pImplicitArgs);
+  /// @brief  Metadata API object.
+  IGC::IGCMD::MetaDataUtils *m_pMdUtils = nullptr;
+  /// @brief  Compilation context, cached at run() entry.
+  IGC::CodeGenContext *m_ctx = nullptr;
 
-        //  @brief  replace old CallInst with new CallInst
-        void replaceAllUsesWithNewOCLBuiltinFunction(CodeGenContext* ctx, llvm::Function* old_func, llvm::Function* new_func);
+  FuncInfoToImpArgMap m_FuncInfoToImpArgMap;
+  FuncImpToExpNumMap m_FuncImpToExpNumMap;
+};
 
-        void FixIndirectCalls(llvm::Module &M);
+// Legacy Pass Manager wrapper.
+class AddImplicitArgsLPM : public llvm::ModulePass {
+public:
+  // Pass identification, replacement for typeid
+  static char ID;
 
-        /// @brief  Metadata API obejct.
-        IGC::IGCMD::MetaDataUtils *m_pMdUtils;
+  AddImplicitArgsLPM();
+  ~AddImplicitArgsLPM() {}
 
-        FuncInfoToImpArgMap     m_FuncInfoToImpArgMap;
-        FuncImpToExpNumMap      m_FuncImpToExpNumMap;
-    };
+  virtual llvm::StringRef getPassName() const override { return AddImplicitArgs::getPassName(); }
+
+  virtual void getAnalysisUsage(llvm::AnalysisUsage &AU) const override {
+    AU.addRequired<CodeGenContextWrapper>();
+    AU.addRequired<MetaDataUtilsWrapper>();
+  }
+
+  virtual bool runOnModule(llvm::Module &M) override {
+    return m_impl.run(M, getAnalysis<MetaDataUtilsWrapper>().getMetaDataUtils(),
+                      getAnalysis<CodeGenContextWrapper>().getCodeGenContext());
+  }
+
+private:
+  AddImplicitArgs m_impl;
+};
+
+#if LLVM_VERSION_MAJOR >= 16
+// New Pass Manager wrapper. name() returns the legacy pass argument so that
+// PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
+class AddImplicitArgsNPM : public llvm::PassInfoMixin<AddImplicitArgsNPM> {
+public:
+  llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
+  static llvm::StringRef name() { return "igc-add-implicit-args"; }
+  static bool isRequired() { return true; }
+};
+#endif // LLVM_VERSION_MAJOR >= 16
 
 } // namespace IGC
 
 // Builtin CallGraph Analysis Class
-namespace IGC
-{
+namespace IGC {
 
-    struct ImplicitArgmentDetail
-    {
-        ImplicitArg::ArgMap     ArgsMaps;
-        std::set<unsigned int>  StructArgSet;
-    };
+struct ImplicitArgumentDetail {
+  ImplicitArg::ArgMap ArgsMaps;
+  std::set<unsigned int> StructArgSet;
+};
 
-    class BuiltinCallGraphAnalysis : public llvm::ModulePass
-    {
-    public:
-        static char ID;
+// Shared implementation. Holds the logic and is used by both the legacy and the
+// new-pass-manager wrappers below; it is not itself an llvm::Pass.
+class BuiltinCallGraphAnalysis {
+public:
+  BuiltinCallGraphAnalysis() {}
+  ~BuiltinCallGraphAnalysis() {}
 
-        BuiltinCallGraphAnalysis();
-        ~BuiltinCallGraphAnalysis() {}
+  static llvm::StringRef getPassName() { return "BuiltinCallGraphAnalysis"; }
 
-        virtual llvm::StringRef getPassName() const override
-        {
-            return "BuiltinCallGraphAnalysis";
-        }
+  bool run(llvm::Module &M, IGC::IGCMD::MetaDataUtils *pMdUtils, IGC::CodeGenContext *pCtx, llvm::CallGraph &CG);
 
-        void getAnalysisUsage(llvm::AnalysisUsage &AU) const override
-        {
-            AU.addRequired<MetaDataUtilsWrapper>();
-            AU.addRequired<CodeGenContextWrapper>();
-            AU.addRequired<llvm::CallGraphWrapperPass>();
-        }
+  void traverseCallGraphSCC(const std::vector<llvm::CallGraphNode *> &SCCNodes);
+  void combineTwoArgDetail(ImplicitArgumentDetail &, const ImplicitArgumentDetail &, llvm::Value *) const;
+  void writeBackAllIntoMetaData(const ImplicitArgumentDetail &, llvm::Function *);
 
-        virtual bool runOnModule(llvm::Module &M) override;
+  bool pruneCallGraphForStackCalls(llvm::CallGraph &CG);
 
-        void traveseCallGraphSCC(const std::vector<llvm::CallGraphNode *> &SCCNodes);
-        void combineTwoArgDetail(ImplicitArgmentDetail&, ImplicitArgmentDetail&, llvm::Value*);
-        void writeBackAllIntoMetaData(ImplicitArgmentDetail&, llvm::Function*);
+private:
+  IGC::IGCMD::MetaDataUtils *m_pMdUtils = nullptr;
+  IGC::CodeGenContext *m_ctx = nullptr;
+  llvm::SmallDenseMap<llvm::Function *, ImplicitArgumentDetail *> argMap;
+  llvm::SmallVector<std::unique_ptr<ImplicitArgumentDetail>, 4> argDetails;
+};
 
-    private:
-        IGC::IGCMD::MetaDataUtils *m_pMdUtils;
-        llvm::SmallDenseMap<llvm::Function*, ImplicitArgmentDetail *> argMap;
-        llvm::SmallVector<std::unique_ptr<ImplicitArgmentDetail>, 4> argDetails;
-    };
+// Legacy Pass Manager wrapper.
+class BuiltinCallGraphAnalysisLPM : public llvm::ModulePass {
+public:
+  static char ID;
+
+  BuiltinCallGraphAnalysisLPM();
+  ~BuiltinCallGraphAnalysisLPM() {}
+
+  virtual llvm::StringRef getPassName() const override { return BuiltinCallGraphAnalysis::getPassName(); }
+
+  void getAnalysisUsage(llvm::AnalysisUsage &AU) const override {
+    AU.addRequired<MetaDataUtilsWrapper>();
+    AU.addRequired<CodeGenContextWrapper>();
+    AU.addRequired<llvm::CallGraphWrapperPass>();
+  }
+
+  virtual bool runOnModule(llvm::Module &M) override {
+    return m_impl.run(M, getAnalysis<MetaDataUtilsWrapper>().getMetaDataUtils(),
+                      getAnalysis<CodeGenContextWrapper>().getCodeGenContext(),
+                      getAnalysis<llvm::CallGraphWrapperPass>().getCallGraph());
+  }
+
+private:
+  BuiltinCallGraphAnalysis m_impl;
+};
+
+#if LLVM_VERSION_MAJOR >= 16
+// New Pass Manager wrapper. The call graph comes from LLVM's standard CallGraphAnalysis
+// (registered by PassBuilder::registerModuleAnalyses in IGCNewPassManager). name() returns
+// the legacy pass argument so PrintBefore/PrintAfter matches under the new pass manager.
+class BuiltinCallGraphAnalysisNPM : public llvm::PassInfoMixin<BuiltinCallGraphAnalysisNPM> {
+public:
+  llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
+  static llvm::StringRef name() { return "igc-callgraphscc-analysis"; }
+  static bool isRequired() { return true; }
+};
+#endif // LLVM_VERSION_MAJOR >= 16
 
 } // namespace IGC

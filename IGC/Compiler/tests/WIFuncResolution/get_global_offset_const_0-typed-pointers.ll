@@ -1,0 +1,36 @@
+;=========================== begin_copyright_notice ============================
+;
+; Copyright (C) 2017-2024 Intel Corporation
+;
+; SPDX-License-Identifier: MIT
+;
+;============================ end_copyright_notice =============================
+
+; RUN: igc_opt -igc-wi-func-resolution -S %s -o %t.ll
+; RUN: FileCheck %s --input-file=%t.ll
+
+declare i32 @__builtin_IB_get_global_offset(i32 %dim)
+
+define i32 @foo(i32 %dim, <8 x i32> %r0, <3 x i32> %globalOffset) nounwind {
+  %id = call i32 @__builtin_IB_get_global_offset(i32 0)
+  ret i32 %id
+}
+
+!igc.functions = !{!0}
+!0 = !{i32 (i32, <8 x i32>, <3 x i32>)* @foo, !1}
+!1 = !{!2}
+!2 = !{!"function_type", i32 0}
+!6 = !{!"argId", i32 0}
+!7 = !{!"implicitArgInfoListVec[0]", !6}
+!8 = !{!"argId", i32 2}
+!9 = !{!"implicitArgInfoListVec[1]", !8}
+!10 = !{!"implicitArgInfoList", !7, !9}
+!11 = !{!"FuncMDMap[0]", i32 (i32, <8 x i32>, <3 x i32>)* @foo}
+!12 = !{!"FuncMDValue[0]", !10}
+!13 = !{!"FuncMD", !11, !12}
+!14 = !{!"ModuleMD", !13}
+!IGCMetadata = !{!14}
+
+; CHECK:         %globalOffset{{[0-9]+}} = extractelement <3 x i32> %globalOffset, i32 0
+
+; CHECK-NOT:     call i32 @__builtin_IB_get_global_offset(i32 0)

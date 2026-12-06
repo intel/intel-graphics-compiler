@@ -1,28 +1,11 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2019-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
 #pragma once
 
 #include "common/LLVMWarningsPush.hpp"
@@ -31,38 +14,46 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "common/LLVMWarningsPop.hpp"
 
 #include "Compiler/MetaDataUtilsWrapper.h"
+#include "Compiler/CodeGenContextWrapper.hpp"
 #include "GenISAIntrinsics/GenIntrinsicInst.h"
 
+#include <set>
 #include <unordered_map>
 
-namespace IGC
-{
-    class PromoteStatelessToBindless : public llvm::FunctionPass, public llvm::InstVisitor<PromoteStatelessToBindless>
-    {
-    public:
-        static char ID;
+namespace IGC {
+class PromoteStatelessToBindless : public llvm::FunctionPass, public llvm::InstVisitor<PromoteStatelessToBindless> {
+public:
+  static char ID;
 
-        PromoteStatelessToBindless();
+  PromoteStatelessToBindless();
 
-        virtual llvm::StringRef getPassName() const override
-        {
-            return "PromoteStatelessToBindless";
-        }
+  virtual llvm::StringRef getPassName() const override { return "PromoteStatelessToBindless"; }
 
-        virtual void getAnalysisUsage(llvm::AnalysisUsage& AU) const override
-        {
-            AU.addRequired<IGC::MetaDataUtilsWrapper>();
-            AU.setPreservesCFG();
-        }
+  virtual void getAnalysisUsage(llvm::AnalysisUsage &AU) const override {
+    AU.addRequired<IGC::MetaDataUtilsWrapper>();
+    AU.addRequired<IGC::CodeGenContextWrapper>();
+    AU.setPreservesCFG();
+  }
 
-        bool runOnFunction(llvm::Function& F) override;
-        void visitInstruction(llvm::Instruction& I);
+  bool runOnFunction(llvm::Function &F) override;
+  void visitInstruction(llvm::Instruction &I);
 
-    private:
-        void GetAccessInstToSrcPointerMap(llvm::Instruction* inst, llvm::Value* resourcePtr);
-        void PromoteStatelessToBindlessBuffers(llvm::Function& F) const;
+private:
+  void GetAccessInstToSrcPointerMap(llvm::Instruction *inst, llvm::Value *resourcePtr);
+  void PromoteStatelessToBindlessBuffers(llvm::Function &F) const;
+  void CheckPrintfBuffer(llvm::Function &F);
 
-        std::unordered_map<llvm::Value*, llvm::Value*> m_AccessToSrcPtrMap;
-    };
+  // Pair of bindless resource access instructions.
+  // The first is the actual instruction accessing the bindless buffer (load/store/etc)
+  // The second is the instruction accessing the address of the bindless buffer, which may or may not
+  // be identical to the first. Needed to convert to null address.
+  typedef std::pair<llvm::Value *, llvm::Value *> BindlessAccessInsts;
+  // Map of the srcPtr (kernel arg resource) to a vector of instructions accessing it
+  llvm::MapVector<llvm::Value *, llvm::SmallVector<BindlessAccessInsts, 8>> m_SrcPtrToAccessMap;
+  // Tracks the set of resources that must have at least one stateless access
+  std::set<llvm::Value *> m_SrcPtrNeedStatelessAccess;
+
+  llvm::Value *m_PrintfBuffer;
+};
 
 } // namespace IGC

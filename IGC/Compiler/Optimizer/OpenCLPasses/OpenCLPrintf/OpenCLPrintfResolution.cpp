@@ -1,43 +1,31 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+============================= end_copyright_notice ===========================*/
 
 #include "AdaptorCommon/ImplicitArgs.hpp"
 #include "Compiler/Optimizer/OpenCLPasses/OpenCLPrintf/OpenCLPrintfResolution.hpp"
 #include "Compiler/Optimizer/OpenCLPasses/OpenCLPrintf/OpenCLPrintfAnalysis.hpp"
 #include "Compiler/IGCPassSupport.h"
-
 #include "common/LLVMWarningsPush.hpp"
-
-#include "llvmWrapper/IR/Attributes.h"
-
+#include "llvm/IR/Attributes.h"
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Instruction.h>
 #include <llvm/IR/Instructions.h>
-#include <llvm/IR/InstIterator.h>
+#include <llvm/IR/IntrinsicInst.h>
+#include <llvm/IR/IRBuilder.h>
+#include <llvm/ADT/SmallPtrSet.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/DerivedTypes.h"
+#include "llvmWrapper/IR/Instructions.h"
+#include "llvmWrapper/Support/Alignment.h"
+#include "llvmWrapper/IR/Constants.h"
+#include "ShaderTypesEnum.h"
+#include "Probe/Assertion.h"
+#include <climits>
 
 using namespace llvm;
 using namespace IGC;
@@ -48,22 +36,18 @@ using namespace IGC::IGCMD;
 #define PASS_DESCRIPTION "Resolves OpenCL printf calls"
 #define PASS_CFG_ONLY false
 #define PASS_ANALYSIS false
-IGC_INITIALIZE_PASS_BEGIN(OpenCLPrintfResolution, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
+IGC_INITIALIZE_PASS_BEGIN(OpenCLPrintfResolutionLPM, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
 IGC_INITIALIZE_PASS_DEPENDENCY(MetaDataUtilsWrapper)
-IGC_INITIALIZE_PASS_END(OpenCLPrintfResolution, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
+IGC_INITIALIZE_PASS_END(OpenCLPrintfResolutionLPM, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
 
-char OpenCLPrintfResolution::ID = 0;
-
-#define KB                                  ( 1024 )
-#define MB                                  ( 1024 * KB )
-const unsigned int  PrintfBufferSize = 4 * MB;
+char OpenCLPrintfResolutionLPM::ID = 0;
 
 //
 // FORMAT OF PRINTF OUTPUT BUFFER:
 // ================================
 /*
   ======================================================================
-  | DWORD  bufferSize             Size of the buffer in bytes          |  <-- This value is incremented by atomic_add
+  | DWORD  bufferSize             Size of the buffer in bytes          |  <-- Advanced by atomic_cmpxchg
   |====================================================================|
   | DWORD  stringIndex_ch_0       Index of format string for channel 0 |  \
   |--------------------------------------------------------------------|  |
@@ -107,12 +91,12 @@ const unsigned int  PrintfBufferSize = 4 * MB;
   |--------------------------------------------------------------------|
 */
 
-// For vector arguments, 2 type identifiers are used: 1st is SHADER_PRINTF_VECTOR_*  and 2nd is the vector length.
+// For vector arguments, 2 type identifiers are used: 1st is IGC::SHADER_PRINTF_VECTOR_*  and 2nd is the vector length.
 // These 2 type identifiers are followed by the elements of the vector.
 // Example: float4
 //
 // |------------------------------|
-// |  SHADER_PRINTF_VECTOR_FLOAT  |
+// |  IGC::SHADER_PRINTF_VECTOR_FLOAT  |
 // |------------------------------|
 // |             0x4              |
 // |------------------------------|
@@ -125,723 +109,1049 @@ const unsigned int  PrintfBufferSize = 4 * MB;
 // |      < vec_element_3 >       |
 // |------------------------------|
 
-
-// Looks for a GlobalVariable related with given value.
-// Returns nullptr if on the way to the global variable
-// found anything that is not :
-// * a CastInst
-// * a GEP with non-zero indices
-inline GlobalVariable* getGlobalVariable(Value* const v)
-{
-    Value* curr = v;
-    while (nullptr != curr)
-    {
-        if (isa<GlobalVariable>(curr))
-        {
-            break;
-        }
-
-        if (CastInst * castInst = dyn_cast<CastInst>(curr))
-        {
-            curr = castInst->getOperand(0);
-        }
-        else if (GetElementPtrInst * getElemPtrInst = dyn_cast<GetElementPtrInst>(curr))
-        {
-            curr = getElemPtrInst->hasAllZeroIndices() ? getElemPtrInst->getPointerOperand() : nullptr;
-        }
-        else
-        {
-            // Unhandled value type
-            assert((false == isa<ConstantExpr>(curr)));
-            curr = nullptr;
-        }
-    }
-
-    return dyn_cast_or_null<GlobalVariable>(curr);
+OpenCLPrintfResolutionLPM::OpenCLPrintfResolutionLPM() : FunctionPass(ID) {
+  initializeOpenCLPrintfResolutionLPMPass(*PassRegistry::getPassRegistry());
 }
 
-OpenCLPrintfResolution::OpenCLPrintfResolution() : FunctionPass(ID), m_atomicAddFunc(nullptr)
-{
-    initializeOpenCLPrintfResolutionPass(*PassRegistry::getPassRegistry());
+bool IGC::OpenCLPrintfResolution::doInitialization(Module &M) {
+  m_module = (IGCLLVM::Module *)&M;
+  m_context = &M.getContext();
+  m_CGContext = nullptr;
+  m_stringIndex = 0;
+  m_ptrSizeIntType = M.getDataLayout().getIntPtrType(*m_context, ADDRESS_SPACE_GLOBAL);
+  m_int32Type = Type::getInt32Ty(*m_context);
+
+  // The legacy llvm::FunctionPass::doInitialization() base is a no-op returning false.
+  return false;
 }
 
-bool IGC::OpenCLPrintfResolution::doInitialization(Module& M)
-{
-    m_module = (IGCLLVM::Module*) & M;
-    m_context = &M.getContext();
-    m_CGContext = nullptr;
-    m_stringIndex = 0;
-    m_ptrSizeIntType = M.getDataLayout().getIntPtrType(*m_context);
-    m_int32Type = Type::getInt32Ty(*m_context);
+bool OpenCLPrintfResolution::runOnFunction(Function &F, IGC::CodeGenContext *pCtx,
+                                           IGC::IGCMD::MetaDataUtils *pMdUtils) {
+  m_CGContext = pCtx;
+  m_fp64Supported = !m_CGContext->platform.hasNoFP64Inst();
+  m_pMdUtils = pMdUtils;
+  m_printfBufferPtr = nullptr; // one printf-buffer intrinsic per function
 
-    return FunctionPass::doInitialization(M);
+  // Gather all found printf calls into the m_printfCalls vector.
+  visit(F);
+
+  bool changed = !m_printfCalls.empty();
+
+  // Put strings found in the printf calls into metadata.
+  // Replace the printf calls with sequences of instructions that
+  // writes data into printf output buffer.
+  for (CallInst *printfCall : m_printfCalls) {
+    m_DL = printfCall->getDebugLoc();
+    expandPrintfCall(*printfCall, F);
+  }
+
+  m_printfCalls.clear();
+
+  return changed;
 }
 
-bool OpenCLPrintfResolution::runOnFunction(Function& F)
-{
-    if (m_CGContext == nullptr) {
-        m_CGContext = getAnalysis<CodeGenContextWrapper>().getCodeGenContext();
-        m_fp64Supported = m_CGContext->platform.supportFP64();
-    }
+void OpenCLPrintfResolution::visitCallInst(CallInst &callInst) {
+  if (!callInst.getCalledFunction()) {
+    return;
+  }
 
-    // Gather all found printf calls into the m_printfCalls vector.
-    visit(F);
-
-    bool changed = !m_printfCalls.empty();
-
-    // Put strings found in the printf calls into metadata.
-    // Replace the printf calls with sequences of instructions that
-    // writes data into printf output buffer.
-    for (CallInst* printfCall : m_printfCalls)
-    {
-        m_DL = printfCall->getDebugLoc();
-        expandPrintfCall(*printfCall, F);
-    }
-
-    m_printfCalls.clear();
-
-    return changed;
+  StringRef funcName = callInst.getCalledFunction()->getName();
+  if (funcName == OpenCLPrintfAnalysis::OPENCL_PRINTF_FUNCTION_NAME ||
+      funcName == OpenCLPrintfAnalysis::BUILTIN_PRINTF_FUNCTION_NAME) {
+    m_printfCalls.push_back(&callInst);
+  }
 }
 
-void OpenCLPrintfResolution::visitCallInst(CallInst& callInst)
-{
-    if (!callInst.getCalledFunction())
-    {
-        return;
-    }
+std::string OpenCLPrintfResolution::getEscapedString(const ConstantDataSequential *pCDS) {
+  std::string Name;
+  // This is to avoid unnecessary characters that exceed the char range
+  for (unsigned i = 0, len = pCDS->getNumElements() - 1; i != len; i++) {
+    if (isa<ConstantInt>(pCDS->getElementAsConstant(i))) {
+      if ((cast<ConstantInt>(pCDS->getElementAsConstant(i))->getZExtValue()) > 127) {
+        Name = "";
+        return Name;
+      }
+      unsigned char C = (char)cast<ConstantInt>(pCDS->getElementAsConstant(i))->getZExtValue();
 
-    StringRef  funcName = callInst.getCalledFunction()->getName();
-    if (funcName == OpenCLPrintfAnalysis::OPENCL_PRINTF_FUNCTION_NAME)
-    {
-        m_printfCalls.push_back(&callInst);
-    }
-}
-
-std::string OpenCLPrintfResolution::getEscapedString(const ConstantDataSequential* pCDS)
-{
-    std::string Name;
-    // This is to avoid unnecessary characters that exceed the char range
-    for (unsigned i = 0, len = pCDS->getNumElements() - 1; i != len; i++)
-    {
-        if (isa<ConstantInt>(pCDS->getElementAsConstant(i)))
-        {
-            if ((cast<ConstantInt>(pCDS->getElementAsConstant(i))->getZExtValue()) > 127)
-            {
-                Name = "";
-                return Name;
-            }
-            unsigned char C = (char)cast<ConstantInt>(pCDS->getElementAsConstant(i))->getZExtValue();
-
-            if (isprint(C) &&
-                (C != '\\') &&
-                (C != '"'))
-            {
-                Name.push_back(C);
-            }
-            else
-            {
-                Name.push_back('\\');
-                switch (C)
-                {
-                case '\a':
-                    Name.push_back('a');
-                    break;
-                case '\b':
-                    Name.push_back('b');
-                    break;
-                case '\f':
-                    Name.push_back('f');
-                    break;
-                case '\n':
-                    Name.push_back('n');
-                    break;
-                case '\r':
-                    Name.push_back('r');
-                    break;
-                case '\t':
-                    Name.push_back('t');
-                    break;
-                case '\v':
-                    Name.push_back('v');
-                    break;
-                default:
-                    Name.push_back(C);
-                    break;
-                }
-            }
+      if (isprint(C) && (C != '\\') && (C != '"')) {
+        Name.push_back(C);
+      } else {
+        Name.push_back('\\');
+        switch (C) {
+        case '\a':
+          Name.push_back('a');
+          break;
+        case '\b':
+          Name.push_back('b');
+          break;
+        case '\f':
+          Name.push_back('f');
+          break;
+        case '\n':
+          Name.push_back('n');
+          break;
+        case '\r':
+          Name.push_back('r');
+          break;
+        case '\t':
+          Name.push_back('t');
+          break;
+        case '\v':
+          Name.push_back('v');
+          break;
+        default:
+          Name.push_back(C);
+          break;
         }
-        else
-        {
-            Name = "";
-            return Name;
-        }
+      }
+    } else {
+      Name = "";
+      return Name;
     }
-    return Name;
+  }
+  return Name;
 }
 
-int OpenCLPrintfResolution::processPrintfString(Value* printfArg, Function& F)
-{
-    GlobalVariable* formatString = getGlobalVariable(printfArg);
+// Non-OCL (ray tracing / DX) string model: assigns each string a stable index
+// recorded in printf.strings metadata and returns that index. OCL uses the
+// host-pointer model and never reaches this (see lowerPrintfArgToBufferValue).
+Value *OpenCLPrintfResolution::processPrintfString(Value *arg, Function &F) {
+  GlobalVariable *formatString = nullptr;
 
-    ConstantDataArray* formatStringConst = ((nullptr != formatString) && (formatString->hasInitializer())) ?
-        dyn_cast<ConstantDataArray>(formatString->getInitializer()) :
-        nullptr;
-
-    if (nullptr == formatStringConst)
-    {
-        assert(0 && "Unexpected printf argument (expected string literal)");
-        return 0;
+  if (isa<GlobalVariable>(arg)) {
+    formatString = dyn_cast_or_null<GlobalVariable>(arg);
+    if ((nullptr == formatString) || !formatString->hasInitializer()) {
+      IGC_ASSERT_MESSAGE(0, "Unexpected printf argument (expected string literal)");
+      return llvm::ConstantInt::getSigned(m_int32Type, -1);
     }
+
+    ConstantDataArray *formatStringConst = dyn_cast<ConstantDataArray>(formatString->getInitializer());
+    std::string escaped_string = formatStringConst ? getEscapedString(formatStringConst) : "";
+
+    // preventing MD enries duplication
+    if (m_MapStringStringIndex.find(escaped_string) != m_MapStringStringIndex.end()) {
+      return ConstantInt::get(m_int32Type, m_MapStringStringIndex[escaped_string]);
+    }
+
 
     // Add new metadata node and put the printf string into it.
     // The first element of metadata node is the string index,
     // the second element is the string itself.
-    NamedMDNode* namedMDNode = m_module->getOrInsertNamedMetadata(getPrintfStringsMDNodeName(F));
-    SmallVector<Metadata*, 2>  args;
-    Metadata* stringIndexVal = ConstantAsMetadata::get(
-        ConstantInt::get(m_int32Type, m_stringIndex++));
+    NamedMDNode *namedMDNode = m_module->getOrInsertNamedMetadata(getPrintfStringsMDNodeName(F));
+    SmallVector<Metadata *, 2> args;
+    Metadata *stringIndexVal = ConstantAsMetadata::get(ConstantInt::get(m_int32Type, m_stringIndex));
 
-    std::string escaped_string = getEscapedString(formatStringConst);
-    MDString* final_string = MDString::get(*m_context, escaped_string);
+    MDString *final_string = MDString::get(*m_context, escaped_string);
 
     args.push_back(stringIndexVal);
     args.push_back(final_string);
 
-    MDNode* itemMDNode = MDNode::get(*m_context, args);
+    MDNode *itemMDNode = MDNode::get(*m_context, args);
     namedMDNode->addOperand(itemMDNode);
 
-    return m_stringIndex - 1;
+    m_MapStringStringIndex[escaped_string] = m_stringIndex;
+
+    return ConstantInt::get(m_int32Type, m_stringIndex++);
+  } else if (CastInst *castInst = dyn_cast<CastInst>(arg)) {
+    return processPrintfString(castInst->getOperand(0), F);
+  } else if (GetElementPtrInst *getElemPtrInst = dyn_cast<GetElementPtrInst>(arg)) {
+    IGC_ASSERT_MESSAGE(getElemPtrInst->hasAllZeroIndices(), "Only All Zero indices GEP supported");
+    return processPrintfString(getElemPtrInst->getPointerOperand(), F);
+  } else if (SelectInst *selectInst = dyn_cast<SelectInst>(arg)) {
+    SelectInst *selectInst2 =
+        SelectInst::Create(selectInst->getOperand(0), processPrintfString(selectInst->getOperand(1), F),
+                           processPrintfString(selectInst->getOperand(2), F), "", IGCLLVM::insertPosition(selectInst));
+    // TODO: Clean up the original select within the current pass
+    return selectInst2;
+  } else if (PHINode *phiNode = dyn_cast<PHINode>(arg)) {
+    unsigned inNum = phiNode->getNumIncomingValues();
+    PHINode *newPhi = nullptr;
+    for (unsigned i = 0; i < inNum; ++i) {
+      Value *newIV = processPrintfString(phiNode->getIncomingValue(i), F);
+      if (!newPhi)
+        newPhi = PHINode::Create(newIV->getType(), inNum, "", IGCLLVM::insertPosition(phiNode));
+      newPhi->addIncoming(newIV, phiNode->getIncomingBlock(i));
+    }
+    // TODO: Clean up the original PHI node within the current pass
+    return newPhi;
+  } else {
+    IGC_ASSERT_MESSAGE(0, "Unsupported Instruction!");
+  }
+
+  return llvm::ConstantInt::getSigned(m_int32Type, -1);
 }
 
+// The paths must not be looped. Accepted in-between nodes: CastInst, all-zero
+// GEP, SelectInst, PHINode.
+// If 'LI' loads from an alloca that is written exactly once and never escapes,
+// return that store's value so the load can be traced through; else nullptr.
+// The single-store/no-escape requirement makes the loaded value unambiguous.
+static Value *uniqueAllocaStoredValue(LoadInst *LI) {
+  auto *AI = dyn_cast<AllocaInst>(LI->getPointerOperand()->stripPointerCasts());
+  if (!AI)
+    return nullptr;
+  StoreInst *store = nullptr;
+  for (User *U : AI->users()) {
+    if (auto *SI = dyn_cast<StoreInst>(U)) {
+      // Must write to the alloca (not store its address away) and be the only
+      // store.
+      if (SI->getPointerOperand()->stripPointerCasts() != AI || SI->getValueOperand() == AI || store)
+        return nullptr;
+      store = SI;
+    } else if (isa<LoadInst>(U) || isa<DbgInfoIntrinsic>(U)) {
+      continue;
+    } else if (auto *II = dyn_cast<IntrinsicInst>(U)) {
+      if (!II->isLifetimeStartOrEnd())
+        return nullptr;
+    } else {
+      return nullptr; // unknown use: the alloca may escape
+    }
+  }
+  return store ? store->getValueOperand() : nullptr;
+}
 
-bool OpenCLPrintfResolution::argIsString(Value* printfArg)
-{
-    GlobalVariable* formatString = getGlobalVariable(printfArg);
-    if (nullptr == formatString)
-    {
+bool OpenCLPrintfResolution::walkStringOperand(Value *arg, SmallVectorImpl<GlobalVariable *> *globals) {
+  SmallPtrSet<Value *, 8> visited;
+  return walkStringOperandImpl(arg, globals, visited);
+}
+
+bool OpenCLPrintfResolution::walkStringOperandImpl(Value *arg, SmallVectorImpl<GlobalVariable *> *globals,
+                                                   SmallPtrSetImpl<Value *> &visited) {
+  // Already reached on another path: neutral for the all-leaves-are-strings
+  // conjunction, and avoids re-collecting or looping on cycles (phis, recursion).
+  if (!visited.insert(arg).second)
+    return true;
+
+  if (auto *GV = dyn_cast<GlobalVariable>(arg)) {
+    if (!GV->hasInitializer())
+      return false;
+    Constant *initializer = GV->getInitializer();
+    // A zeroinitializer array can't be cast to ConstantDataArray but is still a
+    // (empty) string; treating it as a non-string caused assertion errors.
+    bool isString = IGCLLVM::Constant::isNullValue(initializer) && initializer->getType()->isArrayTy();
+    if (!isString) {
+      // A null-terminated byte array, allowing interior nulls (e.g. a %s
+      // argument like "foo\0bar\0"); isCString() would reject the interior null.
+      auto *cda = dyn_cast<ConstantDataArray>(initializer);
+      isString = cda && cda->isString() && cda->getAsString().contains('\0');
+    }
+    if (isString && globals)
+      globals->push_back(GV);
+    return isString;
+  }
+  if (auto *castInst = dyn_cast<CastInst>(arg))
+    return walkStringOperandImpl(castInst->getOperand(0), globals, visited);
+  if (auto *gep = dyn_cast<GetElementPtrInst>(arg))
+    return gep->hasAllZeroIndices() && walkStringOperandImpl(gep->getPointerOperand(), globals, visited);
+  if (auto *selectInst = dyn_cast<SelectInst>(arg))
+    return walkStringOperandImpl(selectInst->getOperand(1), globals, visited) &&
+           walkStringOperandImpl(selectInst->getOperand(2), globals, visited);
+  if (auto *phiNode = dyn_cast<PHINode>(arg)) {
+    for (Value *incoming : phiNode->incoming_values())
+      if (!walkStringOperandImpl(incoming, globals, visited))
+        return false;
+    return true;
+  }
+
+  // OCL only: the hops below (through an alloca / into callers) recover a string
+  // reaching printf via the -O0 SYCL wrapper. The non-OCL index model can't use
+  // them and processPrintfString would assert on a load/argument.
+  if (m_CGContext->type != ShaderType::OPENCL_SHADER)
+    return false;
+
+  if (auto *load = dyn_cast<LoadInst>(arg)) {
+    Value *stored = uniqueAllocaStoredValue(load);
+    return stored && walkStringOperandImpl(stored, globals, visited);
+  }
+  if (auto *A = dyn_cast<Argument>(arg)) {
+    // Trace to the caller actuals. We must see every caller, so the function
+    // must be internal and not have its address taken.
+    Function *F = A->getParent();
+    if (!F->hasLocalLinkage() || F->hasAddressTaken())
+      return false;
+    unsigned argNo = A->getArgNo();
+    bool hasCaller = false;
+    for (User *U : F->users()) {
+      auto *call = dyn_cast<CallBase>(U);
+      if (!call || call->getCalledOperand() != F || argNo >= call->arg_size())
+        return false; // indirect call, F used as data, or mismatched arity
+      hasCaller = true;
+      if (!walkStringOperandImpl(call->getArgOperand(argNo), globals, visited))
         return false;
     }
-
-    ConstantDataArray* formatStringConst = dyn_cast<ConstantDataArray>(formatString->getInitializer());
-    return ((nullptr != formatStringConst) && formatStringConst->isCString());
+    return hasCaller;
+  }
+  return false;
 }
 
-std::string OpenCLPrintfResolution::getPrintfStringsMDNodeName(Function& F)
-{
-    return "printf.strings";
+std::string OpenCLPrintfResolution::getPrintfStringsMDNodeName(Function &F) { return "printf.strings"; }
+
+static StoreInst *genStoreInternal(Value *Val, Value *Ptr, BasicBlock *InsertAtEnd, const DebugLoc &DL,
+                                   bool isNontemporal) {
+  bool isVolatile = false;
+  unsigned Align = 4;
+  auto SI = new llvm::StoreInst(Val, Ptr, isVolatile, IGCLLVM::getCorrectAlign(Align), InsertAtEnd);
+  SI->setDebugLoc(DL);
+  if (isNontemporal) {
+    Constant *One = ConstantInt::get(Type::getInt32Ty(SI->getContext()), 1);
+    MDNode *Node = MDNode::get(SI->getContext(), ConstantAsMetadata::get(One));
+    SI->setMetadata(LLVMContext::MD_nontemporal, Node);
+  }
+  return SI;
 }
 
-static StoreInst* genStoreInternal(Value* Val, Value* Ptr, BasicBlock* InsertAtEnd, DebugLoc DL)
-{
-    bool isVolatile = false;
-    unsigned Align = 4;
-    auto SI = new llvm::StoreInst(Val, Ptr, isVolatile, Align, InsertAtEnd);
-    SI->setDebugLoc(DL);
-    return SI;
+Value *OpenCLPrintfResolution::emitInlineFormatString(Value *writeOffset, SPrintfArgDescriptor *argDesc,
+                                                      Value *inlineFmtLenWithNull, Value *inlineFmtAlignedLen,
+                                                      BasicBlock *bblockTrue, bool isPrintfBuiltin) {
+  IGC_ASSERT_MESSAGE(m_CGContext->type == ShaderType::OPENCL_SHADER, "inline printf format string is OCL-only");
+  Type *i64Ty = Type::getInt64Ty(*m_context);
+  Type *i8Ty = Type::getInt8Ty(*m_context);
+  Value *constVal8 = ConstantInt::get(m_ptrSizeIntType, 8);
+
+  // *write_offset = INLINE_STRING_FLAG | length; write_offset += 8
+  Value *lenI64 = CastInst::Create(Instruction::CastOps::ZExt, inlineFmtLenWithNull, i64Ty, "", bblockTrue);
+  Value *slotVal = BinaryOperator::CreateOr(lenI64, ConstantInt::get(i64Ty, SHADER_PRINTF_INLINE_STRING_FLAG),
+                                            "fmt_inline_slot", bblockTrue);
+  Instruction *writeOffsetPtr =
+      CastInst::Create(Instruction::CastOps::IntToPtr, writeOffset,
+                       IGCLLVM::PointerType::get(i64Ty, ADDRESS_SPACE_GLOBAL), "write_offset_ptr", bblockTrue);
+  writeOffsetPtr->setDebugLoc(m_DL);
+  genStoreInternal(slotVal, writeOffsetPtr, bblockTrue, m_DL, isPrintfBuiltin);
+  writeOffset = BinaryOperator::CreateAdd(writeOffset, constVal8, "write_offset", bblockTrue);
+  cast<Instruction>(writeOffset)->setDebugLoc(m_DL);
+
+  // memcpy(write_offset, formatString, byteLength); write_offset += alignedLen
+  unsigned srcAS = cast<PointerType>(argDesc->value->getType())->getAddressSpace();
+  Instruction *dstPtr =
+      CastInst::Create(Instruction::CastOps::IntToPtr, writeOffset,
+                       IGCLLVM::PointerType::get(i8Ty, ADDRESS_SPACE_GLOBAL), "write_offset_ptr", bblockTrue);
+  dstPtr->setDebugLoc(m_DL);
+  Value *srcPtr = argDesc->value;
+  Type *srcI8PtrTy = IGCLLVM::PointerType::get(i8Ty, srcAS);
+  if (srcPtr->getType() != srcI8PtrTy)
+    srcPtr = CastInst::CreatePointerCast(srcPtr, srcI8PtrTy, "", bblockTrue);
+  IRBuilder<> memcpyBuilder(bblockTrue);
+  memcpyBuilder.SetCurrentDebugLocation(m_DL);
+  memcpyBuilder.CreateMemCpy(dstPtr, IGCLLVM::getCorrectAlign(1), srcPtr, IGCLLVM::getCorrectAlign(1),
+                             inlineFmtLenWithNull);
+
+  Value *alignedLenOffset = inlineFmtAlignedLen;
+  if (m_ptrSizeIntType != m_int32Type)
+    alignedLenOffset =
+        CastInst::Create(Instruction::CastOps::ZExt, inlineFmtAlignedLen, m_ptrSizeIntType, "", bblockTrue);
+  writeOffset = BinaryOperator::CreateAdd(writeOffset, alignedLenOffset, "write_offset", bblockTrue);
+  cast<Instruction>(writeOffset)->setDebugLoc(m_DL);
+
+  return writeOffset;
 }
 
-void OpenCLPrintfResolution::expandPrintfCall(CallInst& printfCall, Function& F)
-{
-    /* Replace a printf call with IR instructions that fill the rintf
-       output buffer created by the Runtime:
-       --------------------------------------------------------------------------
-             bufferPtr      - pointer to the printf output buffer. This pointer
-                              is an implicit kernel argument. It is loaded into
-                              GRF as part of thread payload.
-             bufferSize     - size of the printf output buffer. By agreement with
-                              Runtime, it is 4 Mb.
-             dataSize       - size of printf data for current thread.
+void OpenCLPrintfResolution::expandPrintfCall(CallInst &printfCall, Function &F) {
+  /* Replace a printf call with IR instructions that fill the printf
+     output buffer created by the Runtime:
+     --------------------------------------------------------------------------
+           bufferPtr      - pointer to the printf output buffer. This pointer
+                            is an implicit kernel argument. It is loaded into
+                            GRF as part of thread payload.
+           bufferSize     - size of the printf output buffer. By agreement with
+                            Runtime, it is 4 Mb.
+           dataSize       - size of printf data for current thread.
 
-       Note: we use STATELESS mode for printf buffer access.
-      ---------------------------------------------------------------------------
-          writeOffset = atomic_add(bufferPtr, dataSize);
-          writePtr = bufferPtr + writeOffset;
-          endOffset = writeOffset + dataSize;
-          if (endOffset < bufferSize) {                \
-              // Write the format string index         |
-              *writePtr = stringIndex;                 |
-              writePtr += 4;                           |
-                                                       |
-              // Write the argument type               |
-              *writePtr = argument[1].dataType;        |
-              writePtr += 4;                           |
-              // Write the argument value              |
-              *writePtr = argument[1].value;           |
-              writePtr += 4;                           | bblockTrue
-              . . .                                    |
-              . . .                                    |
-              // Write the argument type               |
-              *writePtr = argument[N].dataType;        |
-              writePtr += 4;                           |
-              // Write the argument value              |
-              *writePtr = argument[N].value;           |
-              writePtr += 4;                           |
-                                                       |
-              // printf returns 0 if successful        |
-              return_val = 0;                          /
-          }
-          else {                                                           \
-              // Check if the remaining output                             |
-              // buffer space is enough for writing                        |
-              //invalid string index.                                      |
-              endOffset = writeOffset + 4;                                 |
-              if (endOffset < bufferSize) {           \                    | bblockFalse
-                  // Write the invalid string index.  | bblockErrorString  |
-                  *writePtr = -1;                     |                    |
-              }                                       /                    |
-              // printf returns -1 if failed                               |
-              return_val = -1;                                             /
-         }
-       ----------------------------------------------------------------------
-    */
-    MetaDataUtils* MdUtils = getAnalysis<MetaDataUtilsWrapper>().getMetaDataUtils();
-    ImplicitArgs implicitArgs(F, MdUtils);
-
-    BasicBlock* currentBBlock = printfCall.getParent();
-
-    // Put all printf argument into m_argDescriptors vector.
-    // Scalarize vector arguments and substitute string arguments by their indices.
-    preprocessPrintfArgs(printfCall);
-
-    // writeOffset = atomic_add(bufferPtr, dataSize)
-    Value* basebufferPtr = implicitArgs.getArgInFunc(F, ImplicitArg::PRINTF_BUFFER);
-    Value* dataSizeVal = ConstantInt::get(m_int32Type, getTotalDataSize());
-    Instruction* writeOffsetStart = genAtomicAdd(basebufferPtr, dataSizeVal, printfCall, "write_offset");
-    writeOffsetStart->setDebugLoc(m_DL);
-
-    Instruction* writeOffset = writeOffsetStart;
-    Instruction* writeOffsetPtr = nullptr;
-
-    // end_offset = write_offset + data_size
-    Instruction* endOffset = BinaryOperator::CreateAdd(writeOffset, dataSizeVal, "end_offset", &printfCall);
-    endOffset->setDebugLoc(m_DL);
-
-    // The size of output printf buffer is 4 MB by agreement with Runtime.
-    Value* bufferMaxSize = ConstantInt::get(m_int32Type, PrintfBufferSize);
-
-    // write_ptr = buffer_ptr + write_offset;
-    if (m_ptrSizeIntType != writeOffset->getType())
-    {
-        writeOffset = CastInst::Create(Instruction::CastOps::ZExt,
-            writeOffset,
-            m_ptrSizeIntType,
-            "write_offset",
-            &printfCall);
-        writeOffset->setDebugLoc(m_DL);
-    }
-    Instruction* bufferPtr = CastInst::Create(Instruction::CastOps::PtrToInt,
-        basebufferPtr,
-        m_ptrSizeIntType,
-        "buffer_ptr",
-        &printfCall);
-    bufferPtr->setDebugLoc(m_DL);
-    Instruction* writeOffsetAdd = BinaryOperator::CreateAdd(bufferPtr,
-        writeOffset,
-        "write_offset",
-        &printfCall);
-    writeOffsetAdd->setDebugLoc(m_DL);
-    writeOffset = writeOffsetAdd;
-
-    // if (end_offset < output_buffer_size))
-    Instruction* cmp1 = CmpInst::Create(Instruction::ICmp,
-        CmpInst::ICMP_ULE,
-        endOffset,
-        bufferMaxSize,
-        "",
-        &printfCall);
-    cmp1->setDebugLoc(m_DL);
-
-    // Since we need to insert a branch here, the current basic block should be
-    // splitted into two parts.
-    BasicBlock* bblockJoin = currentBBlock->splitBasicBlock(BasicBlock::iterator(printfCall), "bblockJoin");
-
-    // Create "true" and "false" branches.
-    BasicBlock* bblockTrue = BasicBlock::Create(*m_context, "write_offset_true", &F, bblockJoin);
-    BasicBlock* bblockFalse = BasicBlock::Create(*m_context, "write_offset_false", &F, bblockJoin);
-
-    currentBBlock->getTerminator()->eraseFromParent();
-    BranchInst* brInst = BranchInst::Create(bblockTrue, bblockFalse, cmp1, currentBBlock);
-    brInst->setDebugLoc(m_DL);
-
-    //  ----------- Fill "true" block ----------------
-
-    // write_offset += 4;
-    Value* constVal4 = ConstantInt::get(m_ptrSizeIntType, 4);
-
-    for (size_t i = 0, size = m_argDescriptors.size(); i < size; ++i)
-    {
-        SPrintfArgDescriptor* argDesc = &m_argDescriptors[i];
-        Value* printfArg = argDesc->value;
-        SHADER_PRINTF_TYPE dataType = argDesc->argType;
-
-        // We don't store the dataType for format string (which is the first entry in m_argDescriptors).
-        if (i != 0)
-        {
-            // *write_offset = argument[i].dataType
-            Value* argTypeVal = ConstantInt::get(m_int32Type, (unsigned int)dataType);
-            writeOffsetPtr = CastInst::Create(Instruction::CastOps::IntToPtr, writeOffset,
-                m_int32Type->getPointerTo(ADDRESS_SPACE_GLOBAL), "write_offset_ptr", bblockTrue);
-            writeOffsetPtr->setDebugLoc(m_DL);
-            genStoreInternal(argTypeVal, writeOffsetPtr, bblockTrue, m_DL);
-
-            // write_offset += 4
-            writeOffset = BinaryOperator::CreateAdd(writeOffset, constVal4, "write_offset", bblockTrue);
-            writeOffset->setDebugLoc(m_DL);
-
-            // For vector arguments, add vector size after type ID.
-            if (argDesc->vecSize > 0) {
-                Value* vecSizeVal = ConstantInt::get(m_int32Type, argDesc->vecSize);
-                writeOffsetPtr = CastInst::Create(Instruction::CastOps::IntToPtr, writeOffset,
-                    m_int32Type->getPointerTo(ADDRESS_SPACE_GLOBAL), "write_offset_ptr", bblockTrue);
-                writeOffsetPtr->setDebugLoc(m_DL);
-                genStoreInternal(vecSizeVal, writeOffsetPtr, bblockTrue, m_DL);
-
-                // write_offset += 4
-                writeOffset = BinaryOperator::CreateAdd(writeOffset, constVal4, "write_offset", bblockTrue);
-                writeOffset->setDebugLoc(m_DL);
-            }
+     Note: we use STATELESS mode for printf buffer access.
+    ---------------------------------------------------------------------------
+        writeOffset = bufferSize;                    \
+        for (;;) {                                   |
+            room = bufferSize - writeOffset;         |
+            fits = writeOffset < bufferSize &&       |
+                   dataSize <= room;                 |
+            newOffset = fits ?                       | reserve.loop
+                writeOffset + dataSize : bufferSize; |
+            prev = atomic_cmpxchg(bufferPtr,         |
+                       writeOffset, newOffset);      |
+            if (prev == writeOffset)                 |
+                break;                               |
+            writeOffset = prev;                      |
+        }                                            /
+        writePtr = bufferPtr + writeOffset;
+        if (fits) {                                  \
+            // Write the format string index         |
+            *writePtr = stringIndex;                 |
+            writePtr += 4;                           |
+                                                     |
+            // Write the argument type               |
+            *writePtr = argument[1].dataType;        |
+            writePtr += 4;                           |
+            // Write the argument value              |
+            *writePtr = argument[1].value;           |
+            writePtr += 4;                           | bblockTrue
+            . . .                                    |
+            . . .                                    |
+            // Write the argument type               |
+            *writePtr = argument[N].dataType;        |
+            writePtr += 4;                           |
+            // Write the argument value              |
+            *writePtr = argument[N].value;           |
+            writePtr += 4;                           |
+                                                     |
+            // printf returns 0 if successful        |
+            return_val = 0;                          /
         }
+        else {                                                           \
+            // Check if the remaining output                             |
+            // buffer space is enough for writing                        |
+            //invalid string index.                                      |
+            if (writeOffset + 4 <= bufferSize) {    \                    | bblockFalse
+                // Write the invalid string index.  | bblockErrorString  |
+                *writePtr = -1;                     |                    |
+            }                                       /                    |
+            // printf returns -1 if failed                               |
+            return_val = -1;                                             /
+       }
 
-        writeOffsetPtr = generateCastToPtr(argDesc, writeOffset, bblockTrue);
+       We also support printf to any provided buffer.
+       This is done with special builtin with following signature:
+       int __builtin_IB_printf_to_buffer(global char* buf, global char* currentOffset, int bufSize, ...);
+         buf - pointer to the begging of the buffer.
+         currentOffset - pointer to the location with the current offset that is atomically advanced.
+           In the case of regular printf this offset is on the first DWORD of printfBuffer.
+           E.g. in assert buffer it is on the third DWORD.
+          bufSize - total size of the buffer.
+       Note: in the case of builtin printf, all the stores will be nontemporal.
+
+
+     ----------------------------------------------------------------------
+  */
+  MetaDataUtils *MdUtils = m_pMdUtils;
+  ImplicitArgs implicitArgs(F, MdUtils, m_CGContext->getModuleMetaData());
+  bool isPrintfBuiltin = OpenCLPrintfAnalysis::isBuiltinPrintf(printfCall.getCalledFunction());
+
+  preprocessPrintfArgs(printfCall);
+
+  // An inline format string needs a runtime length to size the record and the
+  // copy. emitFormatStringScan() splits the block, so capture 'currentBBlock' after.
+  SPrintfArgDescriptor *fmtDesc = &m_argDescriptors[0];
+  bool inlineFmtString = fmtDesc->inlineFmtString;
+  Value *inlineFmtLenWithNull = nullptr;
+  Value *inlineFmtAlignedLen = nullptr;
+  Value *inlineFmtNumConversions = nullptr;
+
+  Value *dataSizeVal = ConstantInt::get(m_int32Type, getTotalDataSize());
+  if (inlineFmtString) {
+    FormatStringScan fmtScan = emitFormatStringScan(fmtDesc->value, &printfCall);
+    inlineFmtLenWithNull = fmtScan.lenWithNull;
+    inlineFmtNumConversions = fmtScan.numConversions;
+    // alignedLen = (lenWithNull + 3) & ~3
+    Value *lenPlus3 = BinaryOperator::CreateAdd(inlineFmtLenWithNull, ConstantInt::get(m_int32Type, 3), "",
+                                                IGCLLVM::insertPosition(&printfCall));
+    inlineFmtAlignedLen = BinaryOperator::CreateAnd(lenPlus3, ConstantInt::get(m_int32Type, ~3u), "fmt_aligned_len",
+                                                    IGCLLVM::insertPosition(&printfCall));
+    // The flag|length slot is the 8 bytes already counted by getTotalDataSize();
+    // only the padded string bytes are extra.
+    dataSizeVal =
+        BinaryOperator::CreateAdd(dataSizeVal, inlineFmtAlignedLen, "data_size", IGCLLVM::insertPosition(&printfCall));
+
+    // The runtime has no record length: it consumes as many arguments as the
+    // format has conversions and parses what follows as the next record. A
+    // static format drops the surplus in preprocessPrintfArgs(); here the count
+    // is known only at run time, so surplus arguments are neither reserved nor
+    // written.
+    IRBuilder<> B(&printfCall);
+    B.SetCurrentDebugLocation(m_DL);
+    for (size_t i = 1, size = m_argDescriptors.size(); i < size; ++i) {
+      Value *isSurplus = B.CreateICmpUGE(ConstantInt::get(m_int32Type, i - 1), inlineFmtNumConversions);
+      Value *surplusSize =
+          B.CreateSelect(isSurplus, ConstantInt::get(m_int32Type, getArgRecordSize(m_argDescriptors[i])),
+                         ConstantInt::get(m_int32Type, 0));
+      dataSizeVal = B.CreateSub(dataSizeVal, surplusSize, "data_size");
+    }
+  }
+
+  // OCL runs this pass before the PRINTF_BUFFER implicit arg exists, so fetch the
+  // buffer via intrinsic (resolved later); RT reads the materialized arg.
+  Value *basebufferPtr;
+  if (isPrintfBuiltin)
+    basebufferPtr = printfCall.getArgOperand(0);
+  else if (m_CGContext->type == ShaderType::OPENCL_SHADER)
+    basebufferPtr = genPrintfBufferPtr(F);
+  else
+    basebufferPtr = implicitArgs.getImplicitArgValue(F, ImplicitArg::PRINTF_BUFFER, MdUtils);
+
+  Value *currentOffsetPtr = isPrintfBuiltin ? printfCall.getArgOperand(1) : basebufferPtr;
+  Value *bufferMaxSize = isPrintfBuiltin
+                             ? printfCall.getArgOperand(2)
+                             : ConstantInt::get(m_int32Type, m_CGContext->m_DriverInfo.getPrintfBufferSize());
+
+  BufferReservation reservation = emitBufferReservation(currentOffsetPtr, dataSizeVal, bufferMaxSize, &printfCall);
+  BasicBlock *currentBBlock = printfCall.getParent();
+
+  Instruction *writeOffset = reservation.offset;
+  Instruction *writeOffsetPtr = nullptr;
+
+  // write_ptr = buffer_ptr + write_offset;
+  if (m_ptrSizeIntType != writeOffset->getType()) {
+    writeOffset = CastInst::Create(Instruction::CastOps::ZExt, writeOffset, m_ptrSizeIntType, "write_offset",
+                                   IGCLLVM::insertPosition(&printfCall));
+    writeOffset->setDebugLoc(m_DL);
+  }
+  Instruction *bufferPtr = CastInst::Create(Instruction::CastOps::PtrToInt, basebufferPtr, m_ptrSizeIntType,
+                                            "buffer_ptr", IGCLLVM::insertPosition(&printfCall));
+  bufferPtr->setDebugLoc(m_DL);
+  Instruction *writeOffsetAdd =
+      BinaryOperator::CreateAdd(bufferPtr, writeOffset, "write_offset", IGCLLVM::insertPosition(&printfCall));
+  writeOffsetAdd->setDebugLoc(m_DL);
+  writeOffset = writeOffsetAdd;
+
+  Value *cmp1 = reservation.fits;
+
+  // Since we need to insert a branch here, the current basic block should be
+  // splitted into two parts.
+  BasicBlock *bblockJoin = currentBBlock->splitBasicBlock(BasicBlock::iterator(printfCall), "bblockJoin");
+
+  // Create "true" and "false" branches.
+  BasicBlock *bblockTrue = BasicBlock::Create(*m_context, "write_offset_true", &F, bblockJoin);
+  BasicBlock *bblockFalse = BasicBlock::Create(*m_context, "write_offset_false", &F, bblockJoin);
+
+  currentBBlock->getTerminator()->eraseFromParent();
+  IGCLLVM::CondBrInst *condBrInst = IGCLLVM::CondBrInst::Create(cmp1, bblockTrue, bblockFalse, currentBBlock);
+  condBrInst->setDebugLoc(m_DL);
+
+  //  ----------- Fill "true" block ----------------
+
+  // write_offset += 4;
+  Value *constVal4 = ConstantInt::get(m_ptrSizeIntType, 4);
+
+  // With an inline format string each argument is written in its own block,
+  // skipped from the first surplus one on; see the data size above.
+  BasicBlock *writeBBlock = bblockTrue;
+  BasicBlock *writeDoneBBlock =
+      inlineFmtString ? BasicBlock::Create(*m_context, "write_args_done", &F, bblockJoin) : nullptr;
+
+  for (size_t i = 0, size = m_argDescriptors.size(); i < size; ++i) {
+    SPrintfArgDescriptor *argDesc = &m_argDescriptors[i];
+    Value *printfArg = argDesc->value;
+    IGC::SHADER_PRINTF_TYPE dataType = argDesc->argType;
+
+    // Inline format string: [marker:u64][byteLength:u32][bytes padded to 4].
+    if (i == 0 && argDesc->inlineFmtString) {
+      writeOffset = cast<Instruction>(emitInlineFormatString(writeOffset, argDesc, inlineFmtLenWithNull,
+                                                             inlineFmtAlignedLen, writeBBlock, isPrintfBuiltin));
+      continue;
+    }
+
+    if (inlineFmtString) {
+      BasicBlock *argBBlock = BasicBlock::Create(*m_context, "write_arg", &F, writeDoneBBlock);
+      Instruction *isConsumed =
+          CmpInst::Create(Instruction::ICmp, CmpInst::ICMP_ULT, ConstantInt::get(m_int32Type, i - 1),
+                          inlineFmtNumConversions, "", writeBBlock);
+      isConsumed->setDebugLoc(m_DL);
+      IGCLLVM::CondBrInst::Create(isConsumed, argBBlock, writeDoneBBlock, writeBBlock)->setDebugLoc(m_DL);
+      writeBBlock = argBBlock;
+    }
+
+    // We don't store the dataType for format string (which is the first entry in m_argDescriptors).
+    if (i != 0) {
+      // *write_offset = argument[i].dataType
+      Value *argTypeVal = ConstantInt::get(m_int32Type, (unsigned int)dataType);
+      writeOffsetPtr = CastInst::Create(Instruction::CastOps::IntToPtr, writeOffset,
+                                        IGCLLVM::PointerType::get(m_int32Type, ADDRESS_SPACE_GLOBAL),
+                                        "write_offset_ptr", writeBBlock);
+      writeOffsetPtr->setDebugLoc(m_DL);
+      genStoreInternal(argTypeVal, writeOffsetPtr, writeBBlock, m_DL, isPrintfBuiltin);
+
+      // write_offset += 4
+      writeOffset = BinaryOperator::CreateAdd(writeOffset, constVal4, "write_offset", writeBBlock);
+      writeOffset->setDebugLoc(m_DL);
+
+      // For vector arguments, add vector size after type ID.
+      if (argDesc->vecSize > 0) {
+        Value *vecSizeVal = ConstantInt::get(m_int32Type, argDesc->vecSize);
+        writeOffsetPtr = CastInst::Create(Instruction::CastOps::IntToPtr, writeOffset,
+                                          IGCLLVM::PointerType::get(m_int32Type, ADDRESS_SPACE_GLOBAL),
+                                          "write_offset_ptr", writeBBlock);
         writeOffsetPtr->setDebugLoc(m_DL);
+        genStoreInternal(vecSizeVal, writeOffsetPtr, writeBBlock, m_DL, isPrintfBuiltin);
 
-        // *write_offset = argument[i].value
-        genStoreInternal(printfArg, writeOffsetPtr, bblockTrue, m_DL);
-
-        // write_offset += argument[i].size
-        Value* offsetInc = ConstantInt::get(m_ptrSizeIntType, getArgTypeSize(dataType, argDesc->vecSize));
-        writeOffset = BinaryOperator::CreateAdd(writeOffset, offsetInc, "write_offset", bblockTrue);
+        // write_offset += 4
+        writeOffset = BinaryOperator::CreateAdd(writeOffset, constVal4, "write_offset", writeBBlock);
         writeOffset->setDebugLoc(m_DL);
-    } // for (SPrintfArgDescriptor *argDesc : m_argDescriptors)
+      }
+    }
 
-    brInst = BranchInst::Create(bblockJoin, bblockTrue);
-    brInst->setDebugLoc(m_DL);
-
-    //  ----------- Fill "false" block ----------------
-    // end_offset = write_offset + 4
-    Value* constVal4_32 = ConstantInt::get(m_int32Type, 4);
-    endOffset = BinaryOperator::CreateAdd(writeOffsetStart, constVal4_32, "end_offset", bblockFalse);
-    endOffset->setDebugLoc(m_DL);
-    // if (end_offset < output_buffer_size)
-    Instruction* cmp2 = CmpInst::Create(Instruction::ICmp,
-        CmpInst::ICMP_ULE,
-        endOffset,
-        bufferMaxSize,
-        "",
-        bblockFalse);
-    cmp2->setDebugLoc(m_DL);
-    // Here, we generate code that checks if the error string index can be
-    // written into the output buffer.
-    BasicBlock* bblockErrorString = BasicBlock::Create(*m_context, "write_error_string", &F, bblockJoin);
-    BasicBlock* bblockFalseJoin = BasicBlock::Create(*m_context, "bblockFalseJoin", &F, bblockJoin);
-
-    brInst = BranchInst::Create(bblockErrorString, bblockFalseJoin, cmp2, bblockFalse);
-    brInst->setDebugLoc(m_DL);
-
-    // *writeOffset = -1;
-    Value* constValErrStringIdx = ConstantInt::get(m_int32Type, -1);
-    writeOffsetPtr = CastInst::Create(Instruction::CastOps::IntToPtr,
-        writeOffsetAdd,
-        m_int32Type->getPointerTo(ADDRESS_SPACE_GLOBAL),
-        "write_offset_ptr",
-        bblockErrorString);
+    writeOffsetPtr = generateCastToPtr(argDesc, writeOffset, writeBBlock);
     writeOffsetPtr->setDebugLoc(m_DL);
-    genStoreInternal(constValErrStringIdx, writeOffsetPtr, bblockErrorString, m_DL);
-    brInst = BranchInst::Create(bblockFalseJoin, bblockErrorString);
-    brInst->setDebugLoc(m_DL);
 
-    // bblockFalseJoin is an empty basic block,
-    // it is needed to assure bblockJoin have only 2 predecessors.
-    brInst = BranchInst::Create(bblockJoin, bblockFalseJoin);
-    brInst->setDebugLoc(m_DL);
+    if (dataType == SHADER_PRINTF_STRING_LITERAL && m_CGContext->type == ShaderType::OPENCL_SHADER) {
+      printfArg = CastInst::Create(Instruction::CastOps::PtrToInt, argDesc->value, Type::getInt64Ty(*m_context), "",
+                                   writeBBlock);
+    }
 
-    // return_val = select cmp1, 0, -1
-    Value* constVal0 = ConstantInt::get(m_int32Type, 0);
-    Value* constValm1 = ConstantInt::get(m_int32Type, -1);
-    Instruction* returnVal = SelectInst::Create(cmp1, constVal0, constValm1, "printf_ret_val", &printfCall);
-    returnVal->setDebugLoc(m_DL);
+    // *write_offset = argument[i].value
+    genStoreInternal(printfArg, writeOffsetPtr, writeBBlock, m_DL, isPrintfBuiltin);
 
-    printfCall.replaceAllUsesWith(returnVal);
-    printfCall.eraseFromParent();
-    m_argDescriptors.clear();
+    // write_offset += argument[i].size
+    Value *offsetInc = ConstantInt::get(m_ptrSizeIntType, getArgTypeSize(dataType, argDesc->vecSize));
+    writeOffset = BinaryOperator::CreateAdd(writeOffset, offsetInc, "write_offset", writeBBlock);
+    writeOffset->setDebugLoc(m_DL);
+  } // for (SPrintfArgDescriptor *argDesc : m_argDescriptors)
+
+  IGCLLVM::UncondBrInst *uncondBrInst =
+      IGCLLVM::UncondBrInst::Create(writeDoneBBlock ? writeDoneBBlock : bblockJoin, writeBBlock);
+  uncondBrInst->setDebugLoc(m_DL);
+  if (writeDoneBBlock)
+    IGCLLVM::UncondBrInst::Create(bblockJoin, writeDoneBBlock)->setDebugLoc(m_DL);
+
+  //  ----------- Fill "false" block ----------------
+  // The failing lane that still saw room moved the counter to the end of the
+  // buffer, so it is the only one writing the error string index and nothing is
+  // written after it.
+  Value *cmp2 = reservation.errorFits;
+  BasicBlock *bblockErrorString = BasicBlock::Create(*m_context, "write_error_string", &F, bblockJoin);
+  BasicBlock *bblockFalseJoin = BasicBlock::Create(*m_context, "bblockFalseJoin", &F, bblockJoin);
+
+  condBrInst = IGCLLVM::CondBrInst::Create(cmp2, bblockErrorString, bblockFalseJoin, bblockFalse);
+  condBrInst->setDebugLoc(m_DL);
+
+  // *writeOffset = -1;
+  Value *constValErrStringIdx = llvm::ConstantInt::getSigned(m_int32Type, -1);
+  writeOffsetPtr = CastInst::Create(Instruction::CastOps::IntToPtr, writeOffsetAdd,
+                                    IGCLLVM::PointerType::get(m_int32Type, ADDRESS_SPACE_GLOBAL), "write_offset_ptr",
+                                    bblockErrorString);
+  writeOffsetPtr->setDebugLoc(m_DL);
+  genStoreInternal(constValErrStringIdx, writeOffsetPtr, bblockErrorString, m_DL, isPrintfBuiltin);
+  uncondBrInst = IGCLLVM::UncondBrInst::Create(bblockFalseJoin, bblockErrorString);
+  uncondBrInst->setDebugLoc(m_DL);
+
+  // bblockFalseJoin is an empty basic block,
+  // it is needed to assure bblockJoin have only 2 predecessors.
+  uncondBrInst = IGCLLVM::UncondBrInst::Create(bblockJoin, bblockFalseJoin);
+  uncondBrInst->setDebugLoc(m_DL);
+
+  // return_val = select cmp1, 0, -1
+  Value *constVal0 = ConstantInt::get(m_int32Type, 0);
+  Value *constValm1 = llvm::ConstantInt::getSigned(m_int32Type, -1);
+  Instruction *returnVal =
+      SelectInst::Create(cmp1, constVal0, constValm1, "printf_ret_val", IGCLLVM::insertPosition(&printfCall));
+  returnVal->setDebugLoc(m_DL);
+
+  printfCall.replaceAllUsesWith(returnVal);
+  printfCall.eraseFromParent();
+  m_argDescriptors.clear();
 }
 
-Value* OpenCLPrintfResolution::fixupPrintfArg(CallInst& printfCall, Value* arg, SHADER_PRINTF_TYPE& argDataType)
-{
-    // For string argument, add the string to the metadata and put the string index
-    // into the vector of arguments.
-    switch (argDataType)
-    {
-    case SHADER_PRINTF_STRING_LITERAL:
-    {
-        Function* F = printfCall.getParent()->getParent();
-        uint stringIndex = processPrintfString(arg, *F);
-        return ConstantInt::get(m_int32Type, stringIndex);
+Value *OpenCLPrintfResolution::lowerPrintfArgToBufferValue(CallInst &printfCall, Value *arg,
+                                                           IGC::SHADER_PRINTF_TYPE &argDataType,
+                                                           const SmallVectorImpl<GlobalVariable *> &stringGlobals) {
+  switch (argDataType) {
+  case IGC::SHADER_PRINTF_STRING_LITERAL: {
+    // Two string models live here. OCL: keep the string globals host-only in
+    // .data.const.string (their references are relocated to host pointers) and
+    // store the pointer as-is. Non-OCL: store an index into printf.strings.
+    if (m_CGContext->type == ShaderType::OPENCL_SHADER) {
+      for (GlobalVariable *GV : stringGlobals)
+        m_CGContext->getModuleMetaData()->stringConstants.insert(GV);
+      return arg;
+    }
+    return processPrintfString(arg, *printfCall.getFunction());
+  } break;
+  case IGC::SHADER_PRINTF_POINTER: {
+    Instruction *tmp = CastInst::Create(Instruction::CastOps::PtrToInt, arg, m_ptrSizeIntType, "",
+                                        IGCLLVM::insertPosition(&printfCall));
+    tmp->setDebugLoc(m_DL);
+    return tmp;
+  } break;
+  case IGC::SHADER_PRINTF_FLOAT:
+  case IGC::SHADER_PRINTF_VECTOR_FLOAT:
+  case IGC::SHADER_PRINTF_DOUBLE:
+  case IGC::SHADER_PRINTF_VECTOR_DOUBLE:
+    // Cast halfs back to float. Cast doubles to floats if the platform does not support double fp type.
+    if (arg->getType()->getScalarType()->isHalfTy() ||
+        (!m_fp64Supported && arg->getType()->getScalarType()->isDoubleTy())) {
+      if (argDataType == IGC::SHADER_PRINTF_DOUBLE)
+        argDataType = IGC::SHADER_PRINTF_FLOAT;
+      if (argDataType == IGC::SHADER_PRINTF_VECTOR_DOUBLE)
+        argDataType = IGC::SHADER_PRINTF_VECTOR_FLOAT;
+
+      if (ConstantFP *constVal = dyn_cast<ConstantFP>(arg)) {
+        // If this is a constant, just replace it.
+        bool ignored;
+        APFloat FV = constVal->getValueAPF();
+        FV.convert(APFloat::IEEEsingle(), APFloat::rmNearestTiesToEven, &ignored);
+        return ConstantFP::get(arg->getContext(), FV);
+      } else if (CastInst *fpCastVal = dyn_cast<CastInst>(arg)) {
+        // If this is a fpcast, use the origin value.
+        Type *srcType = fpCastVal->getSrcTy();
+        if (srcType->isFloatTy() ||
+            (srcType->isVectorTy() && cast<VectorType>(srcType)->getElementType()->isFloatTy())) {
+          return fpCastVal->getOperand(0);
+        }
+      }
+
+      Type *newType = Type::getFloatTy(arg->getContext());
+      if (auto argVT = dyn_cast<IGCLLVM::FixedVectorType>(arg->getType())) {
+        newType = IGCLLVM::FixedVectorType::get(newType, (unsigned)argVT->getNumElements());
+      }
+
+      Instruction *tmp = CastInst::CreateFPCast(arg, newType, "to_float", IGCLLVM::insertPosition(&printfCall));
+      tmp->setDebugLoc(m_DL);
+      return tmp;
     }
     break;
-    case SHADER_PRINTF_POINTER:
-    {
-        Instruction* tmp = CastInst::Create(Instruction::CastOps::PtrToInt,
-            arg,
-            m_ptrSizeIntType,
-            "",
-            &printfCall);
-        tmp->setDebugLoc(m_DL);
-        return tmp;
+
+  case IGC::SHADER_PRINTF_INT:
+    // DPC++ passes bool unpromoted, against OpenCL SPIR-V environment spec 2.11.
+    // Keep this after DPC++ is fixed; SPIR-V from older compilers still has i1.
+    if (arg->getType()->isIntegerTy(1)) {
+      IRBuilder<> B(&printfCall);
+      B.SetCurrentDebugLocation(m_DL);
+      return B.CreateZExt(arg, B.getInt32Ty(), "bool_to_int");
     }
     break;
-    case SHADER_PRINTF_FLOAT:
-    case SHADER_PRINTF_VECTOR_FLOAT:
-    case SHADER_PRINTF_DOUBLE:
-    case SHADER_PRINTF_VECTOR_DOUBLE:
-        // Cast halfs back to float. Cast doubles to floats if the platform does not support double fp type.
-        if (arg->getType()->getScalarType()->isHalfTy() || (!m_fp64Supported && arg->getType()->getScalarType()->isDoubleTy()))
-        {
-            if (argDataType == SHADER_PRINTF_DOUBLE)
-                argDataType = SHADER_PRINTF_FLOAT;
-            if (argDataType == SHADER_PRINTF_VECTOR_DOUBLE)
-                argDataType = SHADER_PRINTF_VECTOR_FLOAT;
 
-            if (ConstantFP * constVal = dyn_cast<ConstantFP>(arg))
-            {
-                // If this is a constant, just replace it.
-                bool ignored;
-                APFloat FV = constVal->getValueAPF();
-                FV.convert(APFloat::IEEEsingle(), APFloat::rmNearestTiesToEven, &ignored);
-                return ConstantFP::get(arg->getContext(), FV);
-            }
-            else if (CastInst * fpCastVal = dyn_cast<CastInst>(arg))
-            {
-                // If this is a fpcast, use the origin value.
-                Type* srcType = fpCastVal->getSrcTy();
-                if (srcType->isFloatTy() ||
-                    (srcType->isVectorTy() && srcType->getVectorElementType()->isFloatTy()))
-                {
-                    return fpCastVal->getOperand(0);
-                }
-            }
+  default:
+    break;
+  }
 
-            Type* newType = Type::getFloatTy(arg->getContext());
-            if (arg->getType()->isVectorTy())
-            {
-                newType = VectorType::get(newType, arg->getType()->getVectorNumElements());
-            }
-
-            Instruction* tmp = CastInst::CreateFPCast(arg,
-                newType,
-                "to_float",
-                &printfCall);
-            tmp->setDebugLoc(m_DL);
-            return tmp;
-        }
-        break;
-
-    default:
-        break;
-    }
-
-    return arg;
+  return arg;
 }
 
-void OpenCLPrintfResolution::preprocessPrintfArgs(CallInst& printfCall)
-{
-    for (int i = 0, numArgs = printfCall.getNumArgOperands(); i < numArgs; ++i)
-    {
-        Value* arg = printfCall.getOperand(i);
-        Type* argType = arg->getType();
-        SHADER_PRINTF_TYPE argDataType = getPrintfArgDataType(arg);
-        arg = fixupPrintfArg(printfCall, arg, argDataType);
-        uint vecSize = 0;
-        if (argType->isVectorTy()) {
-            vecSize = argType->getVectorNumElements();
-        }
-        m_argDescriptors.push_back(SPrintfArgDescriptor(argDataType, arg, vecSize));
+unsigned OpenCLPrintfResolution::getNumFormatSpecifiers(const ConstantDataArray *dataArray) {
+  unsigned int count = 0;
+  StringRef formatString = dataArray->getRawDataValues();
+
+  const size_t length = formatString.size();
+  for (size_t i = 0; i < length; i++) {
+    if (formatString[i] == '%') {
+      if (i + 1 < length && formatString[i + 1] == '%') {
+        i++;
+        continue;
+      }
+
+      count++;
     }
+  }
+
+  return count;
 }
 
-CallInst* OpenCLPrintfResolution::genAtomicAdd(Value* outputBufferPtr,
-    Value* dataSize,
-    CallInst& printfCall,
-    StringRef name)
-{
-    // outputBufferPtr->getType() could be "i8 addrspace(1)*", and the atomic prototype
-    // requires "i32 addrspace(1)*":
-    //
-    //   %writeOffset = call i32 @__builtin_IB_atomic_add_global_i32(i32 addrspace(1)* <outputBufferPtr>,
-    //                                                               i32 <dataSize>)
-    //
-    Type* bufPtrType = Type::getInt32PtrTy(*m_context, ADDRESS_SPACE_GLOBAL);
-    if (outputBufferPtr->getType() != bufPtrType) {
-        outputBufferPtr = CastInst::Create(Instruction::CastOps::BitCast,
-            outputBufferPtr,
-            bufPtrType,
-            "ptrBC",
-            &printfCall);
-    }
-
-    if (m_atomicAddFunc == nullptr) {
-        Type* argTypes[] = { outputBufferPtr->getType(), dataSize->getType() };
-        FunctionType* atomicFuncType = FunctionType::get(dataSize->getType(), argTypes, false);
-        m_atomicAddFunc = cast<Function>(m_module->getOrInsertFunction("__builtin_IB_atomic_add_global_i32",
-            atomicFuncType, IGCLLVM::AttributeSet()));
-    }
-    std::vector<Value*> args;
-    args.push_back(outputBufferPtr);
-    args.push_back(dataSize);
-
-    return CallInst::Create(m_atomicAddFunc, args, name, &printfCall);
+void OpenCLPrintfResolution::addArgDescriptor(Value *value, IGC::SHADER_PRINTF_TYPE argDataType, Type *originalType,
+                                              bool inlineFmtString) {
+  uint vecSize = 0;
+  if (auto argVType = dyn_cast<IGCLLVM::FixedVectorType>(originalType)) {
+    vecSize = (uint)argVType->getNumElements();
+  }
+  m_argDescriptors.push_back(SPrintfArgDescriptor(argDataType, value, vecSize, inlineFmtString));
 }
 
-unsigned int OpenCLPrintfResolution::getArgTypeSize(SHADER_PRINTF_TYPE argType, uint vecSize)
-{
-    switch (argType) {
-    case SHADER_PRINTF_LONG:
-    case SHADER_PRINTF_DOUBLE:
-    case SHADER_PRINTF_POINTER:    // Runtime expects 64 bit value for pointer regardless of its actual size.
-        return 8;
-    case SHADER_PRINTF_VECTOR_LONG:
-    case SHADER_PRINTF_VECTOR_DOUBLE:
-        return vecSize * 8;
-
-    default:
-        if (vecSize > 0) {
-            return vecSize * 4;
-        }
-        else {
-            return  4;
-        }
-    }
+void OpenCLPrintfResolution::appendPrintfValueArg(CallInst &printfCall, Value *arg) {
+  bool isOCL = m_CGContext->type == ShaderType::OPENCL_SHADER;
+  Type *argType = arg->getType();
+  // OCL marks the resolved string globals host-only; non-OCL uses string indices.
+  SmallVector<GlobalVariable *, 2> stringGlobals;
+  IGC::SHADER_PRINTF_TYPE argDataType = getPrintfArgDataType(arg, isOCL ? &stringGlobals : nullptr);
+  if (argDataType == IGC::SHADER_PRINTF_INVALID) {
+    m_CGContext->EmitError("Unsupported printf argument type", &printfCall);
+    return;
+  }
+  arg = lowerPrintfArgToBufferValue(printfCall, arg, argDataType, stringGlobals);
+  addArgDescriptor(arg, argDataType, argType, /*inlineFmtString=*/false);
 }
 
-unsigned int OpenCLPrintfResolution::getTotalDataSize()
-{
-    assert(m_argDescriptors.size() > 0 && "Empty printf arguments list.");
-    unsigned int dataSize = 0;
-    // Add size of the format string index.
-    dataSize += 4;
+SmallVector<GlobalVariable *, 2> OpenCLPrintfResolution::appendPrintfFormatArg(CallInst &printfCall, Value *arg) {
+  bool isOCL = m_CGContext->type == ShaderType::OPENCL_SHADER;
+  Type *argType = arg->getType();
+  SmallVector<GlobalVariable *, 2> stringGlobals;
+  IGC::SHADER_PRINTF_TYPE argDataType = getPrintfArgDataType(arg, isOCL ? &stringGlobals : nullptr);
 
-    // Skip 0-th operand (format string) and count total size of
-    // the remaining arguments.
-    for (size_t i = 1, size = m_argDescriptors.size(); i < size; ++i)
-    {
-        SPrintfArgDescriptor* argDesc = &m_argDescriptors[i];
-        // Add size of the data type identifier.
-        dataSize += 4;
-        // Vector arguments require additional type identifier - number of elements.
-        if (argDesc->vecSize > 0) {
-            dataSize += 4;
-        }
-        // Add size of the data itself.
-        dataSize += getArgTypeSize(argDesc->argType, argDesc->vecSize);
-    }
-    return dataSize;
+  // A pointer format not resolving to a constant global is dynamic: emit it inline
+  // (keep the raw pointer) instead of lowering to a host pointer. OCL only
+  // (SPV_EXT_relaxed_printf_string_address_space); other APIs are always static.
+  bool isDynamicFormatString = argType->isPointerTy() && argDataType != IGC::SHADER_PRINTF_STRING_LITERAL;
+  if (isOCL && isDynamicFormatString) {
+    addArgDescriptor(arg, IGC::SHADER_PRINTF_STRING_LITERAL, argType, /*inlineFmtString=*/true);
+  } else {
+    arg = lowerPrintfArgToBufferValue(printfCall, arg, argDataType, stringGlobals);
+    addArgDescriptor(arg, argDataType, argType, /*inlineFmtString=*/false);
+  }
+  return stringGlobals;
 }
 
-SHADER_PRINTF_TYPE OpenCLPrintfResolution::getPrintfArgDataType(Value* printfArg)
-{
-    Type* argType = printfArg->getType();
+unsigned OpenCLPrintfResolution::formatStringSpecifierCount(const SmallVectorImpl<GlobalVariable *> &formatGlobals) {
+  // Known only for a single constant literal; otherwise unbounded, trimming nothing.
+  if (formatGlobals.size() != 1)
+    return UINT_MAX;
+  Constant *initializer = formatGlobals[0]->getInitializer();
+  if (IGCLLVM::Constant::isNullValue(initializer) && initializer->getType()->isArrayTy())
+    return 0; // empty literal
+  if (auto *formatStringConst = dyn_cast<ConstantDataArray>(initializer))
+    return getNumFormatSpecifiers(formatStringConst);
+  return UINT_MAX;
+}
 
-    if (argIsString(printfArg))
-    {
-        return SHADER_PRINTF_STRING_LITERAL;
+void OpenCLPrintfResolution::preprocessPrintfArgs(CallInst &printfCall) {
+  // The builtin's first three operands are buffer ptr, offset ptr and size; the
+  // format string follows.
+  int firstArg = OpenCLPrintfAnalysis::isBuiltinPrintf(printfCall.getCalledFunction()) ? 3 : 0;
+  int numArgs = IGCLLVM::getNumArgOperands(&printfCall);
+  if (firstArg >= numArgs)
+    return;
+
+  SmallVector<GlobalVariable *, 2> formatGlobals = appendPrintfFormatArg(printfCall, printfCall.getOperand(firstArg));
+
+  // Args beyond the format's specifiers are unused by printf and must not be
+  // written, else the record and the runtime's parse disagree.
+  unsigned maxValueArgs = formatStringSpecifierCount(formatGlobals);
+  for (int i = firstArg + 1; i < numArgs && (m_argDescriptors.size() - 1) < maxValueArgs; ++i)
+    appendPrintfValueArg(printfCall, printfCall.getOperand(i));
+}
+
+OpenCLPrintfResolution::BufferReservation OpenCLPrintfResolution::emitBufferReservation(Value *counterPtr, Value *size,
+                                                                                        Value *bufferSize,
+                                                                                        Instruction *insertBefore) {
+  BasicBlock *entryBB = insertBefore->getParent();
+  Function *F = entryBB->getParent();
+  BasicBlock *doneBB = entryBB->splitBasicBlock(insertBefore->getIterator(), "reserve.done");
+  BasicBlock *loopBB = BasicBlock::Create(*m_context, "reserve.loop", F, doneBB);
+
+  entryBB->getTerminator()->eraseFromParent();
+  IRBuilder<> B(entryBB);
+  B.SetCurrentDebugLocation(m_DL);
+  Type *counterPtrTy = IGCLLVM::getInt32PtrTy(*m_context, ADDRESS_SPACE_GLOBAL);
+  if (counterPtr->getType() != counterPtrTy)
+    counterPtr = B.CreateBitCast(counterPtr, counterPtrTy, "ptrBC");
+  B.CreateBr(loopBB);
+
+  // Starting from the buffer size makes the first cmpxchg an atomic read that
+  // also fails the call right away once the buffer is full.
+  B.SetInsertPoint(loopBB);
+  PHINode *offset = B.CreatePHI(m_int32Type, 2, "write_offset");
+  offset->addIncoming(bufferSize, entryBB);
+  Value *hasRoom = B.CreateICmpULT(offset, bufferSize, "has_room");
+  Value *room = B.CreateSub(bufferSize, offset, "room");
+  Value *fits = B.CreateAnd(hasRoom, B.CreateICmpULE(size, room), "fits");
+  // A record that doesn't fit takes the rest of the buffer, so the counter
+  // never exceeds the buffer size and never wraps.
+  Value *newOffset = B.CreateSelect(fits, B.CreateAdd(offset, size), bufferSize, "new_offset");
+  Type *argTypes[] = {counterPtrTy, m_int32Type, m_int32Type};
+  Function *cmpXchg = cast<Function>(m_module->getOrInsertFunction(
+      "__builtin_IB_atomic_cmpxchg_global_i32", FunctionType::get(m_int32Type, argTypes, false), AttributeList()));
+  Value *prevOffset = B.CreateCall(cmpXchg, {counterPtr, offset, newOffset}, "prev_offset");
+  offset->addIncoming(prevOffset, loopBB);
+  B.CreateCondBr(B.CreateICmpEQ(prevOffset, offset, "reserved"), doneBB, loopBB);
+
+  B.SetInsertPoint(insertBefore);
+  Value *errorFits = B.CreateAnd(hasRoom, B.CreateICmpULE(B.getInt32(4), room), "error_fits");
+  return {offset, fits, errorFits};
+}
+
+Value *OpenCLPrintfResolution::genPrintfBufferPtr(Function &F) {
+  // Emit once per function at entry and reuse across its printf calls;
+  // LowerImplicitArgIntrinsics binds it to the kernel's PRINTF_BUFFER arg (or an
+  // implicit-arg-buffer load) later.
+  if (m_printfBufferPtr)
+    return m_printfBufferPtr;
+  Type *ptrTy = IGCLLVM::PointerType::get(Type::getInt8Ty(*m_context), ADDRESS_SPACE_GLOBAL);
+  Function *decl = GenISAIntrinsic::getDeclaration(m_module, GenISAIntrinsic::GenISA_getPrintfBuffer, ptrTy);
+  m_printfBufferPtr =
+      CallInst::Create(decl, {}, "printfBufferPtr", IGCLLVM::insertPosition(&*F.getEntryBlock().getFirstInsertionPt()));
+  return m_printfBufferPtr;
+}
+
+unsigned int OpenCLPrintfResolution::getArgTypeSize(IGC::SHADER_PRINTF_TYPE argType, uint vecSize) {
+  switch (argType) {
+  case IGC::SHADER_PRINTF_LONG:
+  case IGC::SHADER_PRINTF_DOUBLE:
+  case IGC::SHADER_PRINTF_POINTER: // Runtime expects 64 bit value for pointer regardless of its actual size.
+    return 8;
+  case IGC::SHADER_PRINTF_VECTOR_LONG:
+  case IGC::SHADER_PRINTF_VECTOR_DOUBLE:
+    return vecSize * 8;
+
+  case IGC::SHADER_PRINTF_STRING_LITERAL: {
+    // The size of the format string address
+    return (m_CGContext->type == ShaderType::OPENCL_SHADER) ? 8 : 4;
+  }
+
+  default:
+    if (vecSize > 0) {
+      return vecSize * 4;
+    } else {
+      return 4;
     }
-    else if (argType->isVectorTy())
-    {
-        Type* elemType = argType->getVectorElementType();
-        if (elemType->isFloatingPointTy())
-        {
-            if (elemType->isDoubleTy())
-                return SHADER_PRINTF_VECTOR_DOUBLE;
-            else
-                return SHADER_PRINTF_VECTOR_FLOAT;
-        }
-        else if (elemType->isIntegerTy())
-        {
-            unsigned int typeSize = elemType->getScalarSizeInBits();
-            switch (typeSize)
-            {
-            case 8:
-                return SHADER_PRINTF_VECTOR_BYTE;
-            case 16:
-                return SHADER_PRINTF_VECTOR_SHORT;
-            case 32:
-                return SHADER_PRINTF_VECTOR_INT;
-            case 64:
-                return SHADER_PRINTF_VECTOR_LONG;
-            }
-        }
+  }
+}
+
+unsigned int OpenCLPrintfResolution::getTotalDataSize() {
+  IGC_ASSERT_MESSAGE(m_argDescriptors.size() > 0, "Empty printf arguments list.");
+  unsigned int dataSize = 0;
+  SPrintfArgDescriptor *argDesc = &m_argDescriptors[0];
+  // Add the size that represents a format string.
+  dataSize += getArgTypeSize(argDesc->argType, argDesc->vecSize);
+
+  // Skip 0-th operand (format string) and count total size of
+  // the remaining arguments.
+  for (size_t i = 1, size = m_argDescriptors.size(); i < size; ++i)
+    dataSize += getArgRecordSize(m_argDescriptors[i]);
+  return dataSize;
+}
+
+unsigned int OpenCLPrintfResolution::getArgRecordSize(const SPrintfArgDescriptor &argDesc) {
+  // Data type identifier, then for vectors the number of elements.
+  unsigned int size = argDesc.vecSize > 0 ? 8 : 4;
+  return size + getArgTypeSize(argDesc.argType, argDesc.vecSize);
+}
+
+IGC::SHADER_PRINTF_TYPE OpenCLPrintfResolution::getPrintfArgDataType(Value *printfArg,
+                                                                     SmallVectorImpl<GlobalVariable *> *stringGlobals) {
+  Type *argType = printfArg->getType();
+
+  if (auto argVType = dyn_cast<VectorType>(argType)) {
+    Type *elemType = argVType->getElementType();
+    if (elemType->isFloatingPointTy()) {
+      if (elemType->isDoubleTy())
+        return IGC::SHADER_PRINTF_VECTOR_DOUBLE;
+      else
+        return IGC::SHADER_PRINTF_VECTOR_FLOAT;
+    } else if (elemType->isIntegerTy()) {
+      unsigned int typeSize = elemType->getScalarSizeInBits();
+      switch (typeSize) {
+      case 8:
+        return IGC::SHADER_PRINTF_VECTOR_BYTE;
+      case 16:
+        return IGC::SHADER_PRINTF_VECTOR_SHORT;
+      case 32:
+        return IGC::SHADER_PRINTF_VECTOR_INT;
+      case 64:
+        return IGC::SHADER_PRINTF_VECTOR_LONG;
+      }
     }
+  } else if (argType->isFloatingPointTy()) {
+    if (argType->isDoubleTy())
+      return IGC::SHADER_PRINTF_DOUBLE;
     else
-    {
-        if (argType->isPointerTy())
-        {
-            return SHADER_PRINTF_POINTER;
-        }
-        else if (argType->isFloatingPointTy())
-        {
-            if (argType->isDoubleTy())
-                return SHADER_PRINTF_DOUBLE;
-            else
-                return SHADER_PRINTF_FLOAT;
-        }
-        else if (argType->isIntegerTy())
-        {
-            unsigned int typeSize = argType->getScalarSizeInBits();
-            switch (typeSize)
-            {
-            case 8:
-                return SHADER_PRINTF_BYTE;
-            case 16:
-                return SHADER_PRINTF_SHORT;
-            case 32:
-                return SHADER_PRINTF_INT;
-            case 64:
-                return SHADER_PRINTF_LONG;
-            }
-        }
+      return IGC::SHADER_PRINTF_FLOAT;
+  } else if (argType->isIntegerTy()) {
+    unsigned int typeSize = argType->getScalarSizeInBits();
+    switch (typeSize) {
+    case 8:
+      return IGC::SHADER_PRINTF_BYTE;
+    case 16:
+      return IGC::SHADER_PRINTF_SHORT;
+    case 1:
+    case 32:
+      return IGC::SHADER_PRINTF_INT;
+    case 64:
+      return IGC::SHADER_PRINTF_LONG;
     }
-    return SHADER_PRINTF_INVALID;
+  } else if (walkStringOperand(printfArg, stringGlobals)) {
+    return IGC::SHADER_PRINTF_STRING_LITERAL;
+  } else if (argType->isPointerTy()) {
+    return IGC::SHADER_PRINTF_POINTER;
+  }
+  return IGC::SHADER_PRINTF_INVALID;
 }
 
-Instruction* OpenCLPrintfResolution::generateCastToPtr(SPrintfArgDescriptor* argDesc,
-    Value* writeOffset, BasicBlock* bblock)
-{
-    Type* castedType = nullptr;
+Instruction *OpenCLPrintfResolution::generateCastToPtr(SPrintfArgDescriptor *argDesc, Value *writeOffset,
+                                                       BasicBlock *bblock) {
+  Type *castedType = nullptr;
 
-    switch (argDesc->argType)
-    {
-    case SHADER_PRINTF_BYTE:
-    case SHADER_PRINTF_SHORT:
-    case SHADER_PRINTF_INT:
-    case SHADER_PRINTF_LONG:
-    case SHADER_PRINTF_FLOAT:
-    case SHADER_PRINTF_DOUBLE:
-    case SHADER_PRINTF_VECTOR_BYTE:
-    case SHADER_PRINTF_VECTOR_SHORT:
-    case SHADER_PRINTF_VECTOR_INT:
-    case SHADER_PRINTF_VECTOR_LONG:
-    case SHADER_PRINTF_VECTOR_FLOAT:
-    case SHADER_PRINTF_VECTOR_DOUBLE: {
-        Type* origType = argDesc->value->getType();
-        castedType = origType->getPointerTo(ADDRESS_SPACE_GLOBAL);
-        break;
-    }
+  switch (argDesc->argType) {
+  case IGC::SHADER_PRINTF_BYTE:
+  case IGC::SHADER_PRINTF_SHORT:
+  case IGC::SHADER_PRINTF_INT:
+  case IGC::SHADER_PRINTF_LONG:
+  case IGC::SHADER_PRINTF_FLOAT:
+  case IGC::SHADER_PRINTF_DOUBLE:
+  case IGC::SHADER_PRINTF_VECTOR_BYTE:
+  case IGC::SHADER_PRINTF_VECTOR_SHORT:
+  case IGC::SHADER_PRINTF_VECTOR_INT:
+  case IGC::SHADER_PRINTF_VECTOR_LONG:
+  case IGC::SHADER_PRINTF_VECTOR_FLOAT:
+  case IGC::SHADER_PRINTF_VECTOR_DOUBLE: {
+    Type *origType = argDesc->value->getType();
+    castedType = IGCLLVM::PointerType::get(origType, ADDRESS_SPACE_GLOBAL);
+    break;
+  }
 
-    case SHADER_PRINTF_STRING_LITERAL:
-        castedType = Type::getInt32PtrTy(*m_context, ADDRESS_SPACE_GLOBAL);
-        break;
+  case IGC::SHADER_PRINTF_STRING_LITERAL: {
+    if (m_CGContext->type == ShaderType::OPENCL_SHADER)
+      castedType = IGCLLVM::getInt64PtrTy(*m_context, ADDRESS_SPACE_GLOBAL);
+    else
+      castedType = IGCLLVM::getInt32PtrTy(*m_context, ADDRESS_SPACE_GLOBAL);
+    break;
+  }
+  case IGC::SHADER_PRINTF_POINTER:
+    castedType = IGCLLVM::PointerType::get(m_ptrSizeIntType, ADDRESS_SPACE_GLOBAL);
+    break;
 
-    case SHADER_PRINTF_POINTER:
-        castedType = m_ptrSizeIntType->getPointerTo(ADDRESS_SPACE_GLOBAL);
-        break;
+  default:
+    IGC_ASSERT_MESSAGE(0, "Unexpected printf argument type");
+    break;
+  }
 
-    default:
-        assert(0 && "Unexpected printf argument type");
-    }
-
-    return CastInst::Create(Instruction::CastOps::IntToPtr,
-        writeOffset,
-        castedType,
-        "write_offset_ptr",
-        bblock);
+  return CastInst::Create(Instruction::CastOps::IntToPtr, writeOffset, castedType, "write_offset_ptr", bblock);
 }
+
+OpenCLPrintfResolution::FormatStringScan OpenCLPrintfResolution::emitFormatStringScan(Value *strPtr,
+                                                                                      Instruction *insertBefore) {
+  // doneBB is reached only from the loop, so the returned values dominate it.
+  Type *i8Ty = Type::getInt8Ty(*m_context);
+  BasicBlock *entryBB = insertBefore->getParent();
+  Function *F = entryBB->getParent();
+  BasicBlock *doneBB = entryBB->splitBasicBlock(insertBefore->getIterator(), "strlen.done");
+  BasicBlock *loopBB = BasicBlock::Create(*m_context, "strlen.loop", F, doneBB);
+
+  // Normalize the format pointer to i8* in its own address space.
+  unsigned strAS = cast<PointerType>(strPtr->getType())->getAddressSpace();
+  Type *i8PtrTy = IGCLLVM::PointerType::get(i8Ty, strAS);
+  if (strPtr->getType() != i8PtrTy)
+    strPtr =
+        CastInst::CreatePointerCast(strPtr, i8PtrTy, "fmt_i8ptr", IGCLLVM::insertPosition(entryBB->getTerminator()));
+
+  // Redirect entry's fallthrough (created by splitBasicBlock) to the loop.
+  entryBB->getTerminator()->eraseFromParent();
+  IGCLLVM::UncondBrInst *toLoop = IGCLLVM::UncondBrInst::Create(loopBB, entryBB);
+  toLoop->setDebugLoc(m_DL);
+
+  IRBuilder<> B(loopBB);
+  B.SetCurrentDebugLocation(m_DL);
+  PHINode *idx = B.CreatePHI(m_int32Type, 2, "strlen_idx");
+  idx->addIncoming(ConstantInt::get(m_int32Type, 0), entryBB);
+  PHINode *count = B.CreatePHI(m_int32Type, 2, "fmt_conv_count");
+  count->addIncoming(ConstantInt::get(m_int32Type, 0), entryBB);
+  PHINode *afterOpen = B.CreatePHI(B.getInt1Ty(), 2, "fmt_after_open");
+  afterOpen->addIncoming(B.getFalse(), entryBB);
+  Value *gepIndices[] = {idx};
+  Value *elemPtr = B.CreateGEP(i8Ty, strPtr, gepIndices, "strlen_ptr");
+  Value *ch = B.CreateLoad(i8Ty, elemPtr, "strlen_ch");
+  Value *idxNext = B.CreateAdd(idx, ConstantInt::get(m_int32Type, 1), "strlen_idx_next");
+  idx->addIncoming(idxNext, loopBB);
+
+  // A '%' opens a conversion unless it closes a "%%" opened by the previous byte,
+  // in which case that byte's count is taken back.
+  Value *isPercent = B.CreateICmpEQ(ch, ConstantInt::get(i8Ty, '%'), "fmt_is_percent");
+  Value *delta = B.CreateSelect(afterOpen, ConstantInt::getSigned(m_int32Type, -1), ConstantInt::get(m_int32Type, 1));
+  delta = B.CreateSelect(isPercent, delta, ConstantInt::get(m_int32Type, 0));
+  Value *countNext = B.CreateAdd(count, delta, "fmt_conv_count_next");
+  count->addIncoming(countNext, loopBB);
+  afterOpen->addIncoming(B.CreateAnd(isPercent, B.CreateNot(afterOpen)), loopBB);
+
+  Value *isNull = B.CreateICmpEQ(ch, ConstantInt::get(i8Ty, 0), "strlen_is_null");
+  B.CreateCondBr(isNull, doneBB, loopBB);
+
+  return {idxNext, countNext};
+}
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses OpenCLPrintfResolutionNPM::run(Module &M, ModuleAnalysisManager &AM) {
+  auto &MDU = AM.getResult<MetaDataUtilsAnalysis>(M);
+  CodeGenContext *pCtx = AM.getResult<CodeGenContextAnalysis>(M).Ctx;
+  OpenCLPrintfResolution impl;
+  impl.doInitialization(M);
+  bool changed = false;
+  for (Function &F : M) {
+    if (F.isDeclaration())
+      continue;
+    changed |= impl.runOnFunction(F, pCtx, MDU.MdUtils);
+  }
+  return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+}
+#endif // LLVM_VERSION_MAJOR >= 16

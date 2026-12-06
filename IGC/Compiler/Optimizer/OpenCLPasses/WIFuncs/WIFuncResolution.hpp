@@ -1,164 +1,231 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2025 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
 #pragma once
 
 #include "AdaptorCommon/ImplicitArgs.hpp"
 #include "Compiler/MetaDataUtilsWrapper.h"
+#include "Compiler/CISACodeGen/GenCodeGenModule.h"
 
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/Pass.h>
 #include <llvm/IR/InstVisitor.h>
+#include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
 
-namespace IGC
-{
-    class WIFuncsAnalysis;
+namespace IGC {
+class WIFuncsAnalysis;
 
-    /// @brief  WIFuncResolution pass used for resolving OpenCL WI (work item) functions.
-    ///         This pass depends on the WIFuncAnalysis and AddImplicitArgs passes running before it
+/// @brief  WIFuncResolution pass used for resolving OpenCL WI (work item) functions.
+///         This pass depends on the WIFuncAnalysis and AddImplicitArgs passes running before it
 
-    class WIFuncResolution : public llvm::FunctionPass, public llvm::InstVisitor<WIFuncResolution>
-    {
-    public:
-        // Pass identification, replacement for typeid
-        static char ID;
+// Shared implementation. Holds the logic and is used by both the legacy and the
+// new-pass-manager wrappers below; it is not itself an llvm::Pass.
+class WIFuncResolution : public llvm::InstVisitor<WIFuncResolution> {
+public:
+  /// @brief  Constructor
+  WIFuncResolution() {}
 
-        /// @brief  Constructor
-        WIFuncResolution();
+  /// @brief  Destructor
+  ~WIFuncResolution() {}
 
-        /// @brief  Destructor
-        ~WIFuncResolution() {}
+  /// @brief  Provides name of pass
+  static llvm::StringRef getPassName() { return "WIFuncResolution"; }
 
-        /// @brief  Provides name of pass
-        virtual llvm::StringRef getPassName() const override
-        {
-            return "WIFuncResolution";
-        }
+  /// @brief  Main entry point.
+  ///         Finds all OpenCL WI (Work item) function calls and resolve them into an llvm sequence
+  /// @param  F The destination function.
+  bool runOnFunction(llvm::Function &F, IGCMD::MetaDataUtils *pMdUtils, IGC::CodeGenContext *pCtx);
 
-        void getAnalysisUsage(llvm::AnalysisUsage& AU) const override
-        {
-            AU.addRequired<MetaDataUtilsWrapper>();
-            AU.addRequired<CodeGenContextWrapper>();
-        }
+  /// @brief  Call instructions visitor.
+  ///         Checks for OpenCL WI functions and resolves them into appropriate sequence of code
+  /// @param  CI The call instruction.
+  void visitCallInst(llvm::CallInst &CI);
 
-        /// @brief  Main entry point.
-        ///         Finds all OpenCL WI (Work item) function calls and resolve them into an llvm sequence
-        /// @param  F The destination function.
-        virtual bool runOnFunction(llvm::Function& F) override;
+  /// @brief  Call getlocalID function in module
+  /// @param  pInsertBefore - insert getlocalID after the given instruction.
+  static llvm::CallInst *CallGetLocalID(llvm::Instruction *pInsertBefore);
 
-        /// @brief  Call instructions visitor.
-        ///         Checks for OpenCL WI functions and resolves them into appropriate sequence of code
-        /// @param  CI The call instruction.
-        void visitCallInst(llvm::CallInst& CI);
+private:
+  /// @brief  Resolves get_local_id(dim).
+  ///         Adds the appropriate sequence of code before the given call instruction
+  /// @param  CI The call instruction.
+  /// @param  argType The type of the appropriate implicit arg.
+  /// @return A value representing the local id
+  llvm::Value *getLocalId(llvm::CallInst &CI, ImplicitArg::ArgType argType);
 
-    private:
+  /// @brief  Resolves get_group_id(dim).
+  ///         Adds the appropriate sequence of code before the given call instruction
+  /// @param  CI The call instruction.
+  /// @return A value representing the group id
+  llvm::Value *getGroupId(llvm::CallInst &CI);
+  /// @brief  Resolves get_local_thread_id(dim).
+  ///         Adds the appropriate sequence of code before the given call instruction
+  /// @param  CI The call instruction.
+  /// @return A value representing the local thread id
+  llvm::Value *getLocalThreadId(llvm::CallInst &CI);
 
-        /// @brief  Resolves get_local_id(dim).
-        ///         Adds the appropriate sequence of code before the given call instruction
-        /// @param  CI The call instruction.
-        /// @param  argType The type of the appropriate implicit arg.
-        /// @return A value representing the local id
-        llvm::Value* getLocalId(llvm::CallInst& CI, ImplicitArg::ArgType argType);
+  /// @brief  Resolves get_global_size(dim).
+  ///         Adds the appropriate sequence of code before the given call instruction
+  /// @param  CI The call instruction.
+  /// @return A value representing the global size
+  llvm::Value *getGlobalSize(llvm::CallInst &CI);
 
-        /// @brief  Resolves get_group_id(dim).
-        ///         Adds the appropriate sequence of code before the given call instruction
-        /// @param  CI The call instruction.
-        /// @return A value representing the group id
-        llvm::Value* getGroupId(llvm::CallInst& CI);
+  /// @brief  Resolves get_local_size(dim).
+  ///         Adds the appropriate sequence of code before the given call instruction
+  /// @param  CI The call instruction.
+  /// @return A value representing the local size
+  llvm::Value *getLocalSize(llvm::CallInst &CI);
 
-        /// @brief  Resolves get_global_size(dim).
-        ///         Adds the appropriate sequence of code before the given call instruction
-        /// @param  CI The call instruction.
-        /// @return A value representing the global size
-        llvm::Value* getGlobalSize(llvm::CallInst& CI);
+  /// @brief  Resolves get_enqueued_local_size(dim).
+  ///         Adds the appropriate sequence of code before the given call instruction
+  /// @param  CI The call instruction.
+  /// @return A value representing the enqueued local size
+  llvm::Value *getEnqueuedLocalSize(llvm::CallInst &CI);
 
-        /// @brief  Resolves get_local_size(dim).
-        ///         Adds the appropriate sequence of code before the given call instruction
-        /// @param  CI The call instruction.
-        /// @return A value representing the local size
-        llvm::Value* getLocalSize(llvm::CallInst& CI);
+  /// @brief  Resolves get_global_offset(dim).
+  ///         Adds the appropriate sequence of code before the given call instruction
+  /// @param  CI The call instruction.
+  /// @return A value representing the global offset
+  llvm::Value *getGlobalOffset(llvm::CallInst &CI);
 
-        /// @brief  Resolves get_enqueued_local_size(dim).
-        ///         Adds the appropriate sequence of code before the given call instruction
-        /// @param  CI The call instruction.
-        /// @return A value representing the enqueued local size
-        llvm::Value* getEnqueuedLocalSize(llvm::CallInst& CI);
+  /// @brief  Resolves get_work_dim().
+  ///         Adds the appropriate sequence of code before the given call instruction
+  /// @param  CI The call instruction.
+  /// @return A value representing the work dimension
+  llvm::Value *getWorkDim(llvm::CallInst &CI);
 
-        /// @brief  Resolves get_global_offset(dim).
-        ///         Adds the appropriate sequence of code before the given call instruction
-        /// @param  CI The call instruction.
-        /// @return A value representing the global offset
-        llvm::Value* getGlobalOffset(llvm::CallInst& CI);
+  /// @brief  Resolves get_num_groups(dim).
+  ///         Adds the appropriate sequence of code before the given call instruction
+  /// @param  CI The call instruction.
+  /// @return A value representing the number of work groups
+  llvm::Value *getNumGroups(llvm::CallInst &CI);
 
-        /// @brief  Resolves get_work_dim().
-        ///         Adds the appropriate sequence of code before the given call instruction
-        /// @param  CI The call instruction.
-        /// @return A value representing the work dimension
-        llvm::Value* getWorkDim(llvm::CallInst& CI);
+  /// @brief  Resolves get_stage_in_grid_origin().
+  ///         Adds the appropriate sequence of code before the given call instruction
+  /// @param  CI The call instruction.
+  /// @return A value representing the stage in grid origin
+  llvm::Value *getStageInGridOrigin(llvm::CallInst &CI);
 
-        /// @brief  Resolves get_num_groups(dim).
-        ///         Adds the appropriate sequence of code before the given call instruction
-        /// @param  CI The call instruction.
-        /// @return A value representing the number of work groups
-        llvm::Value* getNumGroups(llvm::CallInst& CI);
+  /// @brief  Resolves get_stage_in_grid_size().
+  ///         Adds the appropriate sequence of code before the given call instruction
+  /// @param  CI The call instruction.
+  /// @return A value representing the stage in grid size
+  llvm::Value *getStageInGridSize(llvm::CallInst &CI);
 
-        /// @brief  Returns the appropriate implicit argument of the function
-        ///         containing the given call instruction, based on the given argument type
-        /// @param  CI       The call instruction.
-        /// @param  argType  The argument type.
-        /// @return The function argument associated with the given implicit arg type
-        llvm::Argument* getImplicitArg(llvm::CallInst& CI, ImplicitArg::ArgType argType);
+  /// @brief  Resolves get_sync_buffer().
+  ///         Adds the appropriate sequence of code before the given call instruction
+  /// @param  CI The call instruction.
+  /// @return A value representing the sync buffer
+  llvm::Value *getSyncBufferPtr(llvm::CallInst &CI);
 
-        /// @brief  Resolves get_stage_in_grid_origin().
-        ///         Adds the appropriate sequence of code before the given call instruction
-        /// @param  CI The call instruction.
-        /// @return A value representing the stage in grid origin
-        llvm::Value* getStageInGridOrigin(llvm::CallInst& CI);
+  /// @brief  Resolves get_assert_buffer().
+  ///         Adds the appropriate sequence of code before the given call instruction
+  /// @param  CI The call instruction.
+  /// @return A value representing the assert buffer
+  llvm::Value *getAssertBufferPtr(llvm::CallInst &CI);
 
-        /// @brief  Resolves get_stage_in_grid_size().
-        ///         Adds the appropriate sequence of code before the given call instruction
-        /// @param  CI The call instruction.
-        /// @return A value representing the stage in grid size
-        llvm::Value* getStageInGridSize(llvm::CallInst& CI);
+  /// @brief  Resolves get_region_group_size().
+  /// @param  CI The call instruction.
+  /// @return A value representing the region group size
+  llvm::Value *getRegionGroupSize(llvm::CallInst &CI);
 
-        /// @brief  get vector of work group size if reqd_work_group_size is set.
-        /// @param  F the function to check
-        /// @return A vector with work group size (e.g., <i32 16, i32 1, i32 1>)
-        ///         or nullptr if not known.
-        llvm::Constant* getKnownWorkGroupSize(
-            IGCMD::MetaDataUtils* MDUtils,
-            llvm::Function& F) const;
+  /// @brief  Resolves get_region_group_wg_count().
+  /// @param  CI The call instruction.
+  /// @return A value representing the region group wg count
+  llvm::Value *getRegionGroupWGCount(llvm::CallInst &CI);
 
-        /// @brief  The implicit arguments of the current function
-        ImplicitArgs m_implicitArgs;
+  /// @brief  Resolves get_region_group_barrier_buffer().
+  /// @param  CI The call instruction.
+  /// @return A value representing the region group barrier buffer
+  llvm::Value *getRegionGroupBarrierBufferPtr(llvm::CallInst &CI);
 
-    private:
-        /// @brief  Indicates if the pass changed the processed function
-        bool m_changed;
-    };
+  /// @brief  The implicit arguments of the current function
+  ImplicitArgs m_implicitArgs;
+
+  /// @brief  Emit intrinsics to store implicit buffer
+  ///         pointer and local id pointer.
+  /// @param  Function to add intrinsics to. This has to be
+  ///         an entry level, ie kernel function.
+  void storeImplicitBufferPtrs(llvm::Function &F);
+
+private:
+  /// @brief  Indicates if the pass changed the processed function
+  bool m_changed = false;
+  IGCMD::MetaDataUtils *m_pMdUtils = nullptr;
+  /// @brief  Compilation context, cached at runOnFunction() entry.
+  IGC::CodeGenContext *m_ctx = nullptr;
+};
+
+// Legacy Pass Manager wrapper.
+class WIFuncResolutionLPM : public llvm::FunctionPass {
+public:
+  static char ID;
+
+  WIFuncResolutionLPM();
+  ~WIFuncResolutionLPM() {}
+
+  virtual llvm::StringRef getPassName() const override { return WIFuncResolution::getPassName(); }
+
+  void getAnalysisUsage(llvm::AnalysisUsage &AU) const override {
+    AU.addRequired<MetaDataUtilsWrapper>();
+    AU.addRequired<CodeGenContextWrapper>();
+  }
+
+  virtual bool runOnFunction(llvm::Function &F) override {
+    return m_impl.runOnFunction(F, getAnalysis<MetaDataUtilsWrapper>().getMetaDataUtils(),
+                                getAnalysis<CodeGenContextWrapper>().getCodeGenContext());
+  }
+
+private:
+  WIFuncResolution m_impl;
+};
+
+#if LLVM_VERSION_MAJOR >= 16
+// New Pass Manager wrapper. Modeled as a module pass that loops over the defined
+// functions (the seeded context analyses are module-level; IGC passes never use
+// skipFunction). name() returns the legacy pass argument so PrintBefore/PrintAfter
+// matches under the new pass manager.
+class WIFuncResolutionNPM : public llvm::PassInfoMixin<WIFuncResolutionNPM> {
+public:
+  llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
+  static llvm::StringRef name() { return "igc-wi-func-resolution"; }
+  static bool isRequired() { return true; }
+};
+#endif // LLVM_VERSION_MAJOR >= 16
 
 } // namespace IGC
 
+namespace IGC {
+class LowerImplicitArgIntrinsics : public llvm::FunctionPass, public llvm::InstVisitor<LowerImplicitArgIntrinsics> {
+public:
+  static char ID;
+
+  LowerImplicitArgIntrinsics();
+
+  ~LowerImplicitArgIntrinsics() {}
+
+  virtual llvm::StringRef getPassName() const override { return "LowerImplicitArgIntrinsics"; }
+
+  void getAnalysisUsage(llvm::AnalysisUsage &AU) const override {
+    AU.addRequired<MetaDataUtilsWrapper>();
+    AU.addRequired<CodeGenContextWrapper>();
+  }
+
+  virtual bool runOnFunction(llvm::Function &F) override;
+
+  void visitCallInst(llvm::CallInst &CI);
+
+private:
+  GenXFunctionGroupAnalysis *m_FGA = nullptr;
+  IGC::CodeGenContext *m_ctx = nullptr;
+  std::map<llvm::GenISAIntrinsic::ID, llvm::Instruction *> usedIntrinsicsMap;
+  llvm::Value *BuildLoadInst(llvm::CallInst &CI, unsigned int Offset, llvm::Type *DataType);
+  llvm::Value *getIntrinsicCall(llvm::Function *F, llvm::GenISAIntrinsic::ID IntrinsicID, llvm::Type *DataType);
+};
+} // namespace IGC

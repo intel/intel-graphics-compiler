@@ -1,34 +1,14 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+============================= end_copyright_notice ===========================*/
 
 #include "Compiler/MetaDataApi/PurgeMetaDataUtils.hpp"
 #include "Compiler/IGCPassSupport.h"
 #include "Compiler/CodeGenPublic.h"
-#include "common/LLVMUtils.h"
-
 
 using namespace llvm;
 using namespace IGC;
@@ -37,97 +17,111 @@ using namespace IGC;
 #define PASS_DESCRIPTION "PurgeMetaDataUtilsImport"
 #define PASS_CFG_ONLY false
 #define PASS_ANALYSIS false
-IGC_INITIALIZE_PASS_BEGIN(PurgeMetaDataUtils, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
+IGC_INITIALIZE_PASS_BEGIN(PurgeMetaDataUtilsLPM, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
 IGC_INITIALIZE_PASS_DEPENDENCY(MetaDataUtilsWrapper)
 IGC_INITIALIZE_PASS_DEPENDENCY(CodeGenContextWrapper)
-IGC_INITIALIZE_PASS_END(PurgeMetaDataUtils, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
+IGC_INITIALIZE_PASS_END(PurgeMetaDataUtilsLPM, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
 
-char PurgeMetaDataUtils::ID = 0;
+char PurgeMetaDataUtilsLPM::ID = 0;
 
-PurgeMetaDataUtils::PurgeMetaDataUtils() : ModulePass(ID)
-{
-    initializePurgeMetaDataUtilsPass(*PassRegistry::getPassRegistry());
+PurgeMetaDataUtilsLPM::PurgeMetaDataUtilsLPM() : ModulePass(ID) {
+  initializePurgeMetaDataUtilsLPMPass(*PassRegistry::getPassRegistry());
 }
 
 // Remove metadata entries in metadata utils for inlined or dead functions.
 // TODO: get rid of this step if we do not keep any non-kernel function in the
 // metadata util object.
-bool PurgeMetaDataUtils::runOnModule(Module& M)
-{
-    m_pModule = &M;
-    m_changed = false;
-
-    CodeGenContext* pContext = getAnalysis<CodeGenContextWrapper>().getCodeGenContext();
-    IGCMD::MetaDataUtils* pMdUtils = getAnalysis<MetaDataUtilsWrapper>().getMetaDataUtils();
-
-    auto toBeDeleted = [=](llvm::Module* M, void* ptr)
-    {
-        llvm::Function* F = nullptr;
-
-        // Function may have been removed already.
-        for (auto& G : M->getFunctionList())
-        {
-            if (&G == ptr)
-            {
-                F = &G;
-                break;
-            }
-        }
-
-        // Already deleted, or not used non-kernels.
-        if (F == nullptr)
-        {
-            return true;
-        }
-
-        if (F->use_empty() && !isEntryFunc(pMdUtils, F))
-        {
-            if (F->hasFnAttribute("IndirectlyCalled") &&
-                GlobalValue::isExternalLinkage(F->getLinkage()))
-            {
-                // Do not delete externally linked functions, even if there are no uses in the current module.
-                // However if it's only used internally, and we somehow resolve the indirect call, we can remove it.
-                return false;
-            }
-            F->eraseFromParent();
-            return true;
-        }
-
-        // Kernels or used non-kernels.
-        return false;
-    };
-
-    // Collect all functions for which metadata will be removed.
-    SmallVector<llvm::Function*, 8> ToBeDeleted;
-    for (auto i = pMdUtils->begin_FunctionsInfo(), e = pMdUtils->end_FunctionsInfo(); i != e; ++i)
-    {
-        if (toBeDeleted(pContext->getModule(), i->first))
-        {
-            ToBeDeleted.push_back(i->first);
-        }
-    }
-
-    // Remove them.
-    for (auto F : ToBeDeleted)
-    {
-        auto Iter = pMdUtils->findFunctionsInfoItem(F);
-        if (Iter != pMdUtils->end_FunctionsInfo())
-        {
-            pMdUtils->eraseFunctionsInfoItem(Iter);
-        }
-
-        if (pContext->getModuleMetaData()->FuncMD.find(F) != pContext->getModuleMetaData()->FuncMD.end())
-        {
-            pContext->getModuleMetaData()->FuncMD.erase(F);
-        }
-    }
-
-    // Update when there is any change.
-    if (!ToBeDeleted.empty())
-    {
-        pMdUtils->save(*pContext->getLLVMContext());
-        m_changed = true;
-    }
-
-    return m_changed;
+bool PurgeMetaDataUtils::run(Module &M, IGCMD::MetaDataUtils *pMdUtils, ModuleMetaData *pModMD) {
+  return purgeMetaDataUtils(M, pMdUtils, pModMD);
 }
+
+// Legacy entry point taking the wrapper (kept for external callers such as GenCodeGenModule).
+bool IGC::purgeMetaDataUtils(Module &M, MetaDataUtilsWrapper *MDUW) {
+  return purgeMetaDataUtils(M, MDUW->getMetaDataUtils(), MDUW->getModuleMetaData());
+}
+
+bool IGC::purgeMetaDataUtils(Module &M, IGCMD::MetaDataUtils *MDUtilsParam, ModuleMetaData *ModMDParam) {
+  IGCMD::MetaDataUtils *MDUtils = MDUtilsParam;
+  auto shouldRemoveFunction = [=](llvm::Module &M, void *ptr) {
+    llvm::Function *F = nullptr;
+
+    // Function may have been removed already.
+    for (auto &G : M.getFunctionList()) {
+      if (&G == ptr) {
+        F = &G;
+        break;
+      }
+    }
+
+    // Already deleted, or not used non-kernels.
+    if (F == nullptr) {
+      return true;
+    }
+
+    if (F->use_empty() && !isEntryFunc(MDUtils, F)) {
+      if (F->hasFnAttribute("referenced-indirectly") && GlobalValue::isExternalLinkage(F->getLinkage())) {
+        // Do not delete externally linked functions, even if there are no uses in the current module.
+        // However if it's only used internally, and we somehow resolve the indirect call, we can remove it.
+        return false;
+      }
+
+      if (isPixelShaderPhaseFunction(F)) {
+        // In some cases pixel shader codegen splits the compilation
+        // to phases, removing entry functions from metadata, but assumes they
+        // will be available in the next pass. Leave such functions in the module.
+        return false;
+      }
+
+      if (IGC_IS_FLAG_ENABLED(EnableUnmaskedFunctions) && F->hasFnAttribute("sycl-unmasked"))
+        return false;
+
+      F->eraseFromParent();
+      return true;
+    }
+
+    // Kernels or used non-kernels.
+    return false;
+  };
+
+  // Collect all functions for which metadata will be removed.
+  SmallSet<llvm::Function *, 8> ToBeDeleted;
+
+  auto checkFuncRange = [&](auto beginIt, auto endIt) {
+    for (auto it = beginIt, e = endIt; it != e; ++it) {
+      if (shouldRemoveFunction(M, it->first)) {
+        ToBeDeleted.insert(it->first);
+      }
+    }
+  };
+
+  auto &FuncMD = ModMDParam->FuncMD;
+  checkFuncRange(MDUtils->begin_FunctionsInfo(), MDUtils->end_FunctionsInfo());
+  checkFuncRange(FuncMD.begin(), FuncMD.end());
+
+  // Remove them.
+  for (auto F : ToBeDeleted) {
+    auto Iter = MDUtils->findFunctionsInfoItem(F);
+    if (Iter != MDUtils->end_FunctionsInfo()) {
+      MDUtils->eraseFunctionsInfoItem(Iter);
+    }
+
+    if (FuncMD.find(F) != FuncMD.end()) {
+      FuncMD.erase(F);
+    }
+  }
+
+  // Update when there is any change.
+  if (!ToBeDeleted.empty()) {
+    MDUtils->save(M.getContext());
+  }
+
+  return !ToBeDeleted.empty();
+}
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses PurgeMetaDataUtilsNPM::run(Module &M, ModuleAnalysisManager &AM) {
+  auto &MDU = AM.getResult<MetaDataUtilsAnalysis>(M);
+  bool changed = m_impl.run(M, MDU.MdUtils, MDU.ModMD);
+  return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+}
+#endif // LLVM_VERSION_MAJOR >= 16

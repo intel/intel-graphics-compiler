@@ -1,28 +1,10 @@
-#===================== begin_copyright_notice ==================================
-
-#Copyright (c) 2017 Intel Corporation
-
-#Permission is hereby granted, free of charge, to any person obtaining a
-#copy of this software and associated documentation files (the
-#"Software"), to deal in the Software without restriction, including
-#without limitation the rights to use, copy, modify, merge, publish,
-#distribute, sublicense, and/or sell copies of the Software, and to
-#permit persons to whom the Software is furnished to do so, subject to
-#the following conditions:
-
-#The above copyright notice and this permission notice shall be included
-#in all copies or substantial portions of the Software.
-
-#THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-#OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-#MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-#IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-#CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-#TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-#SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-#======================= end_copyright_notice ==================================
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2018-2021 Intel Corporation
+#
+# SPDX-License-Identifier: MIT
+#
+#============================ end_copyright_notice =============================
 
 source_group(Headers
   FILES
@@ -41,10 +23,6 @@ if (MSVC)
   set(CMAKE_SHARED_LINKER_FLAGS_RELEASE "${CMAKE_SHARED_LINKER_FLAGS_RELEASE} /OPT:REF /OPT:ICF")
   set(CMAKE_SHARED_LINKER_FLAGS_RELEASE-INTERNAL "${CMAKE_SHARED_LINKER_FLAGS_RELEASE-INTERNAL} /OPT:REF /OPT:ICF")
   SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /Zi")
-elseif(NOT IGC_BUILD__USING_SYSTEM_LLVM)
-  set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${LLVM_TOOLS_BINARY_DIR})
-  set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${LLVM_TOOLS_BINARY_DIR})
-  set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${LLVM_TOOLS_BINARY_DIR})
 endif()
 
 set(IGC_BUILD__PROJ__ElfPackager       "${IGC_BUILD__PROJ_NAME_PREFIX}elf_packager")
@@ -54,30 +32,38 @@ set(IGC_BUILD__PROJ_LABEL__ElfPackager "${IGC_BUILD__PROJ__ElfPackager}")
 set(IGC_BUILD__SRC__ElfPackager
     "${CMAKE_CURRENT_SOURCE_DIR}/main.cpp")
 
-add_executable("${IGC_BUILD__PROJ__ElfPackager}"
-    ${IGC_BUILD__SRC__ElfPackager}
-    ${IGC_SOURCE_DIR}/AdaptorOCL/CLElfLib/ElfWriter.cpp
-    ${IGC_SOURCE_DIR}/AdaptorOCL/CLElfLib/ElfReader.cpp
-    ${IGC_SOURCE_DIR}/AdaptorOCL/CLElfLib/ElfWriter.h
-    ${IGC_SOURCE_DIR}/AdaptorOCL/CLElfLib/ElfReader.h
+igc_imported_tool("${IGC_BUILD__PROJ__ElfPackager}" "${IGC_BUILD__PROJ_NAME_PREFIX}elf_packager")
+if(NOT TARGET ${IGC_BUILD__PROJ__ElfPackager})
+  add_executable("${IGC_BUILD__PROJ__ElfPackager}"
+      ${IGC_BUILD__SRC__ElfPackager}
+      ${IGC_SOURCE_DIR}/AdaptorOCL/CLElfLib/ElfWriter.cpp
+      ${IGC_SOURCE_DIR}/AdaptorOCL/CLElfLib/ElfReader.cpp
+      ${IGC_SOURCE_DIR}/AdaptorOCL/CLElfLib/ElfWriter.h
+      ${IGC_SOURCE_DIR}/AdaptorOCL/CLElfLib/ElfReader.h
+    )
+  set_target_properties("${IGC_BUILD__PROJ__ElfPackager}" PROPERTIES FOLDER "Tools")
+
+  add_dependencies("${IGC_BUILD__PROJ__ElfPackager}" "${IGC_BUILD__PROJ__GenISAIntrinsics}")
+
+  target_link_libraries(${IGC_BUILD__PROJ__ElfPackager}
+      ${IGC_BUILD__LLVM_LIBS_TO_LINK})
+
+  igc_target_enable_address_sanitizer("${IGC_BUILD__PROJ__ElfPackager}")
+
+  include_directories (
+    ${IGC_SOURCE_DIR}/AdaptorOCL/CLElfLib/
   )
 
-add_dependencies("${IGC_BUILD__PROJ__ElfPackager}" "${IGC_BUILD__PROJ__GenISAIntrinsics}")
-
-target_link_libraries(${IGC_BUILD__PROJ__ElfPackager}
-    ${IGC_BUILD__LLVM_LIBS_TO_LINK})
-
-include_directories (
-  ${IGC_SOURCE_DIR}/AdaptorOCL/CLElfLib/
-)
-
-add_custom_command(TARGET ${IGC_BUILD__PROJ__ElfPackager}
-                   POST_BUILD
-                   COMMAND $<TARGET_FILE:${IGC_BUILD__PROJ__ElfPackager}> -includeSizet -funcList ${CMAKE_CURRENT_SOURCE_DIR}/function_bin.txt ${IGC_BUILD__BIF_DIR}/OCLBiFImpl.bc ${IGC_BUILD__BIF_DIR}/igdclbif.bin
-                  )
+  if(NOT ANDROID)
+    add_custom_command(TARGET ${IGC_BUILD__PROJ__ElfPackager}
+                      POST_BUILD
+                      COMMAND ${IGC_BUILD__PROJ__ElfPackager} -includeSizet -funcList ${CMAKE_CURRENT_SOURCE_DIR}/function_bin.txt ${IGC_BUILD__BIF_DIR}/OCLBiFImpl.bc ${IGC_BUILD__BIF_DIR}/igdclbif.bin
+                      )
+  endif()
 
 
-add_dependencies("${IGC_BUILD__PROJ__ElfPackager}" "${IGC_BUILD__PROJ__BiFModule_OCL}")
+  add_dependencies("${IGC_BUILD__PROJ__ElfPackager}" "${IGC_BUILD__PROJ__BiFModule_OCL}")
+endif()
 
 if(MSVC)
 #set up standard defines from the common WDK path.

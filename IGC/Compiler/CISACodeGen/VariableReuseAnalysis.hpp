@@ -1,36 +1,17 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2023 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
 #pragma once
 #include "Compiler/CISACodeGen/WIAnalysis.hpp"
 #include "Compiler/CISACodeGen/PatternMatchPass.hpp"
 #include "Compiler/CISACodeGen/DeSSA.hpp"
 #include "Compiler/CISACodeGen/CoalescingEngine.hpp"
 #include "Compiler/CISACodeGen/BlockCoalescing.hpp"
-
-
 #include "common/LLVMWarningsPush.hpp"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/IR/Dominators.h"
@@ -42,461 +23,496 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "llvm/Pass.h"
 #include "llvm/Support/raw_ostream.h"
 #include "common/LLVMWarningsPop.hpp"
-
+#include "Compiler/MetaDataUtilsWrapper.h"
+#include "llvmWrapper/IR/DerivedTypes.h"
 #include "Compiler/CISACodeGen/RegisterEstimator.hpp"
-
 #include <list>
-#include <map>
-#include <algorithm>    // std::find
+#include <unordered_map>
+#include <algorithm>
+#include "Probe/Assertion.h"
 
 namespace IGC {
+// SBaseVecDesc and SSubVecDesc together describe subvec to baseVec aliasing
+// BaseVec is aka aliasee; subVec is aka aliaser.
+struct SSubVecDesc;
 
-    struct SSubVecDesc
-    {
-        // Denote a subvector of BaseVector starting at StartElementOffset.
-        // StartElementOffset is in the unit of BaseVector's element type.
-        //
-        // This can potentially denote subvector and basevector relationship
-        // among vector values of different element sizes. For now, subvector
-        // and basevector have the same element size (could be differnt types,
-        // such as int32_t and float, etc). Here is the example showing the
-        // relationship among them:
-        //   Given the aliasing relation:
-        //     Aliaser[0:n] -->  BaseVector[0:m]
-        //   where (StartElementOffset + n) <= m. Then,
-        //     Aliaser = BaseVector[StartElementOffset, StartElementOffset+n]
+struct SBaseVecDesc {
+  // Minimum aligment required for BaseVector.
+  //   For example,
+  //     int2 a = ld p
+  //     int4 b = {a, x, y}
+  //   as 'a' is grf-aligned (ld's return payload), 'b' should be aligned
+  //   at grf too in order to make 'a' the part of 'b'.
+  e_alignment Align;
+  // BaseVector : dessa node value
+  llvm::Value *BaseVector;
+  // All BaseVector's aliasers (subVec)
+  llvm::SmallVector<SSubVecDesc *, 16> Aliasers;
 
-        // Aliaser
-        //   It is a dessa node value; either scalar or subvector
-        llvm::Value* Aliaser;
+  SBaseVecDesc(llvm::Value *V, e_alignment A) : Align(A), BaseVector(V) {}
+};
 
-        // Aliasee:
-        llvm::Value* BaseVector;
+struct SSubVecDesc {
+  // Denote a subvector of BaseVector starting at StartElementOffset.
+  // StartElementOffset is in the unit of BaseVector's element type.
+  //
+  // Current implementation assumes that subvector and basevector have
+  // the same element size (could be differnt types, such as int32_t
+  // and float, etc). Here is the example showing the
+  // relationship among them:
+  //   Given the aliasing relation:
+  //     Aliaser[0:n] -->  BaseVector[0:m]
+  //   where (StartElementOffset + n) <= m. Then,
+  //     Aliaser = BaseVector[StartElementOffset, StartElementOffset+n]
 
-        // Valid only if this entry is for BaseVector, ie, Aliaser == BaseVector
-        llvm::SmallVector<SSubVecDesc*, 16> Aliasers;
+  // Aliaser and Aliasee
+  //   They both are dessa node values.
+  llvm::Value *Aliaser; // dessa node value
 
-        // In the unit of BaseVector's element size
-        short  StartElementOffset;  // in the unit of BaseVector's element type
-        short  NumElts;             // the number of element of Aliaser
+  // Aliasee: Aliasee info is kept in SBaseVecDesc.
+  SBaseVecDesc *Aliasee;
 
-        SSubVecDesc(llvm::Value* V)
-            : Aliaser(V), BaseVector(V), StartElementOffset(0)
-        {
-            llvm::VectorType* VTy = llvm::dyn_cast<llvm::VectorType>(V->getType());
-            NumElts = VTy ? (short)VTy->getNumElements() : 1;
-        }
+  // As subgroupBitcastShuffle aliases two variables that may have different
+  // element sizes. To support it, have to use StartByteOffset instead of
+  // StartElementOffset to handle cases that aliased vectors have different
+  // element sizes.
+  uint16_t StartByteOffset; // Aliaser's starting byte offset from its Aliasee
 
-        // Temporary : tobedeleted
-        SSubVecDesc()
-            : Aliaser(nullptr), BaseVector(nullptr),
-            StartElementOffset(0), NumElts(0)
-        {}
-    };
+  short StartElementOffset; // element ix to the base vector.
+  short NumElts;            // the number of elements of Aliaser
 
-    //  Represent a Vector's element at index = EltIx.
-    struct SVecElement {
-        llvm::Value* Vec;
-        llvm::Value* Elem;
-        int          EltIx;
+  SSubVecDesc(llvm::Value *V) : Aliaser(V), Aliasee(nullptr), StartByteOffset(0), StartElementOffset(0) {
+    IGCLLVM::FixedVectorType *VTy = llvm::dyn_cast<IGCLLVM::FixedVectorType>(V->getType());
+    NumElts = VTy ? (short)VTy->getNumElements() : 1;
+  }
+};
 
-        SVecElement() : Vec(nullptr), Elem(nullptr), EltIx(-1) {}
-    };
+// A struct for capturing InsElt aliasing b/w sub-vector/vector
+// Two cases are considered:
+//
+//   case 1: Insert to (x0 and x1 are inserted to y)
+//     case 1.1
+//        int4 x0, x1;
+//        int8 y = (x0, x1);
+//
+//     case 1.2
+//        int4 y = (s0, s1, s2, s3);
+//
+//   case 2: Extract from (y is extracted from x)
+//       int8 x;
+//       int4 y0 = x.s0123 (first half of x)
+//       int4 y1 = x.4567 (second half of x)
+//
+// Corresponding LLVM IRs are some extElt instructions followed by insElt.
+// This struct captures this relation by describing what extElt is used
+// to create the element value used in insElt.
+//
+// For example, y0 in case 2 would be:
+//   s0 = extElt BVec, 0
+//   s1 = extElt BVec, 1
+//   s2 = extElt BVec, 2
+//   s3 = extElt BVec, 3
+//
+//   v0 = insElt undef, s0, 0
+//   v1 = insElt v0,    s1, 1
+//   v2 = insElt V1,    s2, 2
+//   v3 = insElt V2,    s3, 3
+//
+//   (Note that sometimes, type cast instrutions might be present for
+//    s0, s1, s2, and s3 before doing insElt.)
+//
+//   v0 (insElt undef, s0, 0) at 0 <--> s0 (extElt BVec, 0)
+//   v1 (insElt undef, s1, 1) at 1 <--> s1 (extElt BVec, 1)
+//   v2 (insElt undef, s2, 2) at 2 <--> s2 (extElt BVec, 2)
+//   v3 (insElt undef, s3, 3) at 3 <--> s3 (extElt BVec, 3)
+//
+struct SVecInsEltInfo {
+  llvm::InsertElementInst *IEI;
+  llvm::Value *Elt;
 
-    // A temporary struct for capturing vector/sub-vector relation.
-    // For example:
-    //   extElt:
-    //     s0 = extElt From, 4
-    //     s1 = extElt From, 5
-    //     ...
-    //
-    //   cast:
-    //     s0 = castinst s0
-    //     s1 = castinst s1
-    //     ...
-    //
-    //   insELt:
-    //     V0 = insElt Undef,  s0, 0
-    //     V1 = insElt V0,     s1, 1
-    //     ......
-    //     Vn = insElt Vn-1,   sn, n
-    //
-    // where s0-s1 are typically from extElt, but not necessary.
-    // And they can from different vectors. Sometimes, castInst
-    // are present between ins and ext. Here, two cases are
-    // considered:
-    //
-    //   case 1: Insert to (x0 and x1 are inserted to y)
-    //     case 1.1
-    //        int4 x0, x1;
-    //        int8 y = (x0, x1)
-    //
-    //     case 1.2
-    //        int4 y = (s0, s1, s2, s3)
-    //
-    //   case 2: Extract from (y is extracted from x)
-    //       int8 x
-    //       int4 y = x.s0123 (use half of x)
-    //
-    //
-    // A vector is used to keep this info. Each element of the
-    // vector corresponds to a single IEI. So, for vector size
-    // of N, there are N elements. The vector is defined as the
-    // following inside the class:
-    //    SmallVector<SVecInsExtInfo, 16> VecInsEltInfoTy
-    //
-    struct SVecInsEltInfo {
-        llvm::InsertElementInst* IEI;
-        llvm::Value* Elt;
+  // EEI, if not nullptr, is used as scalar operand of IEI and is the same as
+  // (FromVec, FromVec_eltIx).
+  llvm::ExtractElementInst *EEI;
+  llvm::Value *FromVec;
+  int FromVec_eltIx;
 
-        // If Elt is null, EEI must not be null, which
-        // indicates that (FromVec, FromVec_eltIx) is
-        // used as scalar operands in this IEI.
-        llvm::ExtractElementInst* EEI;
-        llvm::Value* FromVec;
-        int          FromVec_eltIx;
+  SVecInsEltInfo() : IEI(nullptr), Elt(nullptr), EEI(nullptr), FromVec(nullptr), FromVec_eltIx(0) {}
+};
 
-        SVecInsEltInfo()
-            : IEI(nullptr), Elt(nullptr),
-            EEI(nullptr), FromVec(nullptr), FromVec_eltIx(0)
-        {}
-    };
+/// RPE based analysis for querying variable reuse status.
+///
+/// Let two instructions DInst and UInst be defined in the same basic block,
+///
+/// DInst = ...
+/// UInst = DInst op Other
+///
+/// and assume it is legal to use the same CVariable for DInst and UInst. This
+/// analysis determines if this reuse will be applied or not. When overall
+/// register pressure is low, this decision could be most aggressive. When DInst
+/// and UInst are acrossing a high pressure region (defined below), then the
+/// reuse will only be applied less aggressively.
+///
+/// Denote by RPE(x) the estimated register pressure at point x. Let Threshold
+/// be a predefined threshold constant. We say pair (DInst, UInst) is crossing a
+/// high register pressure region if
+///
+/// (1) RPE(x) >= Threshold for any x between DInst and UInst (inclusive), or
+/// (2) RPE(x) >= Threshold for any use x of UInst.
+///
+class VariableReuseAnalysis : public llvm::FunctionPass, public llvm::InstVisitor<VariableReuseAnalysis> {
+public:
+  static char ID;
 
-    /// RPE based analysis for querying variable reuse status.
-    ///
-    /// Let two instructions DInst and UInst be defined in the same basic block,
-    ///
-    /// DInst = ...
-    /// UInst = DInst op Other
-    ///
-    /// and assume it is legal to use the same CVariable for DInst and UInst. This
-    /// analysis determines if this reuse will be applied or not. When overall
-    /// register pressure is low, this decision could be most aggressive. When DInst
-    /// and UInst are acrossing a high pressure region (defined below), then the
-    /// reuse will only be applied less aggressively.
-    ///
-    /// Denote by RPE(x) the estimated register pressure at point x. Let Threshold
-    /// be a predefined threshold constant. We say pair (DInst, UInst) is crossing a
-    /// high register pressure region if
-    ///
-    /// (1) RPE(x) >= Threshold for any x between DInst and UInst (inclusive), or
-    /// (2) RPE(x) >= Threshold for any use x of UInst.
-    ///
-    class VariableReuseAnalysis : public llvm::FunctionPass,
-        public llvm::InstVisitor<VariableReuseAnalysis>
-    {
-    public:
-        static char ID;
+  VariableReuseAnalysis();
+  ~VariableReuseAnalysis() { clearAliasState(); }
 
-        VariableReuseAnalysis();
-        ~VariableReuseAnalysis() {}
+  typedef llvm::SmallVector<SVecInsEltInfo, 32> VecInsEltInfoTy;
+  typedef std::unordered_map<llvm::Value *, SSubVecDesc *> AliasMapTy;
+  typedef std::unordered_map<llvm::Value *, SBaseVecDesc *> BaseVecMapTy;
+  typedef llvm::SmallVector<llvm::Value *, 32> ValueVectorTy;
+  typedef llvm::DenseMap<llvm::Value *, llvm::Value *> Val2ValMapTy;
 
-        typedef llvm::SmallVector<SVecInsEltInfo, 32> VecInsEltInfoTy;
-        typedef std::map<llvm::Value*, SSubVecDesc*> AliasMapTy;  // ordered map
-        typedef llvm::SmallVector<llvm::Value*, 32> ValueVectorTy;
-        typedef llvm::DenseMap<llvm::Value*, llvm::Value*> Val2ValMapTy;
+  virtual bool runOnFunction(llvm::Function &F) override;
 
-        // following to be deleted
-        typedef llvm::DenseMap<llvm::Value*, SSubVecDesc> ValueAliasMapTy;
-        typedef llvm::DenseMap<llvm::Value*, llvm::TinyPtrVector<llvm::Value*> > AliasRootMapTy;
-        typedef llvm::SmallVector<SVecElement, 32> VecEltTy;
+  // Need to perform this after WI/LiveVars/DeSSA/CoalescingEnging.
+  // (todo: check if coalescing can be merged into dessa completely)
+  virtual void getAnalysisUsage(llvm::AnalysisUsage &AU) const override {
+    // AU.addRequired<RegisterEstimator>();
+    AU.setPreservesAll();
+    AU.addRequired<MetaDataUtilsWrapper>();
+    AU.addRequired<llvm::DominatorTreeWrapperPass>();
+    AU.addRequired<WIAnalysis>();
+    AU.addRequired<LiveVarsAnalysis>();
+    AU.addRequired<CodeGenPatternMatch>();
+    AU.addRequired<DeSSA>();
+    AU.addRequired<CoalescingEngine>();
+    AU.addRequired<BlockCoalescing>();
+    AU.addRequired<CodeGenContextWrapper>();
+  }
 
-        virtual bool runOnFunction(llvm::Function& F) override;
+  llvm::StringRef getPassName() const override { return "VariableReuseAnalysis"; }
 
-        // Need to perform this after WI/LiveVars/DeSSA/CoalescingEnging.
-        // (todo: check if coalescing can be merged into dessa completely)
-        virtual void getAnalysisUsage(llvm::AnalysisUsage& AU) const override {
-            // AU.addRequired<RegisterEstimator>();
-            AU.setPreservesAll();
-            AU.addRequired<llvm::DominatorTreeWrapperPass>();
-            AU.addRequired<WIAnalysis>();
-            AU.addRequired<LiveVarsAnalysis>();
-            AU.addRequired<CodeGenPatternMatch>();
-            AU.addRequired<DeSSA>();
-            AU.addRequired<CoalescingEngine>();
-            AU.addRequired<BlockCoalescing>();
-            AU.addRequired<CodeGenContextWrapper>();
-        }
+  /// Initialize per-function states. In particular, check if the entire
+  /// function has a low pressure.
+  void BeginFunction(llvm::Function *F, unsigned SimdSize) {
+    m_SimdSize = (uint16_t)SimdSize;
+    if (m_RPE) {
+      if (m_RPE->isGRFPressureLow(m_SimdSize))
+        m_IsFunctionPressureLow = Status::True;
+      else
+        m_IsFunctionPressureLow = Status::False;
+    }
+  }
 
-        llvm::StringRef getPassName() const override {
-            return "VariableReuseAnalysis";
-        }
+  bool isCurFunctionPressureLow() const { return m_IsFunctionPressureLow == Status::True; }
 
-        /// Initialize per-function states. In particular, check if the entire function
-        /// has a low pressure.
-        void BeginFunction(llvm::Function* F, unsigned SimdSize) {
-            m_SimdSize = (uint16_t)SimdSize;
-            if (m_RPE) {
-                if (m_RPE->isGRFPressureLow(m_SimdSize))
-                    m_IsFunctionPressureLow = Status::True;
-                else
-                    m_IsFunctionPressureLow = Status::False;
-            }
-        }
+  bool isCurBlockPressureLow() const { return m_IsBlockPressureLow == Status::True; }
 
-        bool isCurFunctionPressureLow() const {
-            return m_IsFunctionPressureLow == Status::True;
-        }
+  /// RAII class to initialize and cleanup basic block level cache.
+  class EnterBlockRAII {
+  public:
+    explicit EnterBlockRAII(VariableReuseAnalysis *VRA, llvm::BasicBlock *BB) : VRA(VRA) { VRA->BeginBlock(BB); }
+    ~EnterBlockRAII() { VRA->EndBlock(); }
+    EnterBlockRAII(const EnterBlockRAII &) = delete;
+    EnterBlockRAII &operator=(const EnterBlockRAII &) = delete;
+    VariableReuseAnalysis *VRA;
+  };
+  friend class EnterBlockRAII;
 
-        bool isCurBlockPressureLow() const {
-            return m_IsBlockPressureLow == Status::True;
-        }
+  // Check use instruction's legality and its pressure impact.
+  bool checkUseInst(llvm::Instruction *UInst, LiveVars *LV);
 
-        /// RAII class to initialize and cleanup basic block level cache.
-        class EnterBlockRAII {
-        public:
-            explicit EnterBlockRAII(VariableReuseAnalysis* VRA, llvm::BasicBlock* BB)
-                : VRA(VRA) {
-                VRA->BeginBlock(BB);
-            }
-            ~EnterBlockRAII() { VRA->EndBlock(); }
-            VariableReuseAnalysis* VRA;
-        };
-        friend class EnterBlockRAII;
+  // Check def instruction's legality and its pressure impact.
+  bool checkDefInst(llvm::Instruction *DInst, llvm::Instruction *UInst, LiveVars *LV);
 
-        // Check use instruction's legality and its pressure impact.
-        bool checkUseInst(llvm::Instruction* UInst, LiveVars* LV);
+  // Visitor
+  void visitExtractElementInst(llvm::ExtractElementInst &I);
 
-        // Check def instruction's legality and its pressure impact.
-        bool checkDefInst(llvm::Instruction* DInst, llvm::Instruction* UInst,
-            LiveVars* LV);
+  bool isAliasedValue(llvm::Value *V) {
+    if (m_VectorAliasControl > 0) {
+      return isAliased(V);
+    }
+    return false;
+  }
 
-        // Visitor
-        void visitExtractElementInst(llvm::ExtractElementInst& I);
+  // getRootValue():
+  //   return dessa root value; if dessa root value
+  //   is null, return itself.
+  llvm::Value *getRootValue(llvm::Value *V);
+  // getAliasRootValue()
+  //   return alias root value if it exists, itself otherwise.
+  llvm::Value *getAliasRootValue(llvm::Value *V);
 
-        bool isAliasedValue(llvm::Value* V) {
-            if (IGC_GET_FLAG_VALUE(VATemp) > 0) {
-                return isAliased(V);
-            }
-            return false;
-        }
+  /// printAlias - print value aliasing info in human readable form
+  void printAlias(llvm::raw_ostream &OS, const llvm::Function *F = nullptr) const;
+  /// dumpAalias - dump alias info to dbgs().
+  void dumpAlias() const;
 
-        // getRootValue():
-        //   return dessa root value; if dessa root value
-        //   is null, return itself.
-        llvm::Value* getRootValue(llvm::Value* V);
-        // getAliasRootValue()
-        //   return alias root value if it exists, itself otherwise.
-        llvm::Value* getAliasRootValue(llvm::Value* V);  // to be deleted
+  //
+  // m_aliasMap:
+  //      For mapping aliaser to aliasee: aliaser -> aliasee
+  // where aliasee is a vector and aliaser could be a scalar or a vector.
+  //
+  // Properties of the map:
+  //   1. alias root value. (root is aka baseVector)
+  //      A root value is denoted by a special map entry from a value to
+  //      itself (self-mapping entry)
+  //           Vec0 -> Vec0
+  //      Root value is always an aliasee, meaning the map has other
+  //      entry like:
+  //           Vec1 -> Vec0
+  //      During constructing m_aliasMap, previous root value may become
+  //      a non-root value.
+  //
+  //   2. Any non-root value (no self-mapping entry) in this map is an
+  //      aliaser. A value is either an aliaser or aliasee, but not
+  //      both. For example,
+  //       cannot have this:
+  //           Vec0 -> Vec1
+  //           v0 -> Vec0
+  //       Instead, they are represented as follows:
+  //           Vec0 -> Vec1
+  //           v0   -> Vec1
+  //   3. Liveness of aliaser and aliasee are not combined
+  //      Unlike dessa alias, in which aliser's liveness is merged
+  //      into aliasee's. Here, aliaser's liveness is nerver merged
+  //      into aliasee's.
+  //
+  //  Notation:
+  //    aliasCC(v) : all values that have the same alias root as v,
+  //                 including alias root.
+  //    subAlias(v, startIx, nelts) :
+  //                 all x in aliasCC(v) that overlap v's elements in
+  //                 range baseVector[startIx : startIx+nelts-1].
+  //    dessaCC(v) : all values in the same dessa congruent class as v.
+  //  For example,  V is of int4, s0, s1, s2, s3 are scalars that are
+  //  aliased to V's element at 0, 1, 2, and 2, respectively.
+  //                         s0 --> v[0]
+  //                         s1 --> v[1]
+  //                         s2 --> v[2]
+  //                         s3 --> v[3]
+  //   aliasCC(s0) = aliasCC(s1) = aliasCC(s2) = aliasCC(s3) = aliasCC(v)
+  //               = {v, s0, s1, s2, s3}
+  //   subAlias(v, 2, 2) = {s2, s3, v}  // only s2&s3 overlaps V[2:3]
+  //   dessaCC(s0) = { values in the same dessa CC }
+  //
+  AliasMapTy m_aliasMap;
+  BaseVecMapTy m_baseVecMap;
 
-        /// printAlias - print value aliasing info in human readable form
-        void printAlias(llvm::raw_ostream& OS, const llvm::Function* F = nullptr) const;
-        /// dumpAalias - dump alias info to dbgs().
-        void dumpAlias() const;
+  // sorted m_baseVecMap for creating cvar in derministic order
+  llvm::SmallVector<SBaseVecDesc *, 16> m_sortedBaseVec;
 
-        //
-        // m_aliasMap:
-        //      For mapping aliaser to aliasee:
-        //         aliaser -> aliasee
-        // where aliasee is a vector value and aliaser could be a scalar or
-        // a vector values.
-        //
-        // Properties of the map:
-        //   1. No chain aliases
-        //       No following:
-        //           Vec0 -> Vec1
-        //           v0 -> Vec0
-        //       Instead, they are represented as follows:
-        //           Vec0 -> Vec1
-        //           v0   -> Vec1
-        //   2. Aliasee is an aliaser to itself (for convenience)
-        //           Vec0 -> Vec0
-        //       When this entry is seen, we know Vec0 is an aliasee,
-        //       also called a alias root value.
-        //   3. Liveness of aliaser and aliasee are not combined
-        //      Unlike dessa alias, in which aliser's liveness is merged
-        //      into aliasee's. Here, aliaser's liveness is nerver merged
-        //      into aliasee's.
-        //
-        //  Note:
-        //     notation:
-        //         aliasCC(v) : all values that share the same alias root as v.
-        //         dessaCC(v) : all values in the same dessa congruent class as v.
-        //         subAlias(v, startIx, nelts) :
-        //                      all v in aliasCC(v) whose elements overlap
-        //                      v's baseVector[startIx : startIx+nelts-1].
-        //  For example,  V is of int4, s0, s1, s2, s3 are scalars that are aliased
-        //  to V's element at 0, 1, 2, and 2, respectively.
-        //                         s0 --> v[0]
-        //                         s1 --> v[1]
-        //                         s2 --> v[2]
-        //                         s3 --> v[3]
-        //   aliasCC(s0) = aliasCC(s1) = aliasCC(s2) = aliasCC(s3) = aliasCC(v)
-        //               = {v, s0, s1, s2, s3, s4}
-        //   subAlias(v, 2, 2) = {s2, s3, v}  // only s2&s3 overlaps V[2:3]
-        //   dessaCC(s0) = { values in the same dessa CC }
-        //
-        //   [todo] add Algo here.
-        //
-        AliasMapTy  m_aliasMap;
+  // Function argument cannot be made a sub-part of another bigger
+  // value as it has been assigned a fixed physical GRF. The following
+  // map is used for checking if a value is an arg or coalesced with
+  // an argument by dessa.
+  std::list<llvm::Value *> m_ArgDeSSARoot;
+  bool isOrCoalescedWithArg(llvm::Value *V) {
+    if (llvm::isa<llvm::Argument>(V))
+      return true;
+    if (m_DeSSA) {
+      if (llvm::Value *R = m_DeSSA->getRootValue(V)) {
+        auto IE = m_ArgDeSSARoot.end();
+        auto it = std::find(m_ArgDeSSARoot.begin(), IE, R);
+        return it != IE;
+      }
+    }
+    return false;
+  }
 
-        // Function argument cannot be made a sub-part of another bigger
-        // value as it has been assigned a fixed physical GRF. The following
-        // map is used for checking if a value is an arg or coalesced with
-        // an argument by dessa.
-        std::list<llvm::Value*> m_ArgDeSSARoot;
-        bool isOrCoalescedWithArg(llvm::Value* V)
-        {
-            if (llvm::isa<llvm::Argument>(V))
-                return true;
-            if (m_DeSSA) {
-                if (llvm::Value * R = m_DeSSA->getRootValue(V)) {
-                    auto IE = m_ArgDeSSARoot.end();
-                    auto it = std::find(m_ArgDeSSARoot.begin(), IE, R);
-                    return it != IE;
-                }
-            }
-            return false;
-        }
+  // Return true if EmitVISA decides V's variable only after alias variables
+  // are created (CShader::CreateAliasVars()), so V must be neither an aliaser
+  // nor an aliasee.
+  bool hasLateBoundSymbol(llvm::Value *V);
 
-        // Add an entry V->itself if not existing yet.
-        void addVecAlias(llvm::Value* Aliaser, llvm::Value* Aliasee, int Idx);
-        SSubVecDesc* getOrCreateSubVecDesc(llvm::Value* V);
-        void getAllAliasVals(
-            ValueVectorTy& AliasVals,
-            llvm::Value* Aliaser,
-            llvm::Value* VecAliasee,
-            int    Idx);
+  void addVecAlias(llvm::Value *Aliaser, llvm::Value *Aliasee, llvm::Value *OrigBaseVec, int Idx,
+                   e_alignment AliaseeAlign = EALIGN_AUTO);
+  SSubVecDesc *getOrCreateSubVecDesc(llvm::Value *V);
+  SBaseVecDesc *getOrCreateBaseVecDesc(llvm::Value *V, e_alignment A);
+  void getAllAliasVals(ValueVectorTy &AliasVals, llvm::Value *Aliaser, llvm::Value *BaseVec, int Idx);
+  bool hasMultiValuedAliasVal(llvm::Value *Aliaser, llvm::Value *BaseVec, int Idx);
 
-        // No need to emit code for instructions in this map due to aliasing
-        llvm::DenseMap <llvm::Instruction*, int> m_HasBecomeNoopInsts;
+  // No need to emit code for instructions in this map due to aliasing
+  llvm::DenseMap<llvm::Instruction *, int> m_HasBecomeNoopInsts;
 
-        // For emitting livetime start to visa to assist liveness analysis
-        //   1. m_LifetimeAt1stDefInBB :  aliasee -> BB
-        //        Once a first def is encounted, add lifetime start and clear
-        //        this map entry afterwards.
-        //   2. m_LifetimeAtEndOfBB :  BB -> set of values
-        //        Add lifetime start for all values in the set at the end of BB.
-        llvm::DenseMap<llvm::Value*, llvm::BasicBlock*> m_LifetimeAt1stDefOfBB;
-        llvm::DenseMap<llvm::BasicBlock*, llvm::TinyPtrVector<llvm::Value*> > m_LifetimeAtEndOfBB;
+  // For emitting livetime start to visa to assist liveness analysis
+  //   1. m_LifetimeAt1stDefInBB :  aliasee -> BB
+  //        Once a first def is encounted, add lifetime start and clear
+  //        this map entry afterwards.
+  //   2. m_LifetimeAtEndOfBB :  BB -> set of values
+  //        Add lifetime start for all values in the set at the end of BB.
+  llvm::DenseMap<llvm::Value *, llvm::BasicBlock *> m_LifetimeAt1stDefOfBB;
+  llvm::DenseMap<llvm::BasicBlock *, llvm::TinyPtrVector<llvm::Value *>> m_LifetimeAtEndOfBB;
 
-    private:
-        void reset() {
-            m_SimdSize = 0;
-            m_IsFunctionPressureLow = Status::Undef;
-            m_IsBlockPressureLow = Status::Undef;
-            m_aliasMap.clear();
-            m_root2AliasMap.clear();
-            m_HasBecomeNoopInsts.clear();
-            m_LifetimeAt1stDefOfBB.clear();
-            m_LifetimeAtEndOfBB.clear();
+private:
+  void clearAliasState() {
+    m_aliasMap.clear();
+    m_baseVecMap.clear();
+    m_sortedBaseVec.clear();
+    m_root2AliasMap.clear();
+    m_HasBecomeNoopInsts.clear();
+    m_LifetimeAt1stDefOfBB.clear();
+    m_LifetimeAtEndOfBB.clear();
+    BaseVecAllocator.DestroyAll();
+    SubVecAllocator.Reset();
+  }
 
-        }
+  void reset() {
+    m_SimdSize = 0;
+    m_IsFunctionPressureLow = Status::Undef;
+    m_IsBlockPressureLow = Status::Undef;
+    clearAliasState();
+  }
 
-        // Initialize per-block states. In particular, check if the entire block has a
-        // low pressure.
-        void BeginBlock(llvm::BasicBlock* BB) {
-            assert(m_SimdSize != 0);
-            if (m_RPE) {
-                CodeGenContext* context = getAnalysis<CodeGenContextWrapper>().getCodeGenContext();
-                uint32_t BBPresure = m_RPE->getMaxLiveGRFAtBB(BB, m_SimdSize);
-                if (BBPresure <= context->getNumGRFPerThread())
-                    m_IsBlockPressureLow = Status::True;
-                else
-                    m_IsBlockPressureLow = Status::False;
-            }
-        }
+  // Initialize per-block states. In particular, check if the entire block has a
+  // low pressure.
+  void BeginBlock(llvm::BasicBlock *BB) {
+    IGC_ASSERT(m_SimdSize != 0);
+    if (m_RPE) {
+      CodeGenContext *context = nullptr;
+      context = getAnalysis<CodeGenContextWrapper>().getCodeGenContext();
+      uint32_t BBPresure = m_RPE->getMaxLiveGRFAtBB(BB, m_SimdSize);
+      if (BBPresure <= context->getNumGRFPerThread(true, BB->getParent()))
+        m_IsBlockPressureLow = Status::True;
+      else
+        m_IsBlockPressureLow = Status::False;
+    }
+  }
 
-        // Cleanup per-block states.
-        void EndBlock() { m_IsBlockPressureLow = Status::Undef; }
+  // Cleanup per-block states.
+  void EndBlock() { m_IsBlockPressureLow = Status::Undef; }
 
-        void visitLiveInstructions(llvm::Function* F);
+  void visitLiveInstructions(llvm::Function *F);
 
-        void setLifeTimeStartPos(
-            llvm::Value* RootVal,
-            ValueVectorTy& AllVals,
-            BlockCoalescing* theBC);
-        void postProcessing();
+  void setLifeTimeStartPos(llvm::Value *RootVal, ValueVectorTy &AllVals, BlockCoalescing *theBC);
+  void postProcessing();
 
-        // Return true if this instruction can be converted to an alias
-        bool canBeAlias(llvm::CastInst* I);
+  void sortAliasResult();
 
-        // If V has been payload-coalesced, return true.
-        bool hasBeenPayloadCoalesced(llvm::Value* V) {
-            return (m_coalescingEngine->GetValueCCTupleMapping(V) != nullptr);
-        }
+  // Return true if this instruction can be converted to an alias
+  bool canBeAlias(llvm::CastInst *I);
 
-        void mergeVariables(llvm::Function* F);
-        void InsertElementAliasing(llvm::Function* F);
+  // If V has been payload-coalesced, return true.
+  bool hasBeenPayloadCoalesced(llvm::Value *V) { return (m_coalescingEngine->GetValueCCTupleMapping(V) != nullptr); }
 
-        llvm::Value* traceAliasValue(llvm::Value* V);
-        bool getElementValue(
-            llvm::InsertElementInst* IEI, int& IEI_ix,
-            llvm::Value*& S,
-            llvm::Value*& V, int& V_ix);
-        bool getAllInsEltsIfAvailable(
-            llvm::InsertElementInst* FirstIEI,
-            VecInsEltInfoTy& AllIEIs);
+  void mergeVariables(llvm::Function *F);
+  void InsertElementAliasing(llvm::Function *F);
 
-        bool processExtractFrom(VecInsEltInfoTy& AllIEIs);
-        bool processInsertTo(VecInsEltInfoTy& AllIEIs);
+  llvm::Value *traceAliasValue(llvm::Value *V);
+  bool getElementValue(llvm::InsertElementInst *IEI, int &IEI_ix, llvm::Value *&S, llvm::Value *&V, int &V_ix);
+  bool getAllInsEltsIfAvailable(llvm::InsertElementInst *FirstIEI, VecInsEltInfoTy &AllIEIs, bool OnlySameBB = false);
 
-        // Check if sub can be aliased to Base[Base_ix:size(sub)-1]
-        bool aliasInterfere(llvm::Value* Sub, llvm::Value* Base, int Base_ix);
+  bool processExtractFrom(VecInsEltInfoTy &AllIEIs);
+  bool processInsertTo(llvm::BasicBlock *BB, VecInsEltInfoTy &AllIEIs);
 
-        // DCC: DeSSA congruent class
-        // If any of V's DCC is an aliaser, return true.
-        bool hasAnyOfDCCAsAliaser(llvm::Value* V) const;
-        bool hasAnotherInDCCAsAliasee(llvm::Value* V) const;
-        bool isAliased(llvm::Value* V) const;
+  // Check if sub can be aliased to BaseVec[Base_ix:size(sub)-1]
+  bool aliasInterfere(llvm::Value *Sub, llvm::Value *BaseVec, int Base_ix);
 
-        // Returns true for the following pattern:
-        //   a = extractElement <vectorType> EEI_Vec, <constant EEI_ix>
-        //   b = insertElement  <vectorType> V1,  E,  <constant IEI_ix>
-        // where EEI_ix and IEI_ix are constants; Return false otherwise.
-        bool getVectorIndicesIfConstant(
-            llvm::InsertElementInst* IEI,
-            int& IEI_ix,
-            llvm::Value*& EEI_Vec,
-            int& EEI_ix);
+  bool isLoopCarried(llvm::Value *V) const;
 
+  // DCC: DeSSA congruent class
+  // If any value of V's DCC is an aliaser, return true.
+  bool hasAnyDCCAsAliaser(llvm::Value *V) const;
+  // If another value of V's DCC(not V itself) is an aliasee, return true.
+  bool hasAnotherDCCAsAliasee(llvm::Value *V) const;
+  bool isAliased(llvm::Value *V) const;
+  bool isAliaser(llvm::Value *V) const;
 
-        CodeGenContext* m_pCtx;
-        WIAnalysis* m_WIA;
-        LiveVars* m_LV;
-        DeSSA* m_DeSSA;
-        CodeGenPatternMatch* m_PatternMatch;
-        CoalescingEngine* m_coalescingEngine;
-        llvm::DominatorTree* m_DT;
-        const llvm::DataLayout* m_DL;
+  // VectorAlias bit fields: [1:0] sub-vector aliasing, [3:2] extractElement
+  // aliasing, [5:4] lifetime-start. Within each field, 1 = isolated values
+  // only, 2 = isolated and non-isolated.
+  uint16_t subVecAliasLevel() const { return m_VectorAliasControl & 0x3; }
+  uint16_t extractEltAliasLevel() const { return (m_VectorAliasControl >> 2) & 0x3; }
+  uint16_t lifeTimeLevel() const { return (m_VectorAliasControl >> 4) & 0x3; }
 
-        llvm::BumpPtrAllocator Allocator;
+  // For alias(S, B), each participating value is classified into one of
+  // three states.
+  enum class AState {
+    SKIP,  // this value must not be aliased
+    OK,    // aliasing is allowed if the other is target
+    TARGET // aliasing is allowed if the other is not SKIP
+  };
+  bool isExtractMaskCandidate(llvm::Value *V) const;
+  AState getCandidateStateUse(llvm::Value *V) const;
+  AState getCandidateStateDef(llvm::Value *V) const;
 
-        /// Current Function; set on entry to runOnFunction
-        /// and unset on exit to runOnFunction
-        llvm::Function* m_F;
+  static bool aliasOkay(AState S0, AState S1, AState S2) {
+    const bool AnyTarget = (S0 == AState::TARGET || S1 == AState::TARGET || S2 == AState::TARGET);
+    const bool AnySkip = (S0 == AState::SKIP || S1 == AState::SKIP || S2 == AState::SKIP);
+    return AnyTarget && !AnySkip;
+  }
+  static bool aliasSkip(AState S0, AState S1, AState S2) {
+    return S0 == AState::SKIP || S1 == AState::SKIP || S2 == AState::SKIP;
+  }
+  bool isExtractFromProfitable(const VecInsEltInfoTy &AllIEIs, llvm::Value *BaseVec) const;
+  bool isLiveRangeCovered(llvm::Value *SubFinalDef, llvm::Value *Sub, llvm::Value *Base) const;
+  bool checkSubAlign(e_alignment &BaseAlign, llvm::Value *Subvec, llvm::Value *Basevec, int Base_ix);
 
-        // The register pressure estimator (optional).
-        RegisterEstimator* m_RPE;
+  CodeGenContext *m_pCtx;
+  int16_t m_VectorAliasControl = 0;
+  WIAnalysis *m_WIA;
+  DeSSA *m_DeSSA;
+  CodeGenPatternMatch *m_PatternMatch;
+  CoalescingEngine *m_coalescingEngine;
+  llvm::DominatorTree *m_DT = nullptr;
+  const llvm::DataLayout *m_DL = nullptr;
 
-        // Results may be cached at kernel level or basic block level. Use the
-        // following enum to indicate cached flag status.
-        enum class Status : int8_t {
-            Undef = -1,
-            False = 0,
-            True = 1
-        };
+  llvm::SpecificBumpPtrAllocator<SBaseVecDesc> BaseVecAllocator;
+  llvm::BumpPtrAllocator SubVecAllocator;
 
-        // Per SIMD-compilation constant. Each compilation needs to initialize the
-        // SIMD mode.
-        uint16_t m_SimdSize;
+  /// Current Function; set on entry to runOnFunction
+  /// and unset on exit to runOnFunction
+  llvm::Function *m_F = nullptr;
 
-        // When this function has low register pressure, reuse can be applied
-        // aggressively without checking each individual def-use pair.
-        Status m_IsFunctionPressureLow;
+  // The register pressure estimator (optional).
+  RegisterEstimator *m_RPE;
 
-        // When this block has low register pressure, reuse can be applied
-        // aggressively without checking each individual def-use pair.
-        Status m_IsBlockPressureLow;
+  // Results may be cached at kernel level or basic block level. Use the
+  // following enum to indicate cached flag status.
+  enum class Status : int8_t { Undef = -1, False = 0, True = 1 };
 
-        // Temporaries under VATemp
-        // if a value V is in a dessa CC and V is aliased,
-        // add <V's root, V> into the map.  This is a quick
-        // way to check if any of values in a dessa CC has
-        // been aliased (either aliaser or aliasee)
-        Val2ValMapTy m_root2AliasMap;
-    };
+  // Per SIMD-compilation constant. Each compilation needs to initialize the
+  // SIMD mode.
+  uint16_t m_SimdSize;
 
-    llvm::FunctionPass* createVariableReuseAnalysisPass();
+  // When this function has low register pressure, reuse can be applied
+  // aggressively without checking each individual def-use pair.
+  Status m_IsFunctionPressureLow;
+
+  // When this block has low register pressure, reuse can be applied
+  // aggressively without checking each individual def-use pair.
+  Status m_IsBlockPressureLow;
+
+  // For vector alising on non-isolated values (under VectorAlias >= 2).
+  // If a value V is in a dessa CC (not isolated) and V is aliased, add
+  // <V's root, V> into the map.  This is a quick check to see if any
+  // value in a dessa CC has been aliased (either aliaser or aliasee)
+  Val2ValMapTy m_root2AliasMap;
+
+  // Max size of BB for which scalar aliasing will apply.
+  // Scalar aliasing will skip for BBs beyond this threshold
+  const size_t m_BBSizeThreshold;
+
+  // For vector aliasing heuristic to prevent possible high-reg pressure
+  bool skipScalarAliaser(llvm::BasicBlock *BB, llvm::Value *V) const;
+};
+
+llvm::FunctionPass *createVariableReuseAnalysisPass();
+
+//
+// Helper functions shared by VariableReuseAnalysis and CShader (EmitVISA)
+//
+
+// Return true if V's variable layout is decided by DeSSA, payload coalescing or
+// VRA. Null analyses are skipped.
+// IgnoreDeSSAAliases: a DeSSA alias alone (e.g. bitcast of V) does not count.
+// Other checks still apply.
+bool isCoalescedValue(llvm::Value *V, DeSSA *DS, CoalescingEngine *CE, VariableReuseAnalysis *VRA,
+                      bool IgnoreDeSSAAliases = false);
+
+// Return true if EmitVISA can emit EEI as an alias of its vector operand. VRA will skip such
+// extracts.
+bool canEmitExtractAsAlias(llvm::ExtractElementInst *EEI, DeSSA *DS, CoalescingEngine *CE, VariableReuseAnalysis *VRA,
+                           WIAnalysis *WIA);
 
 } // namespace IGC

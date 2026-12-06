@@ -1,127 +1,252 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
 #pragma once
-#include "Compiler/CISACodeGen/ShaderCodeGen.hpp"
+#include "Compiler/CISACodeGen/ComputeShaderBase.hpp"
+#include "Compiler/CISACodeGen/OpenCLOptions.hpp"
 
-namespace IGC
-{
-    class KernelArg;
-}
+namespace IGC {
+class KernelArg;
+class KernelArgs;
+} // namespace IGC
 
-namespace IGC
-{
+namespace IGC {
+class OpenCLProgramContext : public CodeGenContext {
+public:
+  // output: shader information
+  iOpenCL::CGen8OpenCLProgram m_programOutput;
+  SOpenCLProgramInfo m_programInfo;
+  const InternalOptions m_InternalOptions;
+  const Options m_Options;
+  bool isSpirV;
+  float m_ProfilingTimerResolution = 0.0f;
+  bool m_ShouldUseNonCoherentStatelessBTI;
+  uint32_t m_numUAVs = 0;
 
-    class COpenCLKernel : public CShader
-    {
-    public:
-        friend class CShaderProgram;
-        COpenCLKernel(const OpenCLProgramContext* ctx, llvm::Function*, CShaderProgram* pProgram);
-        ~COpenCLKernel();
+private:
+  // To minimize negative performance implications caused by a dynamic generic address
+  // space resolution, private memory can be allocated in the same address space as
+  // global memory. It gives a possibility to treat private memory operations as global
+  // memory operations, so there is no necessity to distinguish between them.
+  // However, when a module uses `to_global` or `to_private` OpenCL builtins, differentiating
+  // between private and global pointer is necessary to preserve conformity.
+  // Below flag is set to true when IGC detects that any of these builtins is called in
+  // a module and could not be resolved statically at compile time.
+  bool m_mustDistinguishBetweenPrivateAndGlobalPtr = false;
 
-        virtual void PreCompile();
-        virtual void AllocatePayload();
-        virtual void ParseShaderSpecificOpcode(llvm::Instruction* inst);
-        virtual void ExtractGlobalVariables() {}
+public:
+  // Additional text visaasm to link.
+  std::vector<const char *> m_VISAAsmToLink;
+  // Functions that are forced to be direct calls.
+  std::unordered_set<std::string> m_DirectCallFunctions;
+  SComputeShaderWalkOrder m_walkOrderStruct;
 
-        bool        hasReadWriteImage(llvm::Function& F);
-        bool        CompileSIMDSize(SIMDMode simdMode, EmitPass& EP, llvm::Function& F);
-        SIMDStatus  checkSIMDCompileConds(SIMDMode simdMode, EmitPass& EP, llvm::Function& F);
+  OpenCLProgramContext(const COCLBTILayout &btiLayout, const CPlatform &platform,
+                       const TC::STB_TranslateInputArgs *pInputArgs, const CDriverInfo &driverInfo,
+                       LLVMContextWrapper *llvmContext = nullptr, bool shouldUseNonCoherentStatelessBTI = false,
+                       const bool createResourceDimTypes = true)
+      : CodeGenContext(ShaderType::OPENCL_SHADER, btiLayout, platform, driverInfo, createResourceDimTypes, llvmContext),
+        m_programOutput(platform.getPlatformInfo(), *this), m_InternalOptions(pInputArgs), m_Options(pInputArgs),
+        isSpirV(false), m_ShouldUseNonCoherentStatelessBTI(shouldUseNonCoherentStatelessBTI) {
+    if (pInputArgs && pInputArgs->pVISAAsmToLinkArray) {
+      for (uint32_t i = 0; i < pInputArgs->NumVISAAsmsToLink; ++i) {
+        m_VISAAsmToLink.push_back(pInputArgs->pVISAAsmToLinkArray[i]);
+      }
+    }
+    if (pInputArgs && pInputArgs->pDirectCallFunctions) {
+      for (uint32_t i = 0; i < pInputArgs->NumDirectCallFunctions; ++i) {
+        m_DirectCallFunctions.insert(pInputArgs->pDirectCallFunctions[i]);
+      }
+    }
 
-        void        FillKernel();
+    if ((m_InternalOptions.Intel512GRFPerThread || m_Options.Intel512GRFPerThread) &&
+        !platform.supports512GRFPerThread()) {
+      EmitError("512-grf-per-thread option is not supported on this platform", NoIRContext);
+    }
+  }
 
-        // Recomputes the binding table layout according to the present kernel args
-        void RecomputeBTLayout();
+  bool isSPIRV() const;
+  void setAsSPIRV();
+  float getProfilingTimerResolution();
+  uint32_t getNumGRFPerThread(bool ReturnDefault = true, const llvm::Function *F = nullptr) override;
+  int32_t getRequestedNumGRF(const llvm::Function *F) const;
+  int32_t getNumGRFForRequestedThreads(const llvm::Function *F) const override;
+  bool kernelQualifiesFor512(bool hasDPAS, SIMDMode simd, const llvm::Function *F) const;
+  int32_t getNumThreadsPerEU() const override;
+  uint32_t getExpGRFSize() const override;
+  bool forceGlobalMemoryAllocation() const override;
+  bool allocatePrivateAsGlobalBuffer() const override;
+  bool noLocalToGenericOptionEnabled() const override;
+  bool mustDistinguishBetweenPrivateAndGlobalPtr() const override;
+  void setDistinguishBetweenPrivateAndGlobalPtr(bool);
+  bool enableTakeGlobalAddress() const override;
+  int16_t getVectorCoalescingControl(bool HasCalls = false) const override;
+  uint32_t getPrivateMemoryMinimalSizePerThread() const override;
+  uint32_t getIntelScratchSpacePrivateMemoryMinimalSizePerThread() const override;
+  bool isBufferBoundsChecking() const override;
+  void failOnSpills();
+  bool needsDivergentBarrierHandling() const;
+  unsigned GetSlmSizePerSubslice();
+  float GetSpillThreshold(SIMDMode dispatchSize);
+  bool isAutoGRFSelectionEnabled(const llvm::Function *F = nullptr) const override;
+  uint64_t getMinimumValidAddress() const override;
 
-        // Set m_HasTID to true if TID functions were found
-        void SetHasTID();
+  void clearBeforeRetry() { m_programOutput.clearBeforeRetry(); }
 
-        // Set m_HasGlobalSize to true if TID functions were found
-        void SetHasGlobalSize();
+private:
+  llvm::DenseMap<llvm::Function *, std::string> m_hashes_per_kernel;
+};
 
-        bool HasFullDispatchMask();
+class COpenCLKernel : public CComputeShaderBase {
+public:
+  friend class CShaderProgram;
+  COpenCLKernel(OpenCLProgramContext *ctx, llvm::Function *, CShaderProgram *pProgram);
+  ~COpenCLKernel();
+  COpenCLKernel(const COpenCLKernel &) = delete;
+  COpenCLKernel &operator=(const COpenCLKernel &) = delete;
 
-        // Returns the immediate value mapped to GlobalVariable c.
-        // (GlobalVariables represent the pointer to the global,
-        // which is a compile-time constant)
-        virtual unsigned int GetGlobalMappingValue(llvm::Value* c);
-        virtual CVariable* GetGlobalMapping(llvm::Value* c);
+  void PreCompile() override;
+  void AllocatePayload() override;
+  void ParseShaderSpecificOpcode(llvm::Instruction *inst) override;
+  void ExtractGlobalVariables() override {}
 
-        const SOpenCLKernelInfo& getKernelInfo() const { return m_kernelInfo; }
+  bool hasReadWriteImage(llvm::Function &F) override;
+  bool CompileSIMDSize(SIMDMode simdMode, EmitPass &EP, llvm::Function &F) override;
 
-    public:
-        SOpenCLProgramInfo* m_programInfo;
-        SOpenCLKernelInfo m_kernelInfo;
+  SIMDStatus checkSIMDCompileConds(SIMDMode simdMode, EmitPass &EP, llvm::Function &F, bool hasSyncRTCalls);
+  SIMDStatus checkSIMDCompileCondsForMin16(SIMDMode simdMode, EmitPass &EP, llvm::Function &F, bool hasSyncRTCalls);
 
-        unsigned int m_perWIStatelessPrivateMemSize;
+  bool IsRegularGRFRequested() override;
+  bool IsLargeGRFRequested() override;
+  int getAnnotatedNumThreads() override;
+  void FillKernel(SIMDMode simdMode);
 
-        bool        GetDisableMidThreadPreemption() const { return m_disableMidThreadPreemption; }
-        void        SetDisableMidthreadPreemption() { m_disableMidThreadPreemption = true; }
+  // Recomputes the binding table layout according to the present kernel args
+  void RecomputeBTLayout();
 
-    protected:
-        // Creates appropriate annotation based on the kernel arg
-        void CreateAnnotations(IGC::KernelArg* kernelArg, uint payloadPosition);
+  bool HasFullDispatchMask() override;
 
-        // Creates annotations for inline sampler_t objects
-        void CreateInlineSamplerAnnotations();
+  // Returns the immediate value mapped to GlobalVariable c.
+  // (GlobalVariables represent the pointer to the global,
+  // which is a compile-time constant)
+  unsigned int GetSLMMappingValue(llvm::Value *c) override;
+  CVariable *GetSLMMapping(llvm::Value *c) override;
 
-        // Creates annotations for kernel argument information (kernel reflection)
-        void CreateKernelArgInfo();
+  const SOpenCLKernelInfo &getKernelInfo() const { return m_kernelInfo; }
+  // Offset of a pulled kernel argument in cross-thread data in memory
+  uint getPulledArgMemOffset(uint argNo) const;
 
-        // Creates annotations for kernel attribution information (kernel reflection)
-        void CreateKernelAttributeInfo();
-        std::string getVecTypeHintString(IGC::IGCMD::VectorTypeHintMetaDataHandle& vecTypeHintInfo);
-        std::string getThreadGroupSizeString(IGC::IGCMD::ThreadGroupSizeMetaDataHandle& threadGroupSize, bool isHint);
-        std::string getSubGroupSizeString(IGC::IGCMD::SubGroupSizeMetaDataHandle& subGroupSize);
-        std::string getWorkgroupWalkOrderString(const IGC::WorkGroupWalkOrderMD& workgroupWalkOrder);
-        // Create annotation for printf strings.
-        void CreatePrintfStringAnnotations();
+  static bool IsValidShader(COpenCLKernel *shader);
+  static bool IsVisaCompiledSuccessfullyForShader(COpenCLKernel *shader);
+  static bool IsVisaCompileStatusFailureForShader(COpenCLKernel *shader);
 
-        // Load from MD and return the resource information for argument number argNo
-        SOpenCLKernelInfo::SResourceInfo getResourceInfo(int argNo);
+  GenericShaderState m_State;
 
-        // Load from MD and return the resource extension information for argument number argNo
-        ResourceExtensionTypeEnum getExtensionInfo(int argNo);
+public:
+  SOpenCLProgramInfo *m_programInfo;
+  SOpenCLKernelInfo m_kernelInfo;
+  SOpenCLKernelCostExpInfo m_kernelCostexpInfo;
 
-        // Resolve the binding table index for resource resInfo (using the BTL)
-        unsigned int getBTI(SOpenCLKernelInfo::SResourceInfo& resInfo);
+  unsigned int m_perWIStatelessPrivateMemSize;
 
-        // Find the sum of inline local sizes used by this kernel
-        unsigned int getSumFixedTGSMSizes(llvm::Function* F);
+  bool GetDisableMidThreadPreemption() const { return m_disableMidThreadPreemption; }
+  void SetDisableMidthreadPreemption() { m_disableMidThreadPreemption = true; }
+  bool passNOSInlineData() override;
+  bool loadThreadPayload() override;
 
-        bool m_HasTID;
-        bool m_HasGlobalSize;
-        bool m_disableMidThreadPreemption;
+protected:
+  // keep track of the pointer arguments' addrspace and access_type for
+  // setting the correct attributes to their corresponding bindless offset arguments
+  typedef std::tuple<zebin::PreDefinedAttrGetter::ArgAddrSpace, zebin::PreDefinedAttrGetter::ArgAccessType,
+                     zebin::PreDefinedAttrGetter::ArgType>
+      PtrArgAttrType;
+  typedef std::map<uint32_t, PtrArgAttrType> PtrArgsAttrMapType;
 
-        // Maps GlobalVariables representing local address-space pointers
-        // to their offsets in SLM.
-        std::map<llvm::Value*, unsigned int> m_localOffsetsMap;
+protected:
+  // Fill SOpenCLKernelInfo::m_zePayloadArgs
+  // Return true: if the argument is supported in ZEBinary and it's created successfully
+  // Return false: if the argument cannot be supported by ZEBinary
+  bool CreateZEPayloadArguments(IGC::KernelArg *kernelArg, uint payloadPosition, PtrArgsAttrMapType &ptrArgsAttrMap);
 
-        OpenCLProgramContext* m_Context;
+  // Creates zeinfo payload arguments for pulled kernel arguments after all pushed ones.
+  // inlinePayloadSize: bytes of the payload passed in inline data (0 if inline data is not used)
+  void AllocatePulledArgs(llvm::SmallVectorImpl<KernelArg> &pulledArgs, uint inlinePayloadSize,
+                          PtrArgsAttrMapType &ptrArgsAttrMap);
 
-        void ClearKernelInfo();
-    };
+  // Fill SOpenCLKernelInfo::m_zeUserAttribute for ZEBinary
+  void FillZEUserAttributes(IGC::IGCMD::FunctionInfoMetaDataHandle &funcInfoMD);
 
-}
+  // Fill SOpenCLKernelInfo::m_zeKernelArgInfo for ZEBinary
+  void FillZEKernelArgInfo();
+
+  // a helper function to get image type from kernelArg
+  iOpenCL::IMAGE_MEMORY_OBJECT_TYPE getImageTypeFromKernelArg(const KernelArg &kernelArg);
+
+  // a helper function to get sampler type from kernelArg
+  iOpenCL::SAMPLER_OBJECT_TYPE getSamplerTypeFromKernelArg(const KernelArg &kernelArg);
+
+  // Creates annotations for inline sampler_t objects
+  void CreateZEInlineSamplerAnnotations();
+
+  // Load from MD and return the resource information for argument number argNo
+  SOpenCLKernelInfo::SResourceInfo getResourceInfo(int argNo);
+
+  // Load from MD and return the resource extension information for argument number argNo
+  ResourceExtensionTypeEnum getExtensionInfo(int argNo);
+
+  // Resolve the binding table index for resource resInfo (using the BTL)
+  unsigned int getBTI(SOpenCLKernelInfo::SResourceInfo &resInfo);
+
+  // Find the sum of inline local sizes used by this kernel
+  unsigned int getSumFixedTGSMSizes(llvm::Function *F);
+
+  bool m_HasTID;
+  bool m_HasGlobalSize;
+  bool m_disableMidThreadPreemption;
+  bool m_largeGRFRequested;
+  bool m_regularGRFRequested;
+  int m_annotatedNumThreads;
+
+  // Maps GlobalVariables representing local address-space pointers
+  // to their offsets in SLM.
+  std::map<llvm::Value *, unsigned int> m_localOffsetsMap;
+
+  // Pulled kernel argument number -> offset in cross-thread data in memory
+  llvm::DenseMap<uint, uint> m_pulledArgMemOffsets;
+
+  OpenCLProgramContext *m_Context;
+
+private:
+  WorkGroupWalkOrderMD getWorkGroupWalkOrder();
+  void tryHWGenerateLocalIDs();
+  // helper functions for collecting kernel argument info
+  // Format the strings the way the OpenCL runtime expects them
+  std::string getKernelArgTypeName(const FunctionMetaData &funcMD, uint argIndex) const;
+  std::string getKernelArgTypeQualifier(const FunctionMetaData &funcMD, uint argIndex) const;
+  std::string getKernelArgAddressQualifier(const FunctionMetaData &funcMD, uint argIndex) const;
+  std::string getKernelArgAccessQualifier(const FunctionMetaData &funcMD, uint argIndex) const;
+  // Helper function to get SIMD size specified in intel_reqd_sub_group_size attribute
+  uint32_t getReqdSubGroupSize(llvm::Function &F) const;
+  // Effective required SIMD size with its origin.
+  struct SIMDSizeRequirement {
+    uint32_t Size = 0;
+    llvm::StringRef SourceName;
+    explicit operator bool() const { return Size != 0; }
+  };
+  // Returns the effective required SIMD size, considering both intel_reqd_sub_group_size
+  // attribute and forcedSIMDSize from compute shader info.
+  SIMDSizeRequirement getEffectiveRequiredSIMDSize(llvm::Function &F) const;
+  uint32_t getMaxPressure(llvm::Function &F, unsigned int SIMD) const;
+  uint32_t getMaxPressureForSIMD(llvm::Function &F, unsigned SimdLanes) const;
+  bool isUnusedArg(KernelArg &arg) const;
+  bool canSkipScratchPointer(KernelArgs &args) const;
+  void setOCLThreadPayloadLocalIDs(KernelArgs &args);
+};
+
+void CodeGen(OpenCLProgramContext *ctx);
+} // namespace IGC

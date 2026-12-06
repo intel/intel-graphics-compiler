@@ -1,28 +1,10 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+============================= end_copyright_notice ===========================*/
 
 #include "Compiler/Optimizer/OpenCLPasses/WGFuncs/WGFuncResolution.hpp"
 #include "Compiler/IGCPassSupport.h"
@@ -30,6 +12,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/IR/Module.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/Instructions.h"
 #include "GenISAIntrinsics/GenIntrinsics.h"
 
 using namespace llvm;
@@ -40,48 +23,51 @@ using namespace IGC;
 #define PASS_DESCRIPTION "Resolve WG built-in"
 #define PASS_CFG_ONLY false
 #define PASS_ANALYSIS false
-IGC_INITIALIZE_PASS_BEGIN(WGFuncResolution, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
-IGC_INITIALIZE_PASS_END(WGFuncResolution, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
+IGC_INITIALIZE_PASS_BEGIN(WGFuncResolutionLPM, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
+IGC_INITIALIZE_PASS_END(WGFuncResolutionLPM, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
 
-char WGFuncResolution::ID = 0;
+char WGFuncResolutionLPM::ID = 0;
 
-WGFuncResolution::WGFuncResolution() : ModulePass(ID)
-{
-    initializeWGFuncResolutionPass(*PassRegistry::getPassRegistry());
+WGFuncResolutionLPM::WGFuncResolutionLPM() : ModulePass(ID) {
+  initializeWGFuncResolutionLPMPass(*PassRegistry::getPassRegistry());
 }
 
-bool WGFuncResolution::runOnModule(Module& M)
-{
-    m_changed = false;
-    m_pModule = &M;
+bool WGFuncResolution::run(Module &M) {
+  m_changed = false;
+  m_pModule = &M;
 
-    visit(M);
+  visit(M);
 
-    return m_changed;
+  return m_changed;
 }
 
-void WGFuncResolution::visitCallInst(CallInst& callInst)
-{
-    Function* pCalledFunc = callInst.getCalledFunction();
-    if (!pCalledFunc)
-    {
-        // Indirect call
-        return;
-    }
-    StringRef funcName = pCalledFunc->getName();
-    if (funcName.startswith("__builtin_IB_work_group_any"))
-    {
-        SmallVector<Value*, 1> args;
+void WGFuncResolution::visitCallInst(CallInst &callInst) {
+  Function *pCalledFunc = callInst.getCalledFunction();
+  if (!pCalledFunc) {
+    // Indirect call
+    return;
+  }
+  StringRef funcName = pCalledFunc->getName();
+  if (IGCLLVM::starts_with(funcName, "__builtin_IB_work_group_any")) {
+    SmallVector<Value *, 1> args;
 
-        args.push_back(callInst.getOperand(0));
+    args.push_back(callInst.getOperand(0));
 
-        Function* isaIntrinFunc = GenISAIntrinsic::getDeclaration(m_pModule, GenISAIntrinsic::GenISA_WorkGroupAny);
-        CallInst* isaIntrinCall = CallInst::Create(isaIntrinFunc, args, callInst.getName(), &callInst);
+    Function *isaIntrinFunc = GenISAIntrinsic::getDeclaration(m_pModule, GenISAIntrinsic::GenISA_WorkGroupAny);
+    CallInst *isaIntrinCall =
+        CallInst::Create(isaIntrinFunc, args, callInst.getName(), IGCLLVM::insertPosition(&callInst));
 
-        isaIntrinCall->setDebugLoc(callInst.getDebugLoc());
+    isaIntrinCall->setDebugLoc(callInst.getDebugLoc());
 
-        callInst.replaceAllUsesWith(isaIntrinCall);
-        callInst.eraseFromParent();
-        m_changed = true;
-    }
+    callInst.replaceAllUsesWith(isaIntrinCall);
+    callInst.eraseFromParent();
+    m_changed = true;
+  }
 }
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses WGFuncResolutionNPM::run(Module &M, ModuleAnalysisManager &AM) {
+  bool changed = WGFuncResolution().run(M);
+  return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+}
+#endif // LLVM_VERSION_MAJOR >= 16

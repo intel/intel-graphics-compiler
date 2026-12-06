@@ -1,74 +1,70 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
 #pragma once
 
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/Pass.h>
 #include <llvm/IR/InstVisitor.h>
+#include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
 
-namespace IGC
-{
-    // A pass that walks over call instructions and replaces all __builtin_IB_work_group
-    // with corresponding GenISA intrinsics.
-    //
-    class WGFuncResolution : public llvm::ModulePass, public llvm::InstVisitor<WGFuncResolution>
-    {
-    public:
-        // Pass identification, replacement for typeid
-        static char ID;
+namespace IGC {
+// A pass that walks over call instructions and replaces all __builtin_IB_work_group
+// with corresponding GenISA intrinsics.
+//
+// Shared implementation. Holds the logic and is used by both the legacy and the
+// new-pass-manager wrappers below; it is not itself an llvm::Pass.
+class WGFuncResolution : public llvm::InstVisitor<WGFuncResolution> {
+public:
+  WGFuncResolution() {}
+  ~WGFuncResolution() {}
 
-        /// @brief  Constructor
-        WGFuncResolution();
+  /// @brief  Provides name of pass
+  static llvm::StringRef getPassName() { return "WGFuncResolution"; }
 
-        /// @brief  Destructor
-        ~WGFuncResolution() {}
+  // Entry point of the pass.
+  bool run(llvm::Module &M);
 
-        /// @brief  Provides name of pass
-        virtual llvm::StringRef getPassName() const override
-        {
-            return "WGFuncResolution";
-        }
+  // Call instructions visitor.
+  void visitCallInst(llvm::CallInst &callInst);
 
-        virtual void getAnalysisUsage(llvm::AnalysisUsage& AU) const override
-        {
-            AU.setPreservesCFG();
-        }
+private:
+  llvm::Module *m_pModule = nullptr;
 
-        // Entry point of the pass.
-        virtual bool runOnModule(llvm::Module& M) override;
+  /// @brief  Indicates if the pass changed the processed function
+  bool m_changed{};
+};
 
-        // Call instructions visitor.
-        void visitCallInst(llvm::CallInst& callInst);
+// Legacy Pass Manager wrapper.
+class WGFuncResolutionLPM : public llvm::ModulePass {
+public:
+  static char ID;
 
-    private:
-        llvm::Module* m_pModule;
+  WGFuncResolutionLPM();
+  ~WGFuncResolutionLPM() {}
 
-        /// @brief  Indicates if the pass changed the processed function
-        bool m_changed;
-    };
+  virtual llvm::StringRef getPassName() const override { return WGFuncResolution::getPassName(); }
+
+  virtual void getAnalysisUsage(llvm::AnalysisUsage &AU) const override { AU.setPreservesCFG(); }
+
+  virtual bool runOnModule(llvm::Module &M) override { return WGFuncResolution().run(M); }
+};
+
+#if LLVM_VERSION_MAJOR >= 16
+// New Pass Manager wrapper. name() returns the legacy pass argument so that
+// PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
+class WGFuncResolutionNPM : public llvm::PassInfoMixin<WGFuncResolutionNPM> {
+public:
+  llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
+  static llvm::StringRef name() { return "igc-wg-resolution"; }
+  static bool isRequired() { return true; }
+};
+#endif // LLVM_VERSION_MAJOR >= 16
 
 } // namespace IGC

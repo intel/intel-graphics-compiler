@@ -1,381 +1,536 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+#include "IGCBiF_Intrinsics_Lsc.h"
 
+#define LSC_PREFETCH(p, num_elements) __lsc_prefetch(p, sizeof(*p), num_elements)
 
-======================= end_copyright_notice ==================================*/
+// Mapping from OpenCL prefetch to LSC prefetch. OpenCL prefetch doesn't have
+// cache control options; default cache control options are used.
+INLINE void __lsc_prefetch(global void *p, int element_size, int num_elements) {
+  enum LSC_LDCC cacheOpt = BIF_FLAG_CTRL_GET(ForceL1Prefetch) ? LSC_LDCC_L1C_L3C : LSC_LDCC_L1UC_L3C;
 
-//Prefetch function
+  int size = element_size * num_elements;
 
-void __builtin_spirv_OpenCL_prefetch_p1i8_i32(const global uchar* p, uint num_elements)
-{
+  // If pointer is aligned, vector data type can be used and up to 32 bytes per work
+  // item can be fetched in single load message in SIMD16 mode. If pointer is not
+  // aligned, only scalar type can be used, limiting fetch to 8 bytes per work item
+  // in one load message.
+  bool aligned = (ulong)p % 4 == 0;
+
+  // Warning: out of bound L1 prefetch will generate page fault. When L1 prefetch is
+  // enabled, round down to not overfetch.
+  if (BIF_FLAG_CTRL_GET(ForceL1Prefetch)) {
+    // overfetch unsafe, round down
+    if (aligned) {
+      // aligned, can use vectors
+      if (size >= 32) {
+        __builtin_IB_lsc_prefetch_global_uint8(p, 0, cacheOpt);
+      } else if (size >= 16) {
+        __builtin_IB_lsc_prefetch_global_uint4(p, 0, cacheOpt);
+      } else if (size >= 12) {
+        __builtin_IB_lsc_prefetch_global_uint3(p, 0, cacheOpt);
+      } else if (size >= 8) {
+        __builtin_IB_lsc_prefetch_global_ulong(p, 0, cacheOpt);
+      } else if (size >= 4) {
+        __builtin_IB_lsc_prefetch_global_uint(p, 0, cacheOpt);
+      } else if (size >= 2) {
+        __builtin_IB_lsc_prefetch_global_ushort(p, 0, cacheOpt);
+      } else if (size >= 1) {
+        __builtin_IB_lsc_prefetch_global_uchar(p, 0, cacheOpt);
+      }
+    } else {
+      // unaligned, don't use vectors
+      if (size >= 16) {
+        __builtin_IB_lsc_prefetch_global_ulong(p, 0, cacheOpt);
+        __builtin_IB_lsc_prefetch_global_ulong((global ulong *)p + 1, 0, cacheOpt);
+      } else if (size >= 8) {
+        __builtin_IB_lsc_prefetch_global_ulong(p, 0, cacheOpt);
+      } else if (size >= 4) {
+        __builtin_IB_lsc_prefetch_global_uint(p, 0, cacheOpt);
+      } else if (size >= 2) {
+        __builtin_IB_lsc_prefetch_global_ushort(p, 0, cacheOpt);
+      } else if (size >= 1) {
+        __builtin_IB_lsc_prefetch_global_uchar(p, 0, cacheOpt);
+      }
+    }
+  } else {
+    // overfetch safe, round up
+    if (aligned) {
+      // aligned, can use vectors
+      if (size > 16) {
+        __builtin_IB_lsc_prefetch_global_uint8(p, 0, cacheOpt);
+      } else if (size > 12) {
+        __builtin_IB_lsc_prefetch_global_uint4(p, 0, cacheOpt);
+      } else if (size > 8) {
+        __builtin_IB_lsc_prefetch_global_uint3(p, 0, cacheOpt);
+      } else if (size > 4) {
+        __builtin_IB_lsc_prefetch_global_ulong(p, 0, cacheOpt);
+      } else if (size > 2) {
+        __builtin_IB_lsc_prefetch_global_uint(p, 0, cacheOpt);
+      } else if (size > 1) {
+        __builtin_IB_lsc_prefetch_global_ushort(p, 0, cacheOpt);
+      } else if (size == 1) {
+        __builtin_IB_lsc_prefetch_global_uchar(p, 0, cacheOpt);
+      }
+    } else {
+      // unaligned, don't use vectors
+      if (size > 8) {
+        __builtin_IB_lsc_prefetch_global_ulong(p, 0, cacheOpt);
+        __builtin_IB_lsc_prefetch_global_ulong((global ulong *)p + 1, 0, cacheOpt);
+      } else if (size > 4) {
+        __builtin_IB_lsc_prefetch_global_ulong(p, 0, cacheOpt);
+      } else if (size > 2) {
+        __builtin_IB_lsc_prefetch_global_uint(p, 0, cacheOpt);
+      } else if (size > 1) {
+        __builtin_IB_lsc_prefetch_global_ushort(p, 0, cacheOpt);
+      } else if (size == 1) {
+        __builtin_IB_lsc_prefetch_global_uchar(p, 0, cacheOpt);
+      }
+    }
+  }
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v2i8_i32(const global uchar2* p, uint num_elements)
-{
+// Mapping from OpenCL prefetch to LSC prefetch with exposed cache controls.
+INLINE void __lsc_prefetch_cache_controls(global void *p, int element_size, int num_elements, enum LSC_LDCC cache_opt) {
+  int size = element_size * num_elements;
+
+  // Assumptions:
+  // 1. Vector data type can be used only for i32/i64 types and only if
+  //    pointer is aligned. OpenCL defines alignment to the size of the
+  //    data type in bytes. Instead of checking alignment at runtime:
+  //      a. Assume i32/i64 types are aligned to 4 bytes.
+  //      b. Assume i8/i16 types are not aligned.
+  // 2. Assume overfetch is safe. For platforms generating page faults
+  //    on out of bounds prefetch, cache controls must be corrected
+  //    before calling builtin.
+
+  if (element_size % 4) {
+    // unaligned, don't use vectors
+    if (size > 8) {
+      __builtin_IB_lsc_prefetch_global_ulong(p, 0, cache_opt);
+      __builtin_IB_lsc_prefetch_global_ulong((global ulong *)p + 1, 0, cache_opt);
+    } else if (size > 4) {
+      __builtin_IB_lsc_prefetch_global_ulong(p, 0, cache_opt);
+    } else if (size > 2) {
+      __builtin_IB_lsc_prefetch_global_uint(p, 0, cache_opt);
+    } else if (size > 1) {
+      __builtin_IB_lsc_prefetch_global_ushort(p, 0, cache_opt);
+    } else if (size == 1) {
+      __builtin_IB_lsc_prefetch_global_uchar(p, 0, cache_opt);
+    }
+  } else {
+    // aligned, can use vectors
+    if (size > 16) {
+      __builtin_IB_lsc_prefetch_global_uint8(p, 0, cache_opt);
+    } else if (size > 12) {
+      __builtin_IB_lsc_prefetch_global_uint4(p, 0, cache_opt);
+    } else if (size > 8) {
+      __builtin_IB_lsc_prefetch_global_uint3(p, 0, cache_opt);
+    } else if (size > 4) {
+      __builtin_IB_lsc_prefetch_global_ulong(p, 0, cache_opt);
+    } else if (size > 2) {
+      __builtin_IB_lsc_prefetch_global_uint(p, 0, cache_opt);
+    } else if (size > 1) {
+      __builtin_IB_lsc_prefetch_global_ushort(p, 0, cache_opt);
+    } else if (size == 1) {
+      __builtin_IB_lsc_prefetch_global_uchar(p, 0, cache_opt);
+    }
+  }
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v3i8_i32(const global uchar3* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v4i8_i32(const global uchar4* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v8i8_i32(const global uchar8* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v16i8_i32(const global uchar16* p, uint num_elements)
-{
-}
-
-
-void __builtin_spirv_OpenCL_prefetch_p1i16_i32(const global ushort* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v2i16_i32(const global ushort2* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v3i16_i32(const global ushort3* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v4i16_i32(const global ushort4* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v8i16_i32(const global ushort8* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v16i16_i32(const global ushort16* p, uint num_elements)
-{
-}
-
-
-void __builtin_spirv_OpenCL_prefetch_p1i32_i32(const global uint* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v2i32_i32(const global uint2* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v3i32_i32(const global uint3* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v4i32_i32(const global uint4* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v8i32_i32(const global uint8* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v16i32_i32(const global uint16* p, uint num_elements)
-{
-}
-
-
-void __builtin_spirv_OpenCL_prefetch_p1i64_i32(const global ulong* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v2i64_i32(const global ulong2* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v3i64_i32(const global ulong3* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v4i64_i32(const global ulong4* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v8i64_i32(const global ulong8* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v16i64_i32(const global ulong16* p, uint num_elements)
-{
-}
-
-
-void __builtin_spirv_OpenCL_prefetch_p1f32_i32(const global float* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v2f32_i32(const global float2* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v3f32_i32(const global float3* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v4f32_i32(const global float4* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v8f32_i32(const global float8* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v16f32_i32(const global float16* p, uint num_elements)
-{
-}
-
-
-void __builtin_spirv_OpenCL_prefetch_p1f16_i32(const global half* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v2f16_i32(const global half2* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v3f16_i32(const global half3* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v4f16_i32(const global half4* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v8f16_i32(const global half8* p, uint num_elements)
-{
-}
-
-void __builtin_spirv_OpenCL_prefetch_p1v16f16_i32(const global half16* p, uint num_elements)
-{
-}
-
+// Prefetch function
 
 #if defined(cl_khr_fp64)
-void __builtin_spirv_OpenCL_prefetch_p1f64_i32(const global double* p, uint num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(global double *p, long num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH(p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v2f64_i32(const global double2* p, uint num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(global double2 *p, long num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH(p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v3f64_i32(const global double3* p, uint num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(global double3 *p, long num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH(p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v4f64_i32(const global double4* p, uint num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(global double4 *p, long num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH(p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v8f64_i32(const global double8* p, uint num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(global double8 *p, long num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH(p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v16f64_i32(const global double16* p, uint num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(global double16 *p, long num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH(p, 2 * num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 #endif // defined(cl_khr_fp64)
 
-
-void __builtin_spirv_OpenCL_prefetch_p1i8_i64(const global uchar* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global char *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global char *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v2i8_i64(const global uchar2* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global char2 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global char2 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v3i8_i64(const global uchar3* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global char3 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global char3 *)p, 3 * num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v4i8_i64(const global uchar4* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global char4 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global char4 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v8i8_i64(const global uchar8* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global char8 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global char8 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v16i8_i64(const global uchar16* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global char16 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global char16 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-
-void __builtin_spirv_OpenCL_prefetch_p1i16_i64(const global ushort* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global short *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global short *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v2i16_i64(const global ushort2* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global short2 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global short2 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v3i16_i64(const global ushort3* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global short3 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global short3 *)p, 3 * num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v4i16_i64(const global ushort4* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global short4 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global short4 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v8i16_i64(const global ushort8* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global short8 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global short8 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v16i16_i64(const global ushort16* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global short16 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global short16 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-
-void __builtin_spirv_OpenCL_prefetch_p1i32_i64(const global uint* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global int *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global int *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v2i32_i64(const global uint2* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global int2 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global int2 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v3i32_i64(const global uint3* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global int3 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global int3 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v4i32_i64(const global uint4* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global int4 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global int4 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v8i32_i64(const global uint8* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global int8 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global int8 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v16i32_i64(const global uint16* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global int16 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global int16 *)p, 2 * num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-
-void __builtin_spirv_OpenCL_prefetch_p1i64_i64(const global ulong* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global long *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global long *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v2i64_i64(const global ulong2* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global long2 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global long2 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v3i64_i64(const global ulong3* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global long3 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global long3 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v4i64_i64(const global ulong4* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global long4 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global long4 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v8i64_i64(const global ulong8* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global long8 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global long8 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v16i64_i64(const global ulong16* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global long16 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global long16 *)p, 2 * num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-
-void __builtin_spirv_OpenCL_prefetch_p1f32_i64(const global float* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global float *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global float *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v2f32_i64(const global float2* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global float2 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global float2 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v3f32_i64(const global float3* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global float3 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global float3 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v4f32_i64(const global float4* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global float4 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global float4 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v8f32_i64(const global float8* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global float8 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global float8 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v16f32_i64(const global float16* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global float16 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global float16 *)p, 2 * num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-
-void __builtin_spirv_OpenCL_prefetch_p1f16_i64(const global half* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global half *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global half *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v2f16_i64(const global half2* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global half2 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global half2 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v3f16_i64(const global half3* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global half3 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global half3 *)p, 3 * num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v4f16_i64(const global half4* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global half4 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global half4 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v8f16_i64(const global half8* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global half8 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global half8 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v16f16_i64(const global half16* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global half16 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global half16 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
-
 
 #if defined(cl_khr_fp64)
-void __builtin_spirv_OpenCL_prefetch_p1f64_i64(const global double* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global double *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global double *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v2f64_i64(const global double2* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global double2 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global double2 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v3f64_i64(const global double3* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global double3 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global double3 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v4f64_i64(const global double4* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global double4 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global double4 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v8f64_i64(const global double8* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global double8 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global double8 *)p, num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
 
-void __builtin_spirv_OpenCL_prefetch_p1v16f64_i64(const global double16* p, ulong num_elements)
-{
+void __attribute__((overloadable)) OPTNONE __spirv_ocl_prefetch(const global double16 *p, size_t num_elements) {
+#ifdef cl_intel_pvc_lsc_validation
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    LSC_PREFETCH((global double16 *)p, 2 * num_elements);
+  }
+#endif // cl_intel_pvc_lsc_validation
 }
+
 #endif // defined(cl_khr_fp64)
-

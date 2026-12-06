@@ -1,122 +1,126 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
 #pragma once
 
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/Pass.h>
+#include <llvm/ADT/MapVector.h>
 #include <llvm/IR/DataLayout.h>
 #include <llvm/IR/InstVisitor.h>
+#include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/Support/Alignment.h"
 
-namespace IGC
-{
+namespace IGC {
 
-    /// @brief  This pass correctly sets the alignment of all loads
-    ///         and stores according to OpenCL rules.
-    ///         It perform a data-flow analysis to keep track of the highest power
-    ///         of 2 that divides a value.
-    ///         This tracking is performed for integers and for pointers, and is
-    ///         based on the assumption that global variables and kernel arguments
-    ///         are always aligned on their data type.
-    ///         The result is an underapproximation of the actual alignment, so it
-    ///         is always safe.
-    class AlignmentAnalysis : public llvm::FunctionPass, public llvm::InstVisitor<AlignmentAnalysis, unsigned int>
-    {
-    public:
-        // Pass identification, replacement for typeid
-        static char ID;
+/// @brief  This pass correctly sets the alignment of all loads
+///         and stores according to OpenCL rules.
+///         It perform a data-flow analysis to keep track of the highest power
+///         of 2 that divides a value.
+///         This tracking is performed for integers and for pointers, and is
+///         based on the assumption that global variables and kernel arguments
+///         are always aligned on their data type.
+///         The result is an underapproximation of the actual alignment, so it
+///         is always safe.
+// Shared implementation. Holds the logic and is used by both the legacy and the
+// new-pass-manager wrappers below; it is not itself an llvm::Pass.
+class AlignmentAnalysis : public llvm::InstVisitor<AlignmentAnalysis, llvm::Align> {
+public:
+  AlignmentAnalysis() {}
+  ~AlignmentAnalysis() {}
 
-        /// @brief  Constructor
-        AlignmentAnalysis();
+  /// @brief  Provides name of pass
+  static llvm::StringRef getPassName() { return "AlignmentAnalysisPass"; }
 
-        /// @brief  Destructor
-        ~AlignmentAnalysis() {}
+  /// @brief  Main entry point.
+  bool run(llvm::Function &F);
 
-        /// @brief  Provides name of pass
-        virtual llvm::StringRef getPassName() const override
-        {
-            return "AlignmentAnalysisPass";
-        }
+  // @ brief Instruction visitors
+  llvm::Align visitInstruction(llvm::Instruction &I);
+  llvm::Align visitAllocaInst(llvm::AllocaInst &I);
+  llvm::Align visitIntToPtrInst(llvm::IntToPtrInst &I);
+  llvm::Align visitPtrToIntInst(llvm::PtrToIntInst &I);
+  llvm::Align visitSelectInst(llvm::SelectInst &I);
+  llvm::Align visitGetElementPtrInst(llvm::GetElementPtrInst &I);
+  llvm::Align visitPHINode(llvm::PHINode &I);
+  llvm::Align visitBitCastInst(llvm::BitCastInst &I);
+  llvm::Align visitAdd(llvm::BinaryOperator &I);
+  llvm::Align visitMul(llvm::BinaryOperator &I);
+  llvm::Align visitShl(llvm::BinaryOperator &I);
+  llvm::Align visitAnd(llvm::BinaryOperator &I);
+  llvm::Align visitTruncInst(llvm::TruncInst &I);
+  llvm::Align visitZExtInst(llvm::ZExtInst &I);
+  llvm::Align visitSExtInst(llvm::SExtInst &I);
+  llvm::Align visitCallInst(llvm::CallInst &I);
 
-        virtual void getAnalysisUsage(llvm::AnalysisUsage& AU) const override
-        {
-            AU.setPreservesCFG();
-        }
+  bool SetInstAlignment(llvm::Instruction &I);
+  bool SetInstAlignment(llvm::LoadInst &I);
+  bool SetInstAlignment(llvm::StoreInst &I);
+  bool SetInstAlignment(llvm::MemSetInst &I);
+  bool SetInstAlignment(llvm::MemCpyInst &I);
+  bool SetInstAlignment(llvm::MemMoveInst &I);
 
-        /// @brief  Main entry point.
-        virtual bool runOnFunction(llvm::Function& F) override;
+protected:
+  // Check if the function has OpenCL metadata that specifies the alignment of
+  // its arguments. If it does, set the LLVM alignment attribute of the
+  // arguments accordingly. This is helpful for passes like InferAlignment.
+  void setArgumentAlignmentBasedOnOptionalMetadata(llvm::Function &F);
 
-        // @ brief Instruction visitors
-        unsigned int visitInstruction(llvm::Instruction& I);
-        unsigned int visitAllocaInst(llvm::AllocaInst& I);
-        unsigned int visitIntToPtrInst(llvm::IntToPtrInst& I);
-        unsigned int visitPtrToIntInst(llvm::PtrToIntInst& I);
-        unsigned int visitSelectInst(llvm::SelectInst& I);
-        unsigned int visitGetElementPtrInst(llvm::GetElementPtrInst& I);
-        unsigned int visitPHINode(llvm::PHINode& I);
-        unsigned int visitBitCastInst(llvm::BitCastInst& I);
-        unsigned int visitAdd(llvm::BinaryOperator& I);
-        unsigned int visitMul(llvm::BinaryOperator& I);
-        unsigned int visitShl(llvm::BinaryOperator& I);
-        unsigned int visitAnd(llvm::BinaryOperator& I);
-        unsigned int visitTruncInst(llvm::TruncInst& I);
-        unsigned int visitZExtInst(llvm::ZExtInst& I);
-        unsigned int visitSExtInst(llvm::SExtInst& I);
-        unsigned int visitCallInst(llvm::CallInst& I);
+  /// @breif Evaluates the alignment of I based on its operands.
+  ///        For Load and Store instructions, also sets the alignment
+  ///        of the operation itself.
+  /// @param I The instruction to process
+  bool processInstruction(llvm::Instruction *I);
 
-        void SetInstAlignment(llvm::Instruction& I);
-        void SetInstAlignment(llvm::LoadInst& I);
-        void SetInstAlignment(llvm::StoreInst& I);
-        void SetInstAlignment(llvm::MemSetInst& I);
-        void SetInstAlignment(llvm::MemCpyInst& I);
-        void SetInstAlignment(llvm::MemMoveInst& I);
+  /// @brief Returns the alignment for V, if it is known.
+  ///        Otherwise, returns the maximum alignment.
+  /// @param V the value the alignment of which we're interested in
+  llvm::Align getAlignValue(llvm::Value *V) const;
 
-    protected:
-        /// @breif Evaluates the alignment of I based on its operands.
-        ///        For Load and Store instructions, also sets the alignment
-        ///        of the operation itself.
-        /// @param I The instruction to process
-        bool processInstruction(llvm::Instruction* I);
+  /// @brief Returns the alignment of a constant integer.
+  ///        This is normally 1 << ctz(C) (the highest power of 2 that divides C),
+  ///        except when C is 0, when it is the max alignment
+  llvm::Align getConstantAlignment(uint64_t C) const;
 
-        /// @brief Returns the alignment for V, if it is known.
-        ///        Otherwise, returns the maximum alignment.
-        /// @param V the value the alignment of which we're interested in
-        unsigned int getAlignValue(llvm::Value* V) const;
+  /// @brief This map stores the known alignment of every value.
+  llvm::MapVector<llvm::Value *, llvm::Align> m_alignmentMap;
 
-        /// @brief Returns the alignment of a constant integer.
-        ///        This is normally 1 << ctz(C) (the highest power of 2 that divides C),
-        ///        except when C is 0, when it is the max alignment
-        unsigned int getConstantAlignment(uint64_t C) const;
+  const llvm::DataLayout *m_DL = nullptr;
+};
 
-        /// @brief This map stores the known alignment of every value.
-        std::map<llvm::Value*, unsigned int> m_alignmentMap;
+// Legacy Pass Manager wrapper.
+class AlignmentAnalysisLPM : public llvm::FunctionPass {
+public:
+  static char ID;
 
-        static const unsigned int MinimumAlignment = 1;
+  AlignmentAnalysisLPM();
+  ~AlignmentAnalysisLPM() {}
 
-        const llvm::DataLayout* m_DL;
-    };
+  llvm::StringRef getPassName() const override { return AlignmentAnalysis::getPassName(); }
+
+  void getAnalysisUsage(llvm::AnalysisUsage &AU) const override { AU.setPreservesCFG(); }
+
+  bool runOnFunction(llvm::Function &F) override { return AlignmentAnalysis().run(F); }
+};
+
+#if LLVM_VERSION_MAJOR >= 16
+// New Pass Manager wrapper. Modeled as a module pass that loops over the defined functions (the pass
+// has no analysis dependencies) so that it is added directly to the module pass manager and gets the
+// same per-pass IR dump as the legacy pass. name() returns the legacy pass argument so that
+// PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
+class AlignmentAnalysisNPM : public llvm::PassInfoMixin<AlignmentAnalysisNPM> {
+public:
+  llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
+  static llvm::StringRef name() { return "igc-fix-alignment"; }
+  static llvm::StringRef getPassName() { return "AlignmentAnalysisPass"; }
+  static bool isRequired() { return true; }
+};
+#endif // LLVM_VERSION_MAJOR >= 16
 
 } // namespace IGC

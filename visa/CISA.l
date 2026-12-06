@@ -1,32 +1,16 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2025 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
 %{
 #include <string.h>
 #include <stdio.h>
 #include <ctype.h>
+#include <vector>
 
 #ifdef _MSC_VER
 // To disable warning for duplicate macros definitions
@@ -35,63 +19,97 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #endif
 
 #include "visa_igc_common_header.h"
-#include "BuildIR.h"
-#include "G4_Opcode.h"
-#include "Gen4_IR.hpp"
 #include "Common_ISA_framework.h"
 #include "VISAKernel.h"
+#include "BuildCISAIR.h"
 
 #ifdef _MSC_VER
+// Re-enable macros redefinition check.
 #pragma warning(default: 4005)
 #endif
 
 #include "CISA.tab.hpp"
 
-#ifdef _DEBUG
-#define TRACE(str) fprintf(yyout, str); ECHO; fprintf(yyout, "\n")
-#else
-#define TRACE(str)
-#endif
+#define MAX_STRLIT_SIZE 4096
+#define TRACE(S) \
+    do { \
+      if (CISAout && pBuilder->debugParse()) \
+          fprintf(CISAout, "line %d: %-32s \"%s\"\n", CISAlineno, S, yytext); \
+    } while (0)
+
 static VISA_Type               str2type(const char *str, int str_len);
-static Common_ISA_Cond_Mod     str2cond(const char *str);
+static VISA_Cond_Mod           str2cond(const char *str);
 static VISAAtomicOps           str2atomic_opcode(const char *op_str);
 static ISA_Opcode              str2opcode(const char* op_str);
-static VISASampler3DSubOpCode  str2SampleOpcode(const char* str);
+static GenPrecision            str2Precision(const char *str, int str_len);
+static LSC_OP                  str2lscop(const char *str);
+static LSC_DATA_SIZE           decodeDataSizePrefix(const char *str,int *off);
+static LSC_DATA_ELEMS          decodeDataElems(const char *str,int *off);
+static VISASampler3DSubOpCode  str2SampleOpcode(const char* str, TARGET_PLATFORM platform);
 static int64_t                 hexToInt(const char *hex_str, int str_len);
 static MEDIA_LD_mod            mediaMode(const char* str);
 static OutputFormatControl     avs_control(const char* str);
 static AVSExecMode             avsExecMode(const char* str);
-static unsigned char           FENCEOptions(const char *str);
-static COMMON_ISA_VME_OP_MODE  VMEType(const char *str);
-static Common_VISA_EMask_Ctrl  Get_CISA_Emask(const char* str);
+static unsigned char           FENCEOptions(const char* str);
 static CHANNEL_OUTPUT_FORMAT   Get_Channel_Output(const char* str);
 static void                    appendStringLiteralChar(char c, char *buf, size_t *len);
+static LFSR_FC                 str2lfsrfc(const char* str);
+static DNSCL_CONVERT_TYPE str2DnsclConvertType(const char *str, int *off);
+static DNSCL_MODE str2DnsclMode(const char *str, int *off);
+static DNSCL_RND_MODE str2DnsclRoundMode(const char *str, int *off);
 
-#ifdef _MSC_VER
-#include <io.h>
-#pragma warning(disable:4102; disable:4244; disable:4267)
-#endif
+static bool buildOptionPresent = false;
+static std::vector<char *> allocatedTokenStrings;
+
+static char *duplicateTokenString(const char *text) {
+    char *dup = strdup(text);
+    allocatedTokenStrings.push_back(dup);
+    return dup;
+}
+
+static char *adoptTokenString(char *text) {
+    allocatedTokenStrings.push_back(text);
+    return text;
+}
+
+void resetGlobalVariables() {
+    for (char *token : allocatedTokenStrings) {
+        free(token);
+    }
+    allocatedTokenStrings.clear();
+    buildOptionPresent = false;
+}
 %}
 
 %option yylineno
+%option nounput
 
 %x   eat_comment
 %x   string_literal
 
 %%
 
-([ \t]*\n[ \t]*)+ {
-      TRACE("\n** DELIMITER");
-      return STMT_DELIM;
+\n {
+      return NEWLINE;
+   }
+
+"//Build option:"[ \t]*\"([^\"\n]*)\"[ \t]* {
+    if(pBuilder->getOptions()->getOption(vISA_ParseBuildOptions)) {
+        if(buildOptionPresent)
+            YY_FATAL_ERROR("more then one instance of build options");
+        buildOptionPresent = true;
+        TRACE("** BUILD_OPTION\n");
+        CISAlval.string = duplicateTokenString(yytext);
+        return BUILD_OPTION_LINE;
     }
-([ \t]*"\\n"[ \t]*)+ {
-        TRACE("\n** DELIMITER");
-        return STMT_DELIM;
-    }
+}
+
+[ \t] { /*drop non-newline spaces*/}
 "//"[^\n]* {
-        TRACE("\n** COMMENT TEXT");
-        CISAlval.string = strdup(yytext);
-        return COMMENT_LINE;
+        // drop comments
+        // TRACE("** COMMENT\n");
+        // CISAlval.string = strdup(yytext);
+        // return COMMENT_LINE;
     }
 
 "/*"  BEGIN(eat_comment);
@@ -100,7 +118,14 @@ static void                    appendStringLiteralChar(char c, char *buf, size_t
 <eat_comment>"*"+"/"  BEGIN(INITIAL);
 
 
-\" {CISAlval.strlit.len = 0; CISAlval.strlit.decoded[0] = 0; BEGIN(string_literal);}
+\" {
+     CISAlval.strlit.len = 0;
+     CISAlval.strlit.decoded = (char *) malloc(sizeof(char) * MAX_STRLIT_SIZE);
+     if (!CISAlval.strlit.decoded)
+       YY_FATAL_ERROR("unable to allocate memory to lex strlit");
+     CISAlval.strlit.decoded[0] = 0;
+     BEGIN(string_literal);
+}
 <string_literal>{
     \n                        YY_FATAL_ERROR("lexical error: newline in string literal");
     <<EOF>>                   YY_FATAL_ERROR("lexical error: unterminated string (reached EOF)");
@@ -134,7 +159,11 @@ static void                    appendStringLiteralChar(char c, char *buf, size_t
         appendStringLiteralChar(val,CISAlval.strlit.decoded,&CISAlval.strlit.len);
     }
     \\.                       YY_FATAL_ERROR("lexical error: illegal escape sequence");
-    \"                        {CISAlval.string = strdup(CISAlval.strlit.decoded); BEGIN(INITIAL); return STRING_LITERAL;}
+    \"  {
+          CISAlval.string = adoptTokenString(CISAlval.strlit.decoded);
+          BEGIN(INITIAL);
+          return STRING_LIT;
+    }
     .                         {
     /* important: this must succeed the exit rule above (\"); lex prefers the first match */
         appendStringLiteralChar(yytext[0],CISAlval.strlit.decoded,&CISAlval.strlit.len);
@@ -142,761 +171,1352 @@ static void                    appendStringLiteralChar(char c, char *buf, size_t
 }
 
 
-"*" {TRACE("\n** TIMES ");  return TIMES;}
-"+" {TRACE("\n** PLUS ");   return PLUS;}
-"-" {TRACE("\n** MINUS ");  return MINUS;}
-"=" {TRACE("\n** EQUALS ");  return EQUALS;}
-"&" {TRACE("\n** AMP ");  return AMP;}
-"~" {TRACE("\n** TILDE ");  return TILDE;}
-"!" {TRACE("\n** BANG "); return BANG;}
+"*" {TRACE("** TIMES");  return TIMES;}
+"+" {TRACE("** PLUS");   return PLUS;}
+"-" {TRACE("** MINUS");  return MINUS;}
+"=" {TRACE("** EQUALS"); return EQUALS;}
+"&" {TRACE("** AMP");    return AMP;}
+"^" {TRACE("** CIRC");   return CIRC;}
+"|" {TRACE("** PIPE");   return PIPE;}
+"~" {TRACE("** TILDE");  return TILDE;}
+"!" {TRACE("** BANG");   return BANG;}
 
-"." {TRACE("\n** COLON "); return DOT;}
-"," {TRACE("\n** COMMA "); return COMMA;}
-";" {TRACE("\n** SEMI "); return SEMI;}
-":" {TRACE("\n** COLON "); return COLON;}
-"/" {TRACE("\n** SLASH"); return SLASH;}
-
-"(" {TRACE("\n** LPAREN "); return LPAREN;}
-")" {TRACE("\n** RPAREN "); return RPAREN;}
-"{" {TRACE("\n** LBRACE "); return LBRACE;}
-"}" {TRACE("\n** RBRACE "); return RBRACE;}
-"<" {TRACE("\n** LANGLE "); return LANGLE;}
-">" {TRACE("\n** RANGLE "); return RANGLE;}
-"r[" {
-        TRACE("\n** Register Indirect LEFT bracket");
-        CISAlval.string = strdup(yytext);
-        return IND_LBRACK;
-    }
-"[" {
-        TRACE("\n** LEFT bracket");
-        CISAlval.string = strdup(yytext);
-        return LBRACK;
-    }
-
-"]"  {
-        TRACE("\n** RIGHT bracket");
-        CISAlval.string = strdup(yytext);
-        return RBRACK;
-    }
+"<=" {TRACE("** LEQ"); return LEQ;}
+">=" {TRACE("** GEQ"); return GEQ;}
+"==" {TRACE("** EQ");  return  EQ;}
+"!=" {TRACE("** NEQ"); return NEQ;}
 
 
-".version"          {TRACE("\n** VERSION "); return DIRECTIVE_VERSION;}
-".entry"            {TRACE("\n** ENTRY "); return DIRECTIVE_ENTRY;}
-".decl"             {TRACE("\n** DECLARE "); return DIRECTIVE_DECL;}
-".funcdecl"         {TRACE("\n** FUNCTION DECLARE "); return FUNC_DIRECTIVE_DECL;}
-".attr"             {TRACE("\n** ATTR "); return DIRECTIVE_ATTR;}
-".kernel_attr"      {TRACE("\n** KERNEL ATTR "); return DIRECTIVE_KERNEL_ATTR;}
-".input"            {TRACE("\n** INPUT "); return DIRECTIVE_INPUT;}
-".parameter"        {TRACE("\n** PARAMETER "); return DIRECTIVE_PARAMETER;}
-".loc"              {TRACE("\n** LOC "); return DIRECTIVE_LOC;}
-".function"         {TRACE("\n** FUNCTION "); return DIRECTIVE_FUNC;}
-".global_function"  {TRACE("\n** GLOBAL FUNCTION "); return DIRECTIVE_GLOBAL_FUNC;}
-".kernel"           {TRACE("\n** KERNEL NAME DIRECTIVE "); return DIRECTIVE_KERNEL;}
+"." {TRACE("** DOT");     return DOT;}
+"," {TRACE("** COMMA");   return COMMA;}
+";" {TRACE("** SEMI");    return SEMI;}
+":" {TRACE("** COLON");   return COLON;}
+"/" {TRACE("** SLASH");    return SLASH;}
+"%" {TRACE("** PERCENT");  return PERCENT;}
+"?" {TRACE("** QUESTION"); return QUESTION;}
 
+"(" {TRACE("** LPAREN"); return LPAREN;}
+")" {TRACE("** RPAREN"); return RPAREN;}
+"{" {TRACE("** LBRACE"); return LBRACE;}
+"}" {TRACE("** RBRACE"); return RBRACE;}
+"<" {TRACE("** LANGLE"); return LANGLE;}
+">" {TRACE("** RANGLE"); return RANGLE;}
+"<<"  {TRACE("** SHL");  return SHL;}
+">>"  {TRACE("** SHRS"); return SHRS;}
+">>>" {TRACE("** SHRZ"); return SHRZ;}
+
+"r[" {TRACE("** IND_LBRACK"); return IND_LBRACK;}
+"["  {TRACE("** LBRACK"); return LBRACK;}
+"]"  {TRACE("** RBRACK"); return RBRACK;}
+
+
+".version"          {TRACE("** VERSION"); return DIRECTIVE_VERSION;}
+".decl"             {TRACE("** DECLARE"); return DIRECTIVE_DECL;}
+".funcdecl"         {TRACE("** FUNCTION DECLARE"); return DIRECTIVE_FUNCDECL;}
+".kernel_attr"      {TRACE("** KERNEL ATTR"); return DIRECTIVE_KERNEL_ATTR;}
+".input"            {TRACE("** INPUT"); return DIRECTIVE_INPUT;}
 "."implicit[a-zA-Z0-9_\-$@?]* {
-        TRACE("\n**  IMPLICIT_INPUT ");
-        CISAlval.string = strdup(yytext);
-        CISAlval.string[yyleng] = '\0';
-        return IMPLICIT_INPUT;
+        TRACE("**  DIRECTIVE_IMPLICIT");
+        char* yytext_dup = duplicateTokenString(yytext);
+        yytext_dup[yyleng] = '\0';
+        CISAlval.string = yytext_dup;
+        return DIRECTIVE_IMPLICIT;
     }
+".function"         {TRACE("** FUNCTION"); return DIRECTIVE_FUNC;}
+".global_function"  {TRACE("** GLOBAL FUNCTION"); return DIRECTIVE_GLOBAL_FUNC;}
+".kernel"           {TRACE("** KERNEL NAME DIRECTIVE"); return DIRECTIVE_KERNEL;}
+
+num_elts[ ]*= {TRACE("** NUM_ELTS_EQ"); return NUM_ELTS_EQ;}
+align[ ]*=    {TRACE("** ALIGN_EQ");    return ALIGN_EQ;}
+offset[ ]*=   {TRACE("** OFFSET_EQ");   return OFFSET_EQ;}
+size[ ]*=     {TRACE("** SIZE_EQ");     return SIZE_EQ;}
+alias[ ]*=    {TRACE("** ALIAS_EQ");    return ALIAS_EQ;}
+attrs[ ]*=     {TRACE("** ATTR_EQ");     return ATTR_EQ;}
+v_name[ ]*=   {TRACE("** V_NAME_EQ");   return V_NAME_EQ;}
+
+v_type[ ]*=[ ]*G {TRACE("** V_TYPE_EQ_G"); return V_TYPE_EQ_G;}
+v_type[ ]*=[ ]*A {TRACE("** V_TYPE_EQ_A"); return V_TYPE_EQ_A;}
+v_type[ ]*=[ ]*P {TRACE("** V_TYPE_EQ_P"); return V_TYPE_EQ_P;}
+v_type[ ]*=[ ]*S {TRACE("** V_TYPE_EQ_S"); return V_TYPE_EQ_S;}
+v_type[ ]*=[ ]*T {TRACE("** V_TYPE_EQ_T"); return V_TYPE_EQ_T;}
+
 
 "."(add|sub|inc|dec|min|max|xchg|cmpxchg|and|or|xor|minsint|maxsint|fmax|fmin|fcmpwr)   {
-        TRACE("\n** Atomic Operations ");
+        TRACE("** Atomic Operations");
         CISAlval.atomic_op = str2atomic_opcode(yytext + 1);
         return ATOMIC_SUB_OP;
     }
 
 not|cbit|fbh|fbl|bfrev {
-        TRACE("\n** Unary Logic INST ");
+        TRACE("** Unary Logic INST");
         CISAlval.opcode = str2opcode(yytext);
         return UNARY_LOGIC_OP;
     }
 
 bfe {
-      TRACE("\n** Ternary Logic INST ");
+      TRACE("** Ternary Logic INST");
       CISAlval.opcode = str2opcode(yytext);
       return TERNARY_LOGIC_OP;
   }
 
 bfi {
-      TRACE("\n** Quaternary Logic INST ");
+      TRACE("** Quaternary Logic INST");
       CISAlval.opcode = str2opcode(yytext);
       return QUATERNARY_LOGIC_OP;
 }
 
 
 inv|log|exp|sqrt|rsqrt|sin|cos|sqrtm {
-         TRACE("\n** 2 operands math INST ");
+         TRACE("** 2 operand math INST");
          CISAlval.opcode = str2opcode(yytext);
          return MATH2_OP;
     }
 
+tanh|sigm {
+         TRACE("** 2 operand math INST");
+         CISAlval.opcode = str2opcode(yytext);
+         return MATH2_OP;
+}
 div|mod|pow|divm {
-        TRACE("\n** 3 operands math INST ");
+        TRACE("** 3 operand math INST");
         CISAlval.opcode = str2opcode(yytext);
         return MATH3_OP;
     }
 
 frc|lzd|rndd|rndu|rnde|rndz {
-        TRACE("\n** Frc INST ");
+        TRACE("** ARITH2_OP");
         CISAlval.opcode = str2opcode(yytext);
         return ARITH2_OP;
     }
 
 add|avg|dp2|dp3|dp4|dph|line|mul|pow|mulh|sad2|plane {
-        TRACE("\n** MATH INST ");
+        TRACE("** ARITH3_OP");
         CISAlval.opcode = str2opcode(yytext);
         return ARITH3_OP;
     }
 
-mad|lrp|sad2add {
-        TRACE("\n** MATH INST ");
+mad|lrp|sad2add|madw {
+        TRACE("** ARITH4_OP");
         CISAlval.opcode = str2opcode(yytext);
         return ARITH4_OP;
     }
 
 and|or|xor|shl|shr|asr {
-        TRACE("\n** Binary Logic INST ");
+        TRACE("** BINARY_LOGIC_OP");
         CISAlval.opcode = str2opcode(yytext);
         return BINARY_LOGIC_OP;
     }
 
 rol|ror {
-        TRACE("\n** Binary Logic INST ");
+        TRACE("** BINARY_LOGIC_OP");
         CISAlval.opcode = str2opcode(yytext);
         return BINARY_LOGIC_OP;
     }
 
+breakpoint {
+        TRACE("** BREAKPOINT_OP");
+        CISAlval.opcode = str2opcode(yytext);
+        return BREAKPOINT_OP;
+}
+
+shfl_idx4 {
+        TRACE("** FP4/INT4 to FP8/FP16 conversion INST");
+        CISAlval.opcode = str2opcode(yytext);
+        return SHFL_IDX4_OP;
+}
+
+lfsr"."(b32|b16v2|b8v4) {
+        TRACE("** LFSR");
+        CISAlval.lfsr_fctrl = str2lfsrfc(yytext + 5);
+        return LFSR_SUB_OP;
+}
+
+
+bdpas"."bf"."bf"."8"."8 {
+        TRACE("** BDPAS");
+        CISAlval.opcode = ISA_BDPAS;
+        CISAlval.dpas_info.src1Precision = GenPrecision::BF16;
+        CISAlval.dpas_info.src2Precision = GenPrecision::BF16;
+        CISAlval.dpas_info.depth = 8;
+        CISAlval.dpas_info.count = 8;
+        return BDPAS_OP;
+}
+bdpas"."hf"."hf"."8"."8 {
+        TRACE("** BDPAS");
+        CISAlval.opcode = ISA_BDPAS;
+        CISAlval.dpas_info.src1Precision = GenPrecision::FP16;
+        CISAlval.dpas_info.src2Precision = GenPrecision::FP16;
+        CISAlval.dpas_info.depth = 8;
+        CISAlval.dpas_info.count = 8;
+        return BDPAS_OP;
+}
+bdpas"."[bh]f8"."[bh]f8"."8"."8 {
+        TRACE("** BDPAS");
+        CISAlval.opcode = ISA_BDPAS;
+        CISAlval.dpas_info.src1Precision = str2Precision(yytext + 6, 3);
+        CISAlval.dpas_info.src2Precision = str2Precision(yytext + 10, 3);
+        CISAlval.dpas_info.depth = 8;
+        CISAlval.dpas_info.count = 8;
+        return BDPAS_OP;
+}
+bdpas"."e2m1"."e2m1"."8"."8 {
+        TRACE("** BDPAS");
+        CISAlval.opcode = ISA_BDPAS;
+        CISAlval.dpas_info.src1Precision = str2Precision(yytext + 6, 4);
+        CISAlval.dpas_info.src2Precision = str2Precision(yytext + 11, 4);
+        CISAlval.dpas_info.depth = 8;
+        CISAlval.dpas_info.count = 8;
+        return BDPAS_OP;
+}
+dpas"."[eE]2[mM]1"."[eE]2[mM]1"."(1|2|4|8)"."[12345678] {
+        TRACE("** DPAS");
+        CISAlval.opcode = ISA_DPAS;
+        CISAlval.dpas_info.src1Precision = str2Precision(yytext + 5, 4);
+        CISAlval.dpas_info.src2Precision = str2Precision(yytext + 10, 4);
+        CISAlval.dpas_info.depth = (yytext[15] - '0');
+        CISAlval.dpas_info.count = (yytext[17] - '0');
+        return DPAS_OP;
+}
+
+dnscl"."(bftoe2m1|bftoint4|hftoe2m1|hftoint4)"."mode(0|1|2|3)"."(srnd|rne) {
+        TRACE("** DNSCL");
+        int offset = 6;
+        CISAlval.dnscl_info.type = str2DnsclConvertType(yytext, &offset);
+        offset++;
+        CISAlval.dnscl_info.mode = str2DnsclMode(yytext, &offset);
+        offset++;
+        CISAlval.dnscl_info.rnd_mode = str2DnsclRoundMode(yytext, &offset);
+        return DNSCL_OP;
+}
+dpas"."tf32"."tf32"."(1|2|4|8)"."[12345678] {
+        TRACE("** DPAS");
+        CISAlval.opcode = ISA_DPAS;
+        CISAlval.dpas_info.src1Precision = GenPrecision::TF32;
+        CISAlval.dpas_info.src2Precision = GenPrecision::TF32;
+        CISAlval.dpas_info.depth = (yytext[15] - '0');
+        CISAlval.dpas_info.count = (yytext[17] - '0');
+        return DPAS_OP;
+    }
+dpas"."[bBhH][fF][8]"."[bBhH][fF][8]"."(1|2|4|8)"."[12345678] {
+        TRACE("** DPAS");
+        CISAlval.opcode = ISA_DPAS;
+        CISAlval.dpas_info.src1Precision = str2Precision(yytext + 5, 3);
+        CISAlval.dpas_info.src2Precision = str2Precision(yytext + 9, 3);
+        CISAlval.dpas_info.depth = (yytext[13] - '0');
+        CISAlval.dpas_info.count = (yytext[15] - '0');
+        return DPAS_OP;
+    }
+
+dp4a {
+        TRACE("** ARITH4_OP");
+        CISAlval.opcode = str2opcode(yytext);
+        return ARITH4_OP;
+    }
+
+dpas"."[sSuUbBHh][1248fF]"."[sSuUbBHh][1248fF]"."[1248]"."[12345678] {
+        TRACE("** DPAS");
+        CISAlval.opcode = ISA_DPAS;
+        CISAlval.dpas_info.src1Precision = str2Precision(yytext + 5, 2);
+        CISAlval.dpas_info.src2Precision = str2Precision(yytext + 8, 2);
+        CISAlval.dpas_info.depth = (yytext[11] - '0');
+        CISAlval.dpas_info.count = (yytext[13] - '0');
+        return DPAS_OP;
+    }
+
+dpasw"."[sSuUbBhH][1248fF]"."[sSuUbBhH][1248fF]"."[1248]"."[12345678] {
+        TRACE("** DPASW");
+        CISAlval.opcode = ISA_DPASW;
+        CISAlval.dpas_info.src1Precision = str2Precision(yytext + 6, 2);
+        CISAlval.dpas_info.src2Precision = str2Precision(yytext + 9, 2);
+        CISAlval.dpas_info.depth = (yytext[12] - '0');
+        CISAlval.dpas_info.count = (yytext[14] - '0');
+        return DPAS_OP;
+    }
+
+add3 {
+        TRACE("** ADD3 INST");
+        CISAlval.opcode = str2opcode(yytext);
+        return ARITH4_OP;
+    }
+
+add3\.o {
+        TRACE("** ADD3O INST");
+        CISAlval.opcode = str2opcode(yytext);
+        return ARITH4_OP;
+    }
+
+bfn"."x[[:xdigit:]]+ {
+        TRACE("** BFN INST");
+        CISAlval.bfn_info.func_ctrl = (uint8_t)hexToInt(yytext+5, yyleng-5);
+        return BFN_OP;
+    }
+
+qw_gather|qw_scatter {
+        TRACE("** qword gather/scatter INST");
+        CISAlval.opcode = str2opcode(yytext);
+        return QW_SCATTER_OP;
+    }
+
+"."(fadd|fsub) {
+        TRACE("** Float Atomic add/sub");
+        CISAlval.atomic_op = str2atomic_opcode(yytext + 1);
+        return ATOMIC_SUB_OP;
+}
+
+fcvt {
+    TRACE("** special float (bf8, etc) conversion INST");
+    CISAlval.opcode = str2opcode(yytext);
+    return FCVT_OP;
+}
+
+
+srnd {
+    TRACE("** srnd INST");
+    CISAlval.opcode = str2opcode(yytext);
+    return ARITH3_OP;
+}
 
 addc|subb {
-        TRACE("\n** MATH INST ");
+        TRACE("** MATH INST");
         CISAlval.opcode = str2opcode(yytext);
         return ARITH4_OP2;
     }
 
+invm|rsqtm {
+        TRACE("** MATH MACRO INST");
+        CISAlval.opcode = str2opcode(yytext);
+        return ARITH5_OP2;
+    }
+
 asin|acos|atan {
-        TRACE("\n** ANTI TRIGONOMETRIC INST ");
+        TRACE("** ANTI TRIGONOMETRIC INST");
         CISAlval.opcode = str2opcode(yytext);
         return ANTI_TRIG_OP;
     }
 
 addr_add   {
-        TRACE("\n** Addr add INST ");
+        TRACE("** Addr add INST");
         CISAlval.opcode = str2opcode(yytext);
         return ADDR_ADD_OP;
     }
 
 sel {
-        TRACE("\n** Mod INST ");
+        TRACE("** Mod INST");
         CISAlval.opcode = str2opcode(yytext);
         return SEL_OP;
     }
 
 min {
-        TRACE("\n** MIN INST ");
+        TRACE("** MIN INST");
         CISAlval.opcode = ISA_FMINMAX;
         return MIN_OP;
     }
 
 max {
-        TRACE("\n** MAX INST ");
+        TRACE("** MAX INST");
         CISAlval.opcode = ISA_FMINMAX;
         return MAX_OP;
     }
 
 mov {
-        TRACE("\n** MOV INST ");
+        TRACE("** MOV INST");
         CISAlval.opcode = str2opcode(yytext);
         return MOV_OP;
     }
 
 movs {
-        TRACE("\n** MOVS INST ");
+        TRACE("** MOVS INST");
         CISAlval.opcode = str2opcode(yytext);
         return MOVS_OP;
     }
 
 setp {
-        TRACE("\n** SETP INST ");
+        TRACE("** SETP INST");
         CISAlval.opcode = str2opcode(yytext);
         return SETP_OP;
     }
 
 cmp {
-        TRACE("\n** compare INST ");
+        TRACE("** compare INST");
         CISAlval.opcode = str2opcode(yytext);
         return CMP_OP;
     }
 
 svm_block_ld|svm_block_st|svm_scatter|svm_gather|svm_gather4scaled|svm_scatter4scaled|svm_atomic {
-        TRACE("\n** svm INST ");
+        TRACE("** svm INST");
         /// XXX: Piggyback svm sub-opcode as an opcode.
         if (!strcmp(yytext, "svm_gather4scaled")) {CISAlval.opcode = (ISA_Opcode)SVM_GATHER4SCALED; return SVM_GATHER4SCALED_OP;}
         if (!strcmp(yytext, "svm_scatter4scaled")) {CISAlval.opcode = (ISA_Opcode)SVM_SCATTER4SCALED; return SVM_SCATTER4SCALED_OP;}
         if (!strcmp(yytext, "svm_block_ld")) CISAlval.opcode = (ISA_Opcode)SVM_BLOCK_LD;
         if (!strcmp(yytext, "svm_block_st")) CISAlval.opcode = (ISA_Opcode)SVM_BLOCK_ST;
-        if (!strcmp(yytext, "svm_scatter" )) { CISAlval.opcode = (ISA_Opcode)SVM_SCATTER; return SVM_SCATTER_OP; }
-        if (!strcmp(yytext, "svm_gather"  )) { CISAlval.opcode = (ISA_Opcode)SVM_GATHER; return SVM_SCATTER_OP; }
-        if (!strcmp(yytext, "svm_atomic"  )) { CISAlval.opcode = (ISA_Opcode)SVM_ATOMIC; return SVM_ATOMIC_OP; }
+        if (!strcmp(yytext, "svm_scatter" )) {CISAlval.opcode = (ISA_Opcode)SVM_SCATTER; return SVM_SCATTER_OP;}
+        if (!strcmp(yytext, "svm_gather"  )) {CISAlval.opcode = (ISA_Opcode)SVM_GATHER; return SVM_SCATTER_OP;}
+        if (!strcmp(yytext, "svm_atomic"  )) {CISAlval.opcode = (ISA_Opcode)SVM_ATOMIC; return SVM_ATOMIC_OP;}
         return SVM_OP;
     }
 
+lsc_load|lsc_load_quad|lsc_load_status {
+        TRACE("** lsc_load* INST");
+        CISAlval.lsc_subOpcode = str2lscop(yytext);
+        // this is set in the parser based on the SFID
+        // CISAlval.lsc_opcode = ISA_LSC_UNTYPED OR ISA_LSC_TYPED;
+        return LSC_LOAD_MNEMONIC;
+    }
+lsc_load_quad_status {
+        TRACE("** lsc_load* INST");
+        CISAlval.lsc_subOpcode = str2lscop(yytext);
+        // this is set in the parser based on the SFID
+        // CISAlval.lsc_opcode = ISA_LSC_UNTYPED OR ISA_LSC_TYPED;
+        return LSC_LOAD_MNEMONIC;
+    }
+lsc_load_quad_msrt {
+    TRACE("** lsc_load* INST");
+        CISAlval.lsc_subOpcode = str2lscop(yytext);
+        // this is set in the parser based on the SFID
+        // CISAlval.lsc_opcode = ISA_LSC_UNTYPED OR ISA_LSC_TYPED;
+        return LSC_LOAD_MSRT_MNEMONIC;
+    }
+lsc_load_strided {
+        TRACE("** lsc_load_strided INST");
+        CISAlval.lsc_subOpcode = str2lscop(yytext);
+        // this is set in the parser based on the SFID
+        // CISAlval.lsc_opcode = ISA_LSC_UNTYPED OR ISA_LSC_TYPED;
+        return LSC_LOAD_STRIDED_MNEMONIC;
+    }
+lsc_load_block2d {
+        TRACE("** lsc_load_block2d INST");
+        CISAlval.lsc_subOpcode = str2lscop(yytext);
+        // this is set in the parser based on the SFID
+        // CISAlval.lsc_opcode = ISA_LSC_UNTYPED OR ISA_LSC_TYPED;
+        return LSC_LOAD_BLOCK2D_MNEMONIC;
+    }
+
+lsc_store|lsc_store_quad|lsc_store_uncompressed|lsc_ccs_update {
+        TRACE("** lsc_store* INST");
+        CISAlval.lsc_subOpcode = str2lscop(yytext);
+        // this is set in the parser based on the SFID
+        // CISAlval.lsc_opcode = ISA_LSC_UNTYPED OR ISA_LSC_TYPED;
+        return LSC_STORE_MNEMONIC;
+    }
+lsc_store_quad_msrt {
+        TRACE("** lsc_store* INST");
+        CISAlval.lsc_subOpcode = str2lscop(yytext);
+        // this is set in the parser based on the SFID
+        // CISAlval.lsc_opcode = ISA_LSC_UNTYPED OR ISA_LSC_TYPED;
+        return LSC_STORE_MSRT_MNEMONIC;
+    }
+lsc_store_strided {
+        TRACE("** lsc_store_strided INST");
+        CISAlval.lsc_subOpcode = str2lscop(yytext);
+        // this is set in the parser based on the SFID
+        // CISAlval.lsc_opcode = ISA_LSC_UNTYPED;
+        return LSC_STORE_STRIDED_MNEMONIC;
+    }
+lsc_store_block2d {
+        TRACE("** lsc_store_block2d INST");
+        CISAlval.lsc_subOpcode = str2lscop(yytext);
+        // this is set in the parser based on the SFID
+        // CISAlval.lsc_opcode = ISA_LSC_UNTYPED OR ISA_LSC_TYPED;
+        return LSC_STORE_BLOCK2D_MNEMONIC;
+    }
+
+lsc_atomic_iinc|lsc_atomic_idec|lsc_atomic_iadd|lsc_atomic_load|lsc_atomic_store|lsc_atomic_iadd|lsc_atomic_isub|lsc_atomic_smin|lsc_atomic_smax|lsc_atomic_umin|lsc_atomic_umax|lsc_atomic_icas|lsc_atomic_fadd|lsc_atomic_fsub|lsc_atomic_fmin|lsc_atomic_fmax|lsc_atomic_fcas|lsc_atomic_and|lsc_atomic_xor|lsc_atomic_or {
+        TRACE("** lsc_atomic INST");
+        CISAlval.lsc_subOpcode = str2lscop(yytext);
+        // this is set in the parser based on the SFID
+        // CISAlval.lsc_opcode = ISA_LSC_UNTYPED;
+        return LSC_ATOMIC_MNEMONIC;
+    }
+
+lsc_apndctr_atomic_add|lsc_apndctr_atomic_sub|lsc_apndctr_atomic_store {
+      TRACE("** lsc_apndctr_atomic INST");
+      CISAlval.lsc_subOpcode = str2lscop(yytext);
+      // this is set in the parser based on the SFID
+      // CISAlval.lsc_opcode = ISA_LSC_UNTYPED;
+      return LSC_ATOMIC_MNEMONIC;
+    }
+
+lsc_atomic_bfadd|lsc_atomic_bfsub|lsc_atomic_bfmin|lsc_atomic_bfmax|lsc_atomic_bfcas {
+      TRACE("** lsc_atomic_bf INST");
+      CISAlval.lsc_subOpcode = str2lscop(yytext);
+      return LSC_ATOMIC_MNEMONIC;
+    }
+
+lsc_extended_cache_ctrl {
+      TRACE("** lsc_extended_cache_ctrl INST");
+      CISAlval.lsc_subOpcode = str2lscop(yytext);
+      return LSC_EXTENDED_CACHE_CTRL_MNEMONIC;
+}
+lsc_read_state_info {
+        TRACE("** lsc_read_state_info INST");
+        CISAlval.lsc_subOpcode = LSC_READ_STATE_INFO;
+        return LSC_READ_STATE_INFO_MNEMONIC;
+    }
+lsc_fence {
+        TRACE("** lsc_fence INST");
+        CISAlval.lsc_opcode = ISA_LSC_FENCE;
+        return LSC_FENCE_MNEMONIC;
+    }
+
+nbarrier\.signal {
+        TRACE("** nbarrier.signal INST");
+        CISAlval.opcode = ISA_NBARRIER;
+        return NBARRIER_SIGNAL;
+    }
+
+nbarrier\.wait {
+        TRACE("** nbarrier.wait INST");
+        CISAlval.opcode = ISA_NBARRIER;
+        return NBARRIER_WAIT;
+    }
 
 oword_ld|oword_st|oword_ld_unaligned {
-        TRACE("\n** oword_load INST ");
+        TRACE("** oword_load INST");
         CISAlval.opcode = str2opcode(yytext);
         return OWORD_OP;
     }
 
-
 media_ld|media_st {
-        TRACE("\n** media INST ");
+        TRACE("** media INST");
         CISAlval.opcode = str2opcode(yytext);
         return MEDIA_OP;
     }
 
 gather|scatter {
-        TRACE("\n** gather/scatter INST ");
+        TRACE("** gather/scatter INST");
         CISAlval.opcode = str2opcode(yytext);
         return SCATTER_OP;
     }
 
 gather4_typed|scatter4_typed {
-        TRACE("\n** gather/scatter typed INST ");
+        TRACE("** gather/scatter typed INST");
         CISAlval.opcode = str2opcode(yytext);
         return SCATTER_TYPED_OP;
     }
 
 gather_scaled|scatter_scaled {
-        TRACE("\n** scaled gather/scatter INST ");
+        TRACE("** scaled gather/scatter INST");
         CISAlval.opcode = str2opcode(yytext);
         return SCATTER_SCALED_OP;
     }
 
 gather4_scaled|scatter4_scaled {
-        TRACE("\n** scaled gather/scatter INST ");
+        TRACE("** scaled gather/scatter INST");
         CISAlval.opcode = str2opcode(yytext);
         return SCATTER4_SCALED_OP;
     }
 
 barrier {
-        TRACE("\n** barrier INST ");
+        TRACE("** barrier INST");
         CISAlval.opcode = str2opcode(yytext);
         return BARRIER_OP;
     }
 
 sbarrier\.signal {
-        TRACE("\n** sbarrier.signal INST ");
+        TRACE("** sbarrier.signal INST");
         CISAlval.opcode = ISA_SBARRIER;
         return SBARRIER_SIGNAL;
     }
 
 sbarrier\.wait {
-        TRACE("\n** sbarrier.wait INST ");
+        TRACE("** sbarrier.wait INST");
         CISAlval.opcode = ISA_SBARRIER;
         return SBARRIER_WAIT;
     }
 
 sampler_cache_flush {
-        TRACE("\n** sampler_cache_flush INST ");
+        TRACE("** sampler_cache_flush INST");
         CISAlval.opcode = str2opcode(yytext);
         return CACHE_FLUSH_OP;
     }
 
 wait {
-        TRACE("\n** wait INST ");
+        TRACE("** wait INST");
         CISAlval.opcode = str2opcode(yytext);
         return WAIT_OP;
     }
 
 fence_global {
-        TRACE("\n** fence global INST ");
+        TRACE("** fence global INST");
         CISAlval.opcode = str2opcode("fence");
         return FENCE_GLOBAL_OP;
     }
 fence_local {
-        TRACE("\n** fence local INST ");
+        TRACE("** fence local INST");
         CISAlval.opcode = str2opcode("fence");
         return FENCE_LOCAL_OP;
     }
 
 fence_sw {
-        TRACE("\n** fence SW INST ");
+        TRACE("** fence SW INST");
         CISAlval.opcode = str2opcode("fence");
         return FENCE_SW_OP;
     }
 
 yield {
-        TRACE("\n** yield INST ");
+        TRACE("** yield INST");
         CISAlval.opcode = str2opcode(yytext);
         return YIELD_OP;
     }
 
-untyped_atomic {
-        TRACE("\n** atomic INST ");
-        CISAlval.opcode = str2opcode(yytext);
-        return ATOMIC_OP;
-    }
-
 dword_atomic {
-        TRACE("\n** atomic INST ");
+        TRACE("** atomic INST");
         CISAlval.opcode = str2opcode(yytext);
         return DWORD_ATOMIC_OP;
     }
 
 typed_atomic {
-        TRACE("\n** typed atomic INST ");
+        TRACE("** typed atomic INST");
         CISAlval.opcode = str2opcode(yytext);
         return TYPED_ATOMIC_OP;
     }
 
 sample|load {
-        TRACE("\n** sample INST ");
+        TRACE("** sample INST");
         CISAlval.opcode = str2opcode(yytext);
         return SAMPLE_OP;
     }
 sample_unorm {
-        TRACE("\n** sample INST ");
+        TRACE("** sample INST");
         CISAlval.opcode = str2opcode(yytext);
         return SAMPLE_UNORM_OP;
     }
 
 vme_ime {
-        TRACE("\n** VME_IME INST ");
+        TRACE("** VME_IME INST");
         CISAlval.opcode = str2opcode(yytext);
         return VME_IME_OP;
     }
 vme_sic {
-        TRACE("\n** VME_SIC INST ");
+        TRACE("** VME_SIC INST");
         CISAlval.opcode = str2opcode(yytext);
         return VME_SIC_OP;
     }
 vme_fbr {
-        TRACE("\n** VME_FBR INST ");
+        TRACE("** VME_FBR INST");
         CISAlval.opcode = str2opcode(yytext);
         return VME_FBR_OP;
     }
 
-jmp|call|ret|fret|fcall|goto {
-        TRACE("\n** branch INST ");
+jmp|goto {
+        TRACE("** branch INST");
         CISAlval.opcode = str2opcode(yytext);
         return BRANCH_OP;
     }
 
+ret|fret {
+        TRACE("** return INST");
+        CISAlval.opcode = str2opcode(yytext);
+        return RET_OP;
+}
+
+call {
+        TRACE("** call INST");
+        CISAlval.cisa_call.opcode = ISA_CALL;
+        CISAlval.cisa_call.is_fccall = false;
+        return CALL_OP;
+}
+
+fccall {
+        TRACE("** fccall INST");
+        CISAlval.cisa_call.opcode = ISA_CALL;
+        CISAlval.cisa_call.is_fccall = true;
+        return CALL_OP;
+}
+
+fcall {
+   TRACE("** function call INST");
+        CISAlval.opcode = ISA_FCALL;
+        return FCALL;
+}
+
 ifcall {
-        TRACE("\n** indirect call INST ");
+        TRACE("** indirect call INST");
         CISAlval.opcode = ISA_IFCALL;
         return IFCALL;
     }
 
 faddr {
-        TRACE("\n** function address INST ");
+        TRACE("** function address INST");
         CISAlval.opcode = ISA_FADDR;
         return FADDR;
     }
 
 switchjmp {
-        TRACE("\n** branch INST ");
+        TRACE("** branch INST");
         CISAlval.opcode = str2opcode(yytext);
         return SWITCHJMP_OP;
     }
 
-if|while|else|do|endif|break|cont  {
-        TRACE("\n** SIMDCF ");
-        CISAlval.opcode = str2opcode(yytext);
-        return SIMDCF_OP;
-    }
 raw_send {
-       TRACE("\n** RAW_SEND ");
+       TRACE("** RAW_SEND");
        CISAlval.opcode = ISA_RAW_SEND;
        return RAW_SEND_STRING;
     }
 
 raw_sendc {
-        TRACE("\n** RAW_SENDC ");
+        TRACE("** RAW_SENDC");
         CISAlval.opcode = ISA_RAW_SEND;
         return RAW_SENDC_STRING;
     }
 
 raw_sends {
-        TRACE("\n** RAW_SENDS ");
+        TRACE("** RAW_SENDS");
         CISAlval.opcode = ISA_RAW_SENDS;
         return RAW_SENDS_STRING;
     }
 
+raw_sends_eot {
+        TRACE("** RAW_SENDS_EOT");
+        CISAlval.opcode = ISA_RAW_SENDS;
+        return RAW_SENDS_EOT_STRING;
+    }
+
 raw_sendsc {
-        TRACE("\n** RAW_SENDSC ");
+        TRACE("** RAW_SENDSC");
         CISAlval.opcode = ISA_RAW_SENDS;
         return RAW_SENDSC_STRING;
     }
 
+raw_sendsc_eot {
+        TRACE("** RAW_SENDSC_EOT");
+        CISAlval.opcode = ISA_RAW_SENDS;
+        return RAW_SENDSC_EOT_STRING;
+    }
+
+raw_sendg {
+      TRACE("** RAW_SENDG");
+      CISAlval.opcode = ISA_RAW_SENDG;
+      return RAW_SENDG_STRING;
+    }
+raw_sendg_eot {
+      TRACE("** RAW_SENDG_EOT");
+      CISAlval.opcode = ISA_RAW_SENDG;
+      return RAW_SENDG_EOT_STRING;
+    }
+raw_sendgc {
+      TRACE("** RAW_SENDGC");
+      CISAlval.opcode = ISA_RAW_SENDG;
+      return RAW_SENDGC_STRING;
+    }
+raw_sendgc_eot {
+      TRACE("** RAW_SENDGC_EOT");
+      CISAlval.opcode = ISA_RAW_SENDG;
+      return RAW_SENDGC_EOT_STRING;
+    }
+
 avs {
-        TRACE("\n** AVS INST ");
+        TRACE("** AVS INST");
         CISAlval.opcode = str2opcode(yytext);
         return AVS_OP;
     }
 
-FILE {
-        TRACE("\n** FILE ");
+(FILE|\.file) {
+        // FIXME: need to retire FILE and LOC because
+        // they will confict with identifiers
+        // retain .file and migrate to that
+        TRACE("** FILE");
         CISAlval.opcode = str2opcode("file");
         return FILE_OP;
     }
 
-LOC {
-        TRACE("\n** LOC ");
+(LOC|\.loc) {
+        // FIXME: same as FILE above...
+        TRACE("** LOC");
         CISAlval.opcode = str2opcode("loc");
         return LOC_OP;
     }
 
 sample_3d|sample_b|sample_l|sample_c|sample_d|sample_b_c|sample_l_c|sample_d_c|sample_lz|sample_c_lz {
-        TRACE("\n** SAMPLE_3D ");
-        CISAlval.sample3DOp = str2SampleOpcode(yytext);
+        TRACE("** SAMPLE_3D");
+        CISAlval.sample3DOp = str2SampleOpcode(yytext, pBuilder->getPlatform());
+        return SAMPLE_3D_OP;
+    }
+
+sample_po|sample_po_b|sample_po_l|sample_po_c|sample_po_d|sample_po_l_c|sample_po_lz|sample_po_c_lz {
+        TRACE("** SAMPLE_3D");
+        CISAlval.sample3DOp = str2SampleOpcode(yytext, pBuilder->getPlatform());
+        return SAMPLE_3D_OP;
+    }
+
+sample_po_b_c|sample_po_d_c {
+        TRACE("** SAMPLE_3D");
+        CISAlval.sample3DOp = str2SampleOpcode(yytext, pBuilder->getPlatform());
+        return SAMPLE_3D_OP;
+    }
+
+sample_mlod|sample_c_mlod|sample_d_c_mlod|lod {
+        TRACE("** SAMPLE_3D");
+        CISAlval.sample3DOp = str2SampleOpcode(yytext, pBuilder->getPlatform());
         return SAMPLE_3D_OP;
     }
 
 load_3d|load_mcs|load_2dms_w|load_lz {
-        TRACE("\n** LOAD_3D ");
-        CISAlval.sample3DOp = str2SampleOpcode(yytext);
+        TRACE("** LOAD_3D");
+        CISAlval.sample3DOp = str2SampleOpcode(yytext, pBuilder->getPlatform());
         return LOAD_3D_OP;
     }
 
-sample4|sample4_c|sample4_po|sample4_po_c {
-        TRACE("\n** SAMPLE4_3D ");
-        CISAlval.sample3DOp = str2SampleOpcode(yytext);
+load_l {
+        TRACE("** LOAD_3D");
+        CISAlval.sample3DOp = str2SampleOpcode(yytext, pBuilder->getPlatform());
+        return LOAD_3D_OP;
+    }
+
+sample4|sample4_c {
+        TRACE("** SAMPLE4_3D");
+        CISAlval.sample3DOp = str2SampleOpcode(yytext, pBuilder->getPlatform());
+        return SAMPLE4_3D_OP;
+    }
+
+sample4_po|sample4_po_c {
+        TRACE("** SAMPLE4_3D");
+        CISAlval.sample3DOp = str2SampleOpcode(yytext, pBuilder->getPlatform());
+        return SAMPLE4_3D_OP;
+    }
+
+sample4_po_b|sample4_po_l|sample4_po_l_c|sample4_po_i|sample4_po_i_c {
+        TRACE("** SAMPLE4_3D");
+        CISAlval.sample3DOp = str2SampleOpcode(yytext, pBuilder->getPlatform());
+        return SAMPLE4_3D_OP;
+    }
+
+sample4_i|sample4_l|sample4_b|sample4_i_c|sample4_l_c {
+        TRACE("** SAMPLE4_3D");
+        CISAlval.sample3DOp = str2SampleOpcode(yytext, pBuilder->getPlatform());
         return SAMPLE4_3D_OP;
     }
 
 resinfo {
-        TRACE("\n** RESINFO_3D ");
+        TRACE("** RESINFO_3D");
         CISAlval.opcode = str2opcode("info_3d");
         return RESINFO_OP_3D;
     }
 
 sampleinfo {
-        TRACE("\n** SAMPLEINFO_3D ");
+        TRACE("** SAMPLEINFO_3D");
         CISAlval.opcode = str2opcode("info_3d");
         return SAMPLEINFO_OP_3D;
     }
 
 rt_write_3d {
-        TRACE("\n** RTWRITE_3D ");
+        TRACE("** RTWRITE_3D");
         CISAlval.opcode = str2opcode("rt_write_3d");
         return RTWRITE_OP_3D;
     }
 
+
 urb_write_3d {
-        TRACE("\n** URBWRITE_3D ");
+        TRACE("** URBWRITE_3D");
         CISAlval.opcode = str2opcode("urb_write_3d");
         return URBWRITE_OP_3D;
     }
 
 lifetime"."start {
-        TRACE("\n** Lifetime.start ");
+        TRACE("** Lifetime.start");
         CISAlval.opcode = str2opcode("lifetime");
         return LIFETIME_START_OP;
     }
 
 lifetime"."end {
-        TRACE("\n** Lifetime.end ");
+        TRACE("** Lifetime.end");
         CISAlval.opcode = str2opcode("lifetime");
         return LIFETIME_END_OP;
     }
 
 ^[a-zA-Z_$@?][a-zA-Z0-9_\-$@?]*: {
-        TRACE("\n**  LABEL ");
-        CISAlval.string = strdup(yytext);
-        CISAlval.string[yyleng - 1] = '\0';
+        TRACE("**  LABEL");
+        char* yytext_dup = duplicateTokenString(yytext);
+        yytext_dup[yyleng - 1] = '\0';
+        CISAlval.string = yytext_dup;
         return LABEL;
     }
 
-0x[[:xdigit:]]+ {
-        TRACE("\n** HEX NUMBER ");
-        CISAlval.number = hexToInt(yytext+2, yyleng-2);
-        return HEX_NUMBER;
-    }
+
 
 "."(nomod|modified|top|bottom|top_mod|bottom_mod) {
-        TRACE("\n** MEDIA MODE :");
+        TRACE("** MEDIA MODE :");
         CISAlval.media_mode = mediaMode(yytext+1);
         return MEDIA_MODE;
     }
 
-CM_(16|8)_(FULL|DOWN_SAMPLE) {
-      TRACE("\n** Output Format Control ");
+AVS_(16|8)_(FULL|DOWN_SAMPLE) {
+      TRACE("** Output Format Control");
       CISAlval.cntrl = avs_control(yytext);
       return CNTRL;
     }
 
-CM_AVS_(4|8|16)x(4|8) {
-      TRACE("\n** AVS Exec Mode ");
+AVS_(4|8|16)x(4|8) {
+      TRACE("** AVS Exec Mode");
       CISAlval.execMode = avsExecMode(yytext);
       return EXECMODE;
     }
 
 "."mod {
-        TRACE("\n** O MODE :");
+        TRACE("** O MODE :");
         CISAlval.oword_mod = true;
         return OWORD_MODIFIER;
     }
 
-
-
 [0-9]+         {
-        TRACE("\n** NUMBER ");
-        CISAlval.number = atoi(yytext);
-        return NUMBER;
+        TRACE("** DEC_LIT");
+        CISAlval.intval = atoi(yytext);
+        return DEC_LIT;
+    }
+
+0[xX][[:xdigit:]]+ {
+        TRACE("** HEX_LIT");
+        CISAlval.intval = hexToInt(yytext+2, yyleng-2);
+        return HEX_LIT;
     }
 
 [0-9]+"."[0-9]+":f" {
-        TRACE("\n** FLOAT ");
-        CISAlval.fp = atof(yytext);
-        return FLOATINGPOINT;
+        TRACE("** F32_LIT");
+        CISAlval.fltval = (float)atof(yytext);
+        return F32_LIT;
     }
 
-([0-9]+|[0-9]+"."[0-9]+)"e"("+"|"-")[0-9]+":f" {
-        TRACE("\n** FLOAT ");
-        CISAlval.fp = atof(yytext);
-        return FLOATINGPOINT;
+([0-9]+|[0-9]+"."[0-9]+)[eE]("+"|"-")[0-9]+":f" {
+        TRACE("** F32_LIT");
+        CISAlval.fltval = (float)atof(yytext);
+        return F32_LIT;
     }
 
 [0-9]+"."[0-9]+":df" {
-        TRACE("\n** DOUBLE ");
-        CISAlval.fp = atof(yytext);
-        return DOUBLEFLOAT;
+        TRACE("** F64_LIT");
+        CISAlval.fltval = atof(yytext);
+        return F64_LIT;
     }
 
-([0-9]+|[0-9]+"."[0-9]+)"e"("+"|"-")[0-9]+":df" {
-        TRACE("\n** DOUBLE ");
-        CISAlval.fp = atof(yytext);
-        return DOUBLEFLOAT;
+([0-9]+|[0-9]+"."[0-9]+)[eE]("+"|"-")[0-9]+":df" {
+        TRACE("** F64_LIT");
+        CISAlval.fltval = atof(yytext);
+        return F64_LIT;
     }
 
-qSLMSize[ ]*=[ ]* {TRACE("\n** SLM Size "); CISAlval.string = "SLMSize"; return SLM_SIZE;}
-
-qFlagRegNum[ ]*=[ ]* {TRACE("\n** Flag regisetr number "); CISAlval.string = "FlagRegNum"; return FLAG_REG_NAME;}
-
-qSurfaceUsage[ ]*=[ ]* {TRACE("\n** Surface Usage number "); CISAlval.string = "SurfaceUsage"; return SURF_USE_NAME;}
-
-phyReg[ ]*=[ ]* {TRACE("\n** Physical Register "); return PHYSICAL_REGISTER;}
-
-num_elts[ ]*=[ ]* {TRACE("\n** Number of element "); return NUM_ELTS;}
-
-v_name[ ]*=[ ]* {TRACE("\n** V_NAME of element "); return V_NAME_TOKEN;}
-
-align[ ]*=[ ]* {TRACE("\n** Alignment "); return ALIGN;}
-
-offset[ ]*=[ ]* {TRACE("\n** Offset "); return OFFSET;}
-
-size[ ]*=[ ]* {TRACE("\n** Size "); return SIZE;}
-
-alias[ ]*=[ ]* {TRACE("\n** ALIAS "); return ALIAS;}
 
 
-v_type[ ]*=[ ]*F {
-        TRACE("\n** General variable type");
-        CISAlval.string = strdup(yytext);
-        return F_CLASS;
-    }
-
-v_type[ ]*=[ ]*G {
-        TRACE("\n** General variable type");
-        CISAlval.string = strdup(yytext);
-        return G_CLASS;
-    }
-
-v_type[ ]*=[ ]*A {
-        TRACE("\n** Address variable type");
-        CISAlval.string = strdup(yytext);
-        return A_CLASS;
-    }
-
-v_type[ ]*=[ ]*P {
-        TRACE("\n** Predicate variable type");
-        CISAlval.string = strdup(yytext);
-        return P_CLASS;
-    }
-
-v_type[ ]*=[ ]*S {
-        TRACE("\n** Sampler variable type");
-        CISAlval.string = strdup(yytext);
-        return S_CLASS;
-    }
-
-v_type[ ]*=[ ]*T {
-        TRACE("\n** Surface variable type");
-        CISAlval.string = strdup(yytext);
-        return T_CLASS;
-    }
-
-type[ ]*=[ ]*(ud|d|uw|w|ub|b|df|f|bool|uq|q|UD|D|UW|W|UB|B|DF|F|Bool|BOOL|UQ|Q|hf|HF)  {
-        TRACE("\n** TYPE ");
+type[ ]*=[ ]*(ud|d|uw|w|ub|b|df|f|bool|uq|q|UD|D|UW|W|UB|B|DF|F|Bool|BOOL|UQ|Q|hf8?|HF8?|bf8?|BF8?|uv|UV|tf32|TF32|e2m1|E2M1) {
+        TRACE("** TYPE");
         CISAlval.type = str2type(yytext, yyleng);
         return DECL_DATA_TYPE;
     }
 
+2GRF {
+        /* other cases are handled as VAR */
+        TRACE("** AlignType - 2GRF");
+        CISAlval.align = ALIGN_2_GRF;
+        // fprintf(stderr, "%s", "2GRF symbol is deprecated; please use GRFx2");
+        return ALIGN_KEYWORD;
+}
 
-byte|word|dword|qword|oword|GRF|2GRF  {
-        //------- Align Support in Declaration -------------
-        TRACE("\n** AlignType ");
-        if (strcmp(yytext, "byte") == 0)
-            CISAlval.align = ALIGN_BYTE;
-        if (strcmp(yytext, "word") == 0)
-            CISAlval.align = ALIGN_WORD;
-        else if (strcmp(yytext, "dword") == 0)
-            CISAlval.align = ALIGN_DWORD;
-        else if (strcmp(yytext, "qword") == 0)
-            CISAlval.align = ALIGN_QWORD;
-        else if (strcmp(yytext, "oword") == 0)
-            CISAlval.align = ALIGN_OWORD;
-        else if (strcmp(yytext, "GRF") == 0)
-            CISAlval.align = ALIGN_GRF;
-        else if (strcmp(yytext, "2GRF") == 0)
-            CISAlval.align = ALIGN_2_GRF;
-        else
-            CISAlval.align = ALIGN_UNDEF;
+32word {
+        /* other cases are handled as VAR */
+        TRACE("** AlignType - 32word");
+        CISAlval.align = ALIGN_32WORD;
+        return ALIGN_KEYWORD;
+}
+64word {
+        /* other cases are handled as VAR */
+        TRACE("** AlignType - 64word");
+        CISAlval.align = ALIGN_64WORD;
+        return ALIGN_KEYWORD;
+}
 
-        return ALIGNTYPE;
-    }
+"(-)"    {TRACE("** SRCMOD_NEG"); return SRCMOD_NEG;}
+"(abs)"  {TRACE("** SRCMOD_ABS"); return SRCMOD_ABS;}
+"(-abs)" {TRACE("** SRCMOD_NEGABS"); return SRCMOD_NEGABS;}
+"(~)"    {TRACE("** SRCMOD_NOT"); return SRCMOD_NOT;}
 
-M1|M2|M3|M4|M5|M6|M7|M8|M1_NM|M2_NM|M3_NM|M4_NM|M5_NM|M6_NM|M7_NM|M8_NM|NoMask {
-        TRACE("\n** EMASK control ");
-        CISAlval.emask = Get_CISA_Emask(yytext);
-        return EMASK;
-    }
-
-"abs"    {TRACE("\n** ABS ");  return ABS;}
-
-".sat"   {TRACE("\n** SAT ");  return SAT;}
+".sat"   {TRACE("** SAT");  return SAT;}
 
 ".pixel_null_mask" {
-        TRACE("\n** PIXEL_NULL_MASK");
+        TRACE("** PIXEL_NULL_MASK");
         return PIXEL_NULL_MASK;
     }
 
 ".cps" {
-        TRACE("\n** CPS LOD Compensation enable");
+        TRACE("** CPS LOD Compensation enable");
         return CPS;
     }
 
 ".divS" {
-        TRACE("\n** non-uniform Sampler State");
+        TRACE("** non-uniform Sampler State");
         return NON_UNIFORM_SAMPLER;
     }
 
 
 "."(eq|ne|gt|ge|lt|le|EQ|NE|GT|GE|LT|LE) {
-        TRACE("\n** COND_MOD ");
-        CISAlval.mod = str2cond(yytext+1);
+        TRACE("** COND_MOD");
+        CISAlval.cond_mod = str2cond(yytext+1);
         return COND_MOD;
     }
 
 :(df|DF)  {
-        TRACE("\n** DFTYPE ");
+        TRACE("** DFTYPE");
         CISAlval.type = str2type(yytext, yyleng);
         return DFTYPE;
     }
 
 :(f|F)      {
-        TRACE("\n** FTYPE ");
+        TRACE("** FTYPE");
         CISAlval.type = str2type(yytext, yyleng);
         return FTYPE;
     }
 
 :(hf|HF)  {
-        TRACE("\n** HFTYPE ");
+        TRACE("** HFTYPE");
         CISAlval.type = str2type(yytext, yyleng);
         return HFTYPE;
     }
 
+:(bf|BF)  {
+        TRACE("** BFTYPE");
+        CISAlval.type = str2type(yytext, yyleng);
+        return BFTYPE;
+    }
+
 :(ud|d|uw|w|ub|b|bool|UD|D|UW|W|UB|B|BOOL|Bool|q|uq|Q|UQ|hf|HF)  {
-        TRACE("\n** DATA TYPE ");
+        TRACE("** DATA TYPE");
         CISAlval.type = str2type(yytext, yyleng);
         return ITYPE;
     }
-(ud|d|uw|w|ub|b|bool|UD|D|UW|W|UB|B|BOOL|Bool|f|F|q|uq|Q|UQ|hf|HF)  {
-        TRACE("\n** RETURN TYPE ");
-        CISAlval.type = str2type(yytext, yyleng);
-        return RETURN_TYPE;
-    }
 
-:(v|vf|V|VF|uv)  {
-        TRACE("\n** VTYPE ");
+:(v|vf|V|VF|uv|UV)  {
+        TRACE("** VTYPE");
         CISAlval.type = str2type(yytext, yyleng);
         return VTYPE;
     }
 
+:a(64|32|32s|32u|16) {
+        TRACE("** LSC_ADDR_SIZE_TK");
+
+        if (yytext[2]  == '6')
+          CISAlval.lsc_addr_size = LSC_ADDR_SIZE_64b;
+        else if (yytext[2]  == '3') {
+          CISAlval.lsc_addr_size = LSC_ADDR_SIZE_32b;
+          CISAlval.lsc_addr_size =
+            yytext[4] == 's' ? LSC_ADDR_SIZE_32bS :
+            yytext[4] == 'u' ? LSC_ADDR_SIZE_32bU :
+                               LSC_ADDR_SIZE_32b;
+        }
+        else
+          CISAlval.lsc_addr_size = LSC_ADDR_SIZE_16b;
+        return LSC_ADDR_SIZE_TK;
+    }
+
+
+:((d64|d32|d16|d8|d8u32|d8c32|d16u32|d16c32|d16u32h|d16c32h)|(u64|u32|u16|u8|u8c32|u16c32|u16c32h))(x(64|32|16|8|4|3|2|1))?t? {
+        TRACE("** LSC_DATA_SHAPE_TK");
+
+        int off = 1;
+        LSC_DATA_SIZE dsz = decodeDataSizePrefix(yytext,&off);
+        LSC_DATA_ELEMS vsz = decodeDataElems(yytext,&off);
+        LSC_DATA_ORDER trans = LSC_DATA_ORDER_NONTRANSPOSE;
+        if (yytext[off] == 't') {
+            trans = LSC_DATA_ORDER_TRANSPOSE;
+        }
+
+        CISAlval.lsc_data_shape.size = dsz;
+        CISAlval.lsc_data_shape.elems = vsz;
+        CISAlval.lsc_data_shape.order = trans;
+
+        return LSC_DATA_SHAPE_TK;
+    }
+
+:((d64|d32|d16|d8|d8c32|d16c32|d16c32h)|(u64|u32|u16|u8|u8c32|u16c32|u16c32h))\.((xy?z?w?)|(yz?w?)|(zw?)|(w)) {
+        TRACE("** LSC_DATA_SHAPE_TK_CHMASK");
+        int off = 1; // if there's an x (vector suffix), it starts here
+        LSC_DATA_SIZE dsz = decodeDataSizePrefix(yytext, &off);
+        off++; // skip the .
+        int chmask = 0;
+        while (off < yyleng) {
+            switch (yytext[off++]) {
+            case 'x': chmask |= LSC_DATA_CHMASK_X; break;
+            case 'y': chmask |= LSC_DATA_CHMASK_Y; break;
+            case 'z': chmask |= LSC_DATA_CHMASK_Z; break;
+            case 'w': chmask |= LSC_DATA_CHMASK_W; break;
+            default: break; // unreachable
+            }
+        }
+        CISAlval.lsc_data_shape.size = dsz;
+        CISAlval.lsc_data_shape.order = LSC_DATA_ORDER_NONTRANSPOSE;
+        CISAlval.lsc_data_shape.chmask = chmask;
+        return LSC_DATA_SHAPE_TK_CHMASK;
+    }
+
+:((d64|d32|d16|d8|d8c32|d16c32|d16c32h)|(u64|u32|u16|u8|u8c32|u16c32|u16c32h))"."([1-9][0-9]*x)?([1-9][0-9]*x)([1-9][0-9]*)(n|t)?(n|t)? {
+        TRACE("** LSC_DATA_SHAPE_TK_BLOCK2D");
+
+        int off = 0;
+        off++; // skip 'd' prefix
+
+        LSC_DATA_SIZE dsz = decodeDataSizePrefix(yytext, &off);
+
+        auto parseNextInt =
+            [&]() {
+                if (!isdigit(yytext[off]))
+                    YY_FATAL_ERROR("LEXICAL SPEC ERROR (should be digit)");
+                int val = 0;
+                while (isdigit(yytext[off]))
+                    val = 10*val + yytext[off++] - '0';
+                return val;
+            };
+
+        off++; // skip '.'
+        // e.g.  d8.2x32x32nn or d8.32x64 (implicitly .1x32x64)
+
+        int numBlocks = 1;
+        int width = parseNextInt(); // width
+        off++; // 'x'
+        int height = parseNextInt(); // num blocks or height
+        if (yytext[off] == 'x') {
+            // e.g. 2x32x32...: arrlen x width x height
+            off++;
+            numBlocks = width;
+            width = height;
+            height = parseNextInt();
+        } // else: short form: e.g. 32x32 (width x height)
+        LSC_DATA_ORDER dord = LSC_DATA_ORDER_NONTRANSPOSE;
+        bool vnni = false;
+        if (yytext[off] == 'n' || yytext[off] == 't') {
+            dord = yytext[off] == 't' ?
+                LSC_DATA_ORDER_TRANSPOSE : LSC_DATA_ORDER_NONTRANSPOSE;
+            off++;
+            if (yytext[off] == 'n' || yytext[off] == 't') {
+                vnni = yytext[off] == 't';
+                off++;
+            }
+        }
+        if (yytext[off] != 0)
+            YY_FATAL_ERROR("LEXICAL SPEC ERROR (should NUL)");
+
+        CISAlval.lsc_data_shape2d.size = dsz;
+        CISAlval.lsc_data_shape2d.order = dord;
+        CISAlval.lsc_data_shape2d.blocks = numBlocks;
+        CISAlval.lsc_data_shape2d.width = width;
+        CISAlval.lsc_data_shape2d.height = height;
+        CISAlval.lsc_data_shape2d.vnni = vnni;
+
+        return LSC_DATA_SHAPE_TK_BLOCK2D;
+    }
+
+"."(df|uc|ca|wb|wt|st|cc|ri) {
+        if (strcmp(yytext+1,"df") == 0) {
+            CISAlval.lsc_caching_opt = LSC_CACHING_DEFAULT;
+        } else if (strcmp(yytext+1,"uc") == 0) {
+            CISAlval.lsc_caching_opt = LSC_CACHING_UNCACHED;
+        } else if (strcmp(yytext+1,"ca") == 0) {
+            CISAlval.lsc_caching_opt = LSC_CACHING_CACHED;
+        } else if (strcmp(yytext+1,"wb") == 0) {
+            CISAlval.lsc_caching_opt = LSC_CACHING_WRITEBACK;
+        } else if (strcmp(yytext+1,"wt") == 0) {
+            CISAlval.lsc_caching_opt = LSC_CACHING_WRITETHROUGH;
+        } else if (strcmp(yytext+1,"st") == 0) {
+            CISAlval.lsc_caching_opt = LSC_CACHING_STREAMING;
+        } else if (strcmp(yytext+1,"cc") == 0) {
+            CISAlval.lsc_caching_opt = LSC_CACHING_CONSTCACHED;
+        } else { /* ri */
+            CISAlval.lsc_caching_opt = LSC_CACHING_READINVALIDATE;
+        }
+        return LSC_CACHING_OPT;
+    }
+
+"."(set|reset) {
+      if (strcmp(yytext+1, "reset") == 0) {
+        CISAlval.lsc_cache_ctrl_operation = CCOP_DIRTY_RESET;
+      }
+      return LSC_CACHE_CTRL_OPERATION_TYPE;
+  }
+
+"."(64B|128B|192B|256B) {
+      if (strcmp(yytext+1, "64B") == 0) {
+        CISAlval.lsc_cache_ctrl_size = CCSIZE_64B;
+      } else {
+        CISAlval.lsc_cache_ctrl_size = CCSIZE_64B;
+      }
+      return LSC_CACHE_CTRL_SIZE_TYPE;
+}
+
+".ov"   {TRACE("** OV"); return OV;}
+".msaa" {TRACE("** MSAA"); return MSAA;}
+flat   {return LSC_AM_FLAT;}
+bti    {return LSC_AM_BTI;}
+ss     {return LSC_AM_SS;}
+bss    {return LSC_AM_BSS;}
+arg    {return LSC_AM_ARG;}
+surf   {return LSC_AM_SURF;}
+
+".none" {
+        CISAlval.lsc_fence_op = LSC_FENCE_OP_NONE;
+        return LSC_FENCE_OP_TYPE;
+    }
+".evict" {
+        CISAlval.lsc_fence_op = LSC_FENCE_OP_EVICT;
+        return LSC_FENCE_OP_TYPE;
+    }
+".invalidate" {
+        CISAlval.lsc_fence_op = LSC_FENCE_OP_INVALIDATE;
+        return LSC_FENCE_OP_TYPE;
+    }
+".discard" {
+        CISAlval.lsc_fence_op = LSC_FENCE_OP_DISCARD;
+        return LSC_FENCE_OP_TYPE;
+    }
+".clean" {
+        CISAlval.lsc_fence_op = LSC_FENCE_OP_CLEAN;
+        return LSC_FENCE_OP_TYPE;
+    }
+".flushl3" {
+        CISAlval.lsc_fence_op = LSC_FENCE_OP_FLUSHL3;
+        return LSC_FENCE_OP_TYPE;
+    }
+".type6" {
+        CISAlval.lsc_fence_op = LSC_FENCE_OP_TYPE6;
+        return LSC_FENCE_OP_TYPE;
+    }
+
+".group" {
+        CISAlval.lsc_scope = LSC_SCOPE_GROUP;
+        return LSC_FENCE_SCOPE;
+    }
+".local" {
+        CISAlval.lsc_scope = LSC_SCOPE_LOCAL;
+        return LSC_FENCE_SCOPE;
+    }
+".tile" {
+        CISAlval.lsc_scope = LSC_SCOPE_TILE;
+        return LSC_FENCE_SCOPE;
+    }
+".gpu" {
+        CISAlval.lsc_scope = LSC_SCOPE_GPU;
+        return LSC_FENCE_SCOPE;
+    }
+".gpus" {
+        CISAlval.lsc_scope = LSC_SCOPE_GPUS;
+        return LSC_FENCE_SCOPE;
+    }
+".sysrel" {
+        CISAlval.lsc_scope = LSC_SCOPE_SYSREL;
+        return LSC_FENCE_SCOPE;
+    }
+".sysacq" {
+        CISAlval.lsc_scope = LSC_SCOPE_SYSACQ;
+        return LSC_FENCE_SCOPE;
+    }
+
+".ugml" {
+        CISAlval.lsc_sfid = LSC_UGML;
+        return LSC_SFID_UNTYPED_TOKEN;
+    }
+".ugm" {
+        CISAlval.lsc_sfid = LSC_UGM;
+        return LSC_SFID_UNTYPED_TOKEN;
+    }
+".slm" {
+        CISAlval.lsc_sfid = LSC_SLM;
+        return LSC_SFID_UNTYPED_TOKEN;
+    }
+".tgm" {
+        CISAlval.lsc_sfid = LSC_TGM;
+        return LSC_SFID_TYPED_TOKEN;
+    }
+".aligned" {
+        return SVM_ALIGNED;
+    }
+".unaligned" {
+        return SVM_UNALIGNED;
+    }
 
 
 
 "."((R|r)((G|g)?(B|b)?(A|a)?)|(G|g)((B|b)?(A|a)?)|(B|b)((A|a)?)|(A|a))  {
-        TRACE("\n** CHANNEL MASK ");
+        TRACE("** CHANNEL MASK");
         CISAlval.s_channel = ChannelMask::createFromString(yytext+1).getAPI();
         return SAMPLER_CHANNEL;
     }
 
 "."(16-full|16-downsampled|8-full|8-downsampled) {
-        TRACE("\n** OUTPUT_FORMAT ");
+        TRACE("** OUTPUT_FORMAT");
         CISAlval.s_channel_output = Get_Channel_Output(yytext+1);
         return CHANNEL_OUTPUT;
     }
 
 "."("<"[a-zA-Z]+">")+ {
-        TRACE("\n** RTWRITE OPTION ");
-        CISAlval.string = strdup(yytext+1);
+        TRACE("** RTWRITE OPTION");
+        CISAlval.string = duplicateTokenString(yytext+1);
         return RTWRITE_OPTION;
     }
 
-"."(0|A)(0|B)(0|G)(0|R) {
-        TRACE("\n** SLM CHANNELS ");
-        CISAlval.s_channel = ChannelMask::createFromString(yytext+1).getAPI();
-        return SLM_CHANNEL;
+".any" {
+        TRACE("** PRED_CNTL (.any)");
+        CISAlval.pred_ctrl = PRED_CTRL_ANY;
+        return PRED_CNTL;
     }
-
-"."(inter|intra|both) {
-        TRACE("\n** VME_TYPE ");
-        CISAlval.VME_type = VMEType(yytext+1);
-        return VME_TYPE;
-    }
-
-"."(any|all) {
-        TRACE("\n** PRED_CNTL ");
-        CISAlval.string = strdup(yytext+1);
+".all" {
+        TRACE("** PRED_CNTL (.all)");
+        CISAlval.pred_ctrl = PRED_CTRL_ALL;
         return PRED_CNTL;
     }
 
 
-V0 {
-        TRACE("\n** NULL VAR ");
-        CISAlval.string = strdup(yytext);
-        return NULL_VAR;
+%null {
+        TRACE("** Built-in %%null");
+        CISAlval.string = duplicateTokenString(yytext);
+        return BUILTIN_NULL;
     }
 
-[a-zA-Z][a-zA-Z0-9_]* {
-        TRACE("\n** VAR ");
-        CISAlval.string = strdup(yytext);
-        return VAR;
+%sizeof {
+        TRACE("** Built-in %%sizeof");
+        return BUILTIN_SIZEOF;
+    }
+
+%DispatchSimd {
+        TRACE("** Built-in %%DispatchSimd");
+        return BUILTIN_DISPATCH_SIMD_SIZE;
+    }
+
+
+%[[:alpha:]_][[:alnum:]_]* {
+        // this matches %null, but lex prefers the first pattern
+        TRACE("** Builtin-in variable");
+        CISAlval.string = duplicateTokenString(yytext);
+        return BUILTIN;
+    }
+
+[[:alpha:]_][[:alnum:]_]* {
+        TRACE("** IDENTIFIER");
+        CISAlval.string = duplicateTokenString(yytext);
+        return IDENT;
+    }
+
+".uniform" {
+        TRACE("** UNIFORM");
+        CISAlval.string = duplicateTokenString(yytext);
+        return UNIFORM;
+    }
+
+".noreturn" {
+        TRACE("** NORETURN");
+        CISAlval.string = duplicateTokenString(yytext);
+        return NORETURN;
     }
 
 
 
 
-
-[^ \t\n]       {TRACE("\n** SPACE END"); return *yytext;}
+[^ \t\n]       {TRACE("** SPACE END"); return *yytext;}
 
 "."(E?I?S?C?R?(L1)?)     {
-        TRACE("\n** FENCE Options ");
+        TRACE("** FENCE Options");
 
         CISAlval.fence_options = FENCEOptions(yytext+1);
         return FENCE_OPTIONS;
     }
 
-[ \n\t]+"\\"\n {TRACE("\n** Multiple instructions in a line");}
+[ \n\t]+"\\"\n {TRACE("** Multiple instructions in a line");}
 
-'<EOF>' {
-        TRACE("\n** End Of File");
-        CISAlval.file_end = true;
-        return FILE_EOF;
-    }
+
 %%
 
 int yywrap() { return 1;}
@@ -934,12 +1554,146 @@ static VISA_Type str2type(const char *str, int str_len)
 }
 
 
+static GenPrecision str2Precision(const char *str, int str_len)
+{
+    if (str_len == 2) {
+        char c0 = tolower(str[0]);
+        char c1 = str[1];
+        if (c0 == 's') {
+            switch (c1) {
+            default: break; // fall-thru
+            case '1' : return GenPrecision::S1;
+            case '2' : return GenPrecision::S2;
+            case '4' : return GenPrecision::S4;
+            case '8' : return GenPrecision::S8;
+            }
+        } else if (c0 == 'u') {
+            switch (c1) {
+            default: break; // fall-thru
+            case '1' : return GenPrecision::U1;
+            case '2' : return GenPrecision::U2;
+            case '4' : return GenPrecision::U4;
+            case '8' : return GenPrecision::U8;
+            }
+        } else if (c0 == 'b') {
+            c1 = tolower(c1);
+            if (c1 == 'f') {
+               return GenPrecision::BF16;
+            }
+        } else if (c0 == 'h') {
+            c1 = tolower(c1);
+            if (c1 == 'f') {
+                return GenPrecision::FP16;
+            }
+        }
+    }
+    else if (str_len == 3) {
+      char c0 = tolower(str[0]);
+      char c1 = tolower(str[1]);
+      char c2 = tolower(str[2]);
+      if (c0 == 'b' && c1 == 'f' && c2 == '8')
+        return GenPrecision::BF8;
+      else if (c0 == 'h' && c1 == 'f' && c2 == '8')
+        return GenPrecision::HF8;
+    }
+    else if (str_len == 4) {
+      char c0 = tolower(str[0]);
+      char c1 = tolower(str[1]);
+      char c2 = tolower(str[2]);
+      char c3 = tolower(str[3]);
+      if (c0 == 'e' && c1 == '2' && c2 == 'm' && c3 == '1')
+        return GenPrecision::E2M1;
+    }
+
+    YY_FATAL_ERROR("Invalid Gen Precision");
+
+    return GenPrecision::INVALID;
+}
+
+static LSC_OP str2lscop(const char *str)
+{
+    // could get called for typed, but untyped has all subops and
+    // will return the correct subopcode.
+    const auto &lsc_op = CISA_INST_table[ISA_LSC_UNTYPED];
+    return (LSC_OP)lsc_op.getSubInstDescByName(str).subOpcode;
+}
+
+static LSC_DATA_SIZE decodeDataSizePrefix(const char *yytext, int *off) {
+    LSC_DATA_SIZE dsz = LSC_DATA_SIZE_INVALID;
+    *off += 1; // 'd' or 'u'
+    if (strncmp(yytext + *off,"8u32", 4) == 0 ||
+        strncmp(yytext + *off,"8c32", 4) == 0) {
+        dsz = LSC_DATA_SIZE_8c32b;
+        *off += 4;
+    } else if (strncmp(yytext + *off, "16u32h", 6) == 0 ||
+               strncmp(yytext + *off, "16c32h", 6) == 0) {
+        // must be above "u16c32" case (longest match first)
+        dsz = LSC_DATA_SIZE_16c32bH;
+        *off += 6;
+    } else if (strncmp(yytext + *off, "16u32", 5) == 0 ||
+               strncmp(yytext + *off, "16c32", 5) == 0) {
+        dsz = LSC_DATA_SIZE_16c32b;
+        *off += 5;
+    } else if (strncmp(yytext + *off, "64", 2) == 0) {
+        dsz = LSC_DATA_SIZE_64b;
+        *off += 2;
+    } else if (strncmp(yytext + *off, "32", 2) == 0) {
+        dsz = LSC_DATA_SIZE_32b;
+        *off += 2;
+    } else if (strncmp(yytext + *off, "16", 2) == 0) {
+        dsz = LSC_DATA_SIZE_16b;
+        *off += 2;
+    } else if (strncmp(yytext + *off, "8", 1) == 0) {
+        dsz = LSC_DATA_SIZE_8b;
+        *off += 1;
+    } else {
+        YY_FATAL_ERROR("decodeDataSizePrefix: lexical spec error (the pattern is busted)");
+    }
+    return dsz;
+}
+
+static LSC_DATA_ELEMS decodeDataElems(const char *str, int *off)
+{
+    LSC_DATA_ELEMS vsz = LSC_DATA_ELEMS_1;
+    if (yytext[*off] == 'x') {
+        *off += 1;
+        if (strncmp(yytext + *off,"64", 2) == 0) {
+            vsz = LSC_DATA_ELEMS_64;
+            *off += 2;
+        } else if (strncmp(yytext + *off,"32", 2) == 0) {
+            vsz = LSC_DATA_ELEMS_32;
+            *off += 2;
+        } else if (strncmp(yytext + *off,"16", 2) == 0) {
+            vsz = LSC_DATA_ELEMS_16;
+            *off += 2;
+        } else if (yytext[*off] == '8') {
+            vsz = LSC_DATA_ELEMS_8;
+            *off += 1;
+        } else if (yytext[*off] == '4') {
+            vsz = LSC_DATA_ELEMS_4;
+            *off += 1;
+        } else if (yytext[*off] == '3') {
+            vsz = LSC_DATA_ELEMS_3;
+            *off += 1;
+        } else if (yytext[*off] == '2') {
+            vsz = LSC_DATA_ELEMS_2;
+            *off += 1;
+        } else if (yytext[*off] == '1') {
+            vsz = LSC_DATA_ELEMS_1;
+            *off += 1;
+        } else {
+            YY_FATAL_ERROR("decodeDataElems: lexical spec error (the pattern is busted)");
+        }
+    }
+    return vsz;
+}
+
 // convert "z" to Mod_z
-static Common_ISA_Cond_Mod str2cond(const char *str)
+static VISA_Cond_Mod str2cond(const char *str)
 {
     for (int i = 0; i < ISA_CMP_UNDEF; i++)
         if (strcmp(Rel_op_str[i], str) == 0)
-            return (Common_ISA_Cond_Mod)i;
+            return (VISA_Cond_Mod)i;
 
     YY_FATAL_ERROR("Invalid Data Type");
 
@@ -955,7 +1709,7 @@ static unsigned hexCharToDigit(char d)
     else if (d >= 'A' && d <= 'F')
         return d - 'A' + 10;
 
-    YY_FATAL_ERROR("Invalid Hex Digit");
+    YY_FATAL_ERROR("lexical error: invalid hex digit");
 
     return 0;
 }
@@ -964,7 +1718,7 @@ static unsigned hexCharToDigit(char d)
 static int64_t hexToInt(const char *hex_str, int str_len)
 {
     if (str_len > 16) { // make sure is within 32 bits
-        YY_FATAL_ERROR("Hex number larger than 8 digits");
+        YY_FATAL_ERROR("lexical error: hex literal too long");
     }
 
     uint64_t result = 0;
@@ -988,11 +1742,11 @@ static ISA_Opcode str2opcode(const char *op_str)
     return ISA_RESERVED_0;
 }
 
-static VISASampler3DSubOpCode str2SampleOpcode(const char *str)
+static VISASampler3DSubOpCode str2SampleOpcode(const char *str, TARGET_PLATFORM platform)
 {
-    for (int i = 0; i < ISA_NUM_OPCODE; i++)
-        if (strcmp(SAMPLE_OP_3D_NAME[i], str) == 0)
-            return (VISASampler3DSubOpCode) i;
+    VISASampler3DSubOpCode op = getSampleOpFromName(str, platform);
+    if (op >= 0)
+        return op;
 
     YY_FATAL_ERROR("Invalid 3D Sample OpCode");
 
@@ -1031,7 +1785,7 @@ static OutputFormatControl avs_control(const char* str)
 
     YY_FATAL_ERROR("Invalid AVS Control");
 
-    return CM_16_FULL;
+    return AVS_16_FULL;
 }
 
 static AVSExecMode avsExecMode(const char* str)
@@ -1042,10 +1796,10 @@ static AVSExecMode avsExecMode(const char* str)
 
     YY_FATAL_ERROR("Invalid AVS Exec Mode");
 
-    return CM_AVS_16x4;
+    return AVS_16x4;
 }
 
-static unsigned char FENCEOptions(const char *str)
+static unsigned char FENCEOptions(const char* str)
 {
     int count = strlen(str);
     unsigned char result=0;
@@ -1089,34 +1843,6 @@ static unsigned char FENCEOptions(const char *str)
     return result;
 }
 
-static COMMON_ISA_VME_OP_MODE VMEType(const char* str)
-{
-    for (int i = 0; i < VME_OP_MODE_NUM; i++)
-        if (!strcmp(vme_op_mode_str[i], str))
-            return (COMMON_ISA_VME_OP_MODE)i;
-
-    YY_FATAL_ERROR("Invalid Medial Mode");
-
-    return VME_OP_MODE_NUM;
-}
-
-static Common_VISA_EMask_Ctrl Get_CISA_Emask(const char* str)
-{
-    if(strcmp(str, "NoMask") == 0)
-        return vISA_EMASK_M1_NM;
-    for (int i = 0; i < vISA_NUM_EMASK +1; i++)
-    {
-        if (!strcmp(emask_str[i], str))
-        {
-            return (Common_VISA_EMask_Ctrl)i;
-        }
-    }
-
-    YY_FATAL_ERROR("Invalid emask ");
-    YY_FATAL_ERROR(str);
-    return vISA_EMASK_M1;
-}
-
 static CHANNEL_OUTPUT_FORMAT Get_Channel_Output(const char* str)
 {
     for (int i = 0; i < CHANNEL_OUTPUT_NUM; i++)
@@ -1127,16 +1853,81 @@ static CHANNEL_OUTPUT_FORMAT Get_Channel_Output(const char* str)
         }
     }
 
-    YY_FATAL_ERROR("Invalid channel output format ");
+    YY_FATAL_ERROR("Invalid channel output format\n");
     YY_FATAL_ERROR(str);
     return CHANNEL_16_BIT_FULL;
 }
 
 static void appendStringLiteralChar(char c, char *buf, size_t *len)
 {
-    if (*len == sizeof(CISAlval.strlit)) {
+    if (*len == MAX_STRLIT_SIZE) {
         YY_FATAL_ERROR("string literal too long");
     }
     buf[(*len)++] = c;
     buf[*len] = 0;
+}
+static LFSR_FC str2lfsrfc(const char* str)
+{
+    if(!strcmp(str, "b32"))
+        return LFSR_FC::B32;
+    else if (!strcmp(str, "b16v2"))
+        return LFSR_FC::B16V2;
+    else if (!strcmp(str, "b8v4"))
+        return LFSR_FC::B8V4;
+
+    YY_FATAL_ERROR("Invalid lfsr func control");
+    return LFSR_FC::INVALID;
+}
+
+
+static DNSCL_CONVERT_TYPE str2DnsclConvertType(const char *str, int *offset) {
+    DNSCL_CONVERT_TYPE type = DNSCL_CONVERT_TYPE::INVALID;
+    int len = 8;
+    if (strncmp(yytext + *offset,"bftoe2m1", 8) == 0)
+        type = DNSCL_CONVERT_TYPE::BFTOE2M1;
+    else if (strncmp(yytext + *offset,"bftoint4", 8) == 0)
+        type = DNSCL_CONVERT_TYPE::BFTOINT4;
+    else if (strncmp(yytext + *offset,"hftoe2m1", 8) == 0)
+        type = DNSCL_CONVERT_TYPE::HFTOE2M1;
+    else if (strncmp(yytext + *offset,"hftoint4", 8) == 0)
+        type = DNSCL_CONVERT_TYPE::HFTOINT4;
+    else
+        YY_FATAL_ERROR("Invalid dnscl conversion type");
+
+    if (type != DNSCL_CONVERT_TYPE::INVALID)
+        *offset += len;
+
+    return type;
+}
+
+static DNSCL_MODE str2DnsclMode(const char *str, int *offset){
+    DNSCL_MODE mode = DNSCL_MODE::INVALID;
+    if (strncmp(yytext + *offset,"mode0", 5) == 0)
+        mode = DNSCL_MODE::MODE0;
+    else if (strncmp(yytext + *offset,"mode1", 5) == 0)
+        mode = DNSCL_MODE::MODE1;
+    else if (strncmp(yytext + *offset,"mode2", 5) == 0)
+        mode = DNSCL_MODE::MODE2;
+    else if (strncmp(yytext + *offset,"mode3", 5) == 0)
+        mode = DNSCL_MODE::MODE3;
+    else
+        YY_FATAL_ERROR("Invalid dnscl mode");
+
+    if (mode != DNSCL_MODE::INVALID)
+        *offset += 5;
+
+    return mode;
+}
+
+static DNSCL_RND_MODE str2DnsclRoundMode(const char *str, int *offset){
+    if (strncmp(yytext + *offset,"srnd", 4) == 0) {
+        *offset += 4;
+        return DNSCL_RND_MODE::STOCHASTIC_ROUND;
+    } else if (strncmp(yytext + *offset,"rne", 3) == 0) {
+        *offset += 3;
+        return DNSCL_RND_MODE::RNE;
+    } else {
+        YY_FATAL_ERROR("Invalid dnscl rounding mode");
+        return DNSCL_RND_MODE::INVALID;
+    }
 }

@@ -1,1648 +1,2434 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+// ..Group Instructions..
 
+uint __intel_LocalInvocationIndex();
+uint __intel_WorkgroupSize();
+uint OVERLOADABLE __intel_LocalInvocationId(uint dim);
 
-======================= end_copyright_notice ==================================*/
-
- extern __constant int __UseNative64BitSubgroupBuiltin;
-
-// Group Instructions
-
-uint __spirv_BuiltInLocalInvocationIndex();
-uint __spirv_WorkgroupSize();
-uint __spirv_LocalID(uint dim);
-
-int OVERLOADABLE intel_sub_group_shuffle( int X, uint c );
-long OVERLOADABLE intel_sub_group_shuffle( long X, uint c );
-uint OVERLOADABLE intel_sub_group_shuffle( uint X, uint c );
-ulong OVERLOADABLE intel_sub_group_shuffle( ulong X, uint c );
-half OVERLOADABLE intel_sub_group_shuffle( half X, uint c );
-float OVERLOADABLE intel_sub_group_shuffle( float X, uint c );
+int OVERLOADABLE intel_sub_group_shuffle(int X, uint c);
+long OVERLOADABLE intel_sub_group_shuffle(long X, uint c);
+uint OVERLOADABLE intel_sub_group_shuffle(uint X, uint c);
+ulong OVERLOADABLE intel_sub_group_shuffle(ulong X, uint c);
+half OVERLOADABLE intel_sub_group_shuffle(half X, uint c);
+float OVERLOADABLE intel_sub_group_shuffle(float X, uint c);
 #if defined(cl_khr_fp64)
-double OVERLOADABLE intel_sub_group_shuffle( double X, uint c );
+double OVERLOADABLE intel_sub_group_shuffle(double X, uint c);
 #endif
 
-int OVERLOADABLE intel_sub_group_shuffle_up( int identity, int X, uint c );
-long OVERLOADABLE intel_sub_group_shuffle_up( long identity, long X, uint c );
-uint OVERLOADABLE intel_sub_group_shuffle_up( uint identity, uint X, uint c );
-ulong OVERLOADABLE intel_sub_group_shuffle_up( ulong identity, ulong X, uint c );
-half OVERLOADABLE intel_sub_group_shuffle_up( half identity, half X, uint c );
-float OVERLOADABLE intel_sub_group_shuffle_up( float identity, float X, uint c );
+int OVERLOADABLE intel_sub_group_shuffle_up(int identity, int X, uint c);
+long OVERLOADABLE intel_sub_group_shuffle_up(long identity, long X, uint c);
+uint OVERLOADABLE intel_sub_group_shuffle_up(uint identity, uint X, uint c);
+ulong OVERLOADABLE intel_sub_group_shuffle_up(ulong identity, ulong X, uint c);
+half OVERLOADABLE intel_sub_group_shuffle_up(half identity, half X, uint c);
+float OVERLOADABLE intel_sub_group_shuffle_up(float identity, float X, uint c);
 #if defined(cl_khr_fp64)
-double OVERLOADABLE intel_sub_group_shuffle_up( double identity, double X, uint c );
+double OVERLOADABLE intel_sub_group_shuffle_up(double identity, double X, uint c);
 #endif
 
+#define ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, type)                                          \
+  {                                                                                                                    \
+    if (Stride == 0) {                                                                                                 \
+      ASYNC_WORK_GROUP_COPY(Destination, Source, NumElements, Event, type)                                             \
+      return Event;                                                                                                    \
+    } else {                                                                                                           \
+      ASYNC_WORK_GROUP_STRIDED_COPY_L2G(Destination, Source, NumElements, Stride, Event, type)                         \
+      return Event;                                                                                                    \
+    }                                                                                                                  \
+  }
 
-#define ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, type)                         \
-{                                                                                                    \
-    if ( Stride == 0 )                                                                                \
-    {                                                                                                \
-        ASYNC_WORK_GROUP_COPY(Destination, Source, NumElements, Event, type)                        \
-        return Event;                                                                                \
-    }                                                                                                \
-    else                                                                                            \
-    {                                                                                                \
-        ASYNC_WORK_GROUP_STRIDED_COPY_L2G(Destination, Source, NumElements, Stride, Event, type)    \
-        return Event;                                                                                \
-    }                                                                                                \
-}
+#define ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, type)                                          \
+  {                                                                                                                    \
+    if (Stride == 0) {                                                                                                 \
+      ASYNC_WORK_GROUP_COPY(Destination, Source, NumElements, Event, type)                                             \
+      return Event;                                                                                                    \
+    } else {                                                                                                           \
+      ASYNC_WORK_GROUP_STRIDED_COPY_G2L(Destination, Source, NumElements, Stride, Event, type)                         \
+      return Event;                                                                                                    \
+    }                                                                                                                  \
+  }
 
-#define ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, type)                         \
-{                                                                                                    \
-    if ( Stride == 0 )                                                                                \
-    {                                                                                                \
-        ASYNC_WORK_GROUP_COPY(Destination, Source, NumElements, Event, type)                        \
-        return Event;                                                                                \
-    }                                                                                                \
-    else                                                                                            \
-    {                                                                                                \
-        ASYNC_WORK_GROUP_STRIDED_COPY_G2L(Destination, Source, NumElements, Stride, Event, type)    \
-        return Event;                                                                                \
-    }                                                                                                \
-}
+// L2G
 
+__spirv_Event __attribute__((overloadable)) __spirv_GroupAsyncCopy(int Execution, global char *Destination,
+                                                                   const local char *Source, ulong NumElements,
+                                                                   ulong Stride, __spirv_Event Event){
+    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-//L2G
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global char *Destination, const local char *Source, uint NumElements, uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1i8_p3i8_i64_i64_i64(uint Execution, global uchar *Destination, const local uchar *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global short *Destination, const local short *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1i8_p3i8_i32_i32_i64(uint Execution, global uchar *Destination, const local uchar *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global short *Destination, const local short *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1i16_p3i16_i64_i64_i64(uint Execution, global ushort *Destination, const local ushort *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global int *Destination, const local int *Source, ulong NumElements, ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1i16_p3i16_i32_i32_i64(uint Execution, global ushort *Destination, const local ushort *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global int *Destination, const local int *Source, uint NumElements, uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1i32_p3i32_i64_i64_i64(uint Execution, global uint *Destination, const local uint *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global long *Destination, const local long *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1i32_p3i32_i32_i32_i64(uint Execution, global uint *Destination, const local uint *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global long *Destination, const local long *Source, uint NumElements, uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1i64_p3i64_i64_i64_i64(uint Execution, global ulong *Destination, const local ulong *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global half *Destination, const local half *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1i64_p3i64_i32_i32_i64(uint Execution, global ulong *Destination, const local ulong *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global half *Destination, const local half *Source, uint NumElements, uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1f16_p3f16_i64_i64_i64(uint Execution, global half *Destination, const local half *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global float *Destination, const local float *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1f16_p3f16_i32_i32_i64(uint Execution, global half *Destination, const local half *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
-
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1f32_p3f32_i64_i64_i64(uint Execution, global float *Destination, const local float *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
-
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1f32_p3f32_i32_i32_i64(uint Execution, global float *Destination, const local float *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global float *Destination, const local float *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
 #if defined(cl_khr_fp64)
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1f64_p3f64_i64_i64_i64(uint Execution, global double *Destination, const local double *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global double *Destination, const local double *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1f64_p3f64_i32_i32_i64(uint Execution, global double *Destination, const local double *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global double *Destination, const local double *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
 #endif
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v2i8_p3v2i8_i64_i64_i64(uint Execution, global uchar2 *Destination, const local uchar2 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global char2 *Destination, const local char2 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v2i8_p3v2i8_i32_i32_i64(uint Execution, global uchar2 *Destination, const local uchar2 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global char2 *Destination, const local char2 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v3i8_p3v3i8_i64_i64_i64(uint Execution, global uchar3 *Destination, const local uchar3 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global char3 *Destination, const local char3 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v3i8_p3v3i8_i32_i32_i64(uint Execution, global uchar3 *Destination, const local uchar3 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global char3 *Destination, const local char3 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v4i8_p3v4i8_i64_i64_i64(uint Execution, global uchar4 *Destination, const local uchar4 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global char4 *Destination, const local char4 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v4i8_p3v4i8_i32_i32_i64(uint Execution, global uchar4 *Destination, const local uchar4 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global char4 *Destination, const local char4 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v8i8_p3v8i8_i64_i64_i64(uint Execution, global uchar8 *Destination, const local uchar8 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global char8 *Destination, const local char8 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v8i8_p3v8i8_i32_i32_i64(uint Execution, global uchar8 *Destination, const local uchar8 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global char8 *Destination, const local char8 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v16i8_p3v16i8_i64_i64_i64(uint Execution, global uchar16 *Destination, const local uchar16 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global char16 *Destination, const local char16 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v16i8_p3v16i8_i32_i32_i64(uint Execution, global uchar16 *Destination, const local uchar16 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global char16 *Destination, const local char16 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v2i16_p3v2i16_i64_i64_i64(uint Execution, global ushort2 *Destination, const local ushort2 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global short2 *Destination, const local short2 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v2i16_p3v2i16_i32_i32_i64(uint Execution, global ushort2 *Destination, const local ushort2 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global short2 *Destination, const local short2 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v3i16_p3v3i16_i64_i64_i64(uint Execution, global ushort3 *Destination, const local ushort3 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global short3 *Destination, const local short3 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v3i16_p3v3i16_i32_i32_i64(uint Execution, global ushort3 *Destination, const local ushort3 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global short3 *Destination, const local short3 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v4i16_p3v4i16_i64_i64_i64(uint Execution, global ushort4 *Destination, const local ushort4 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global short4 *Destination, const local short4 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v4i16_p3v4i16_i32_i32_i64(uint Execution, global ushort4 *Destination, const local ushort4 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global short4 *Destination, const local short4 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v8i16_p3v8i16_i64_i64_i64(uint Execution, global ushort8 *Destination, const local ushort8 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global short8 *Destination, const local short8 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v8i16_p3v8i16_i32_i32_i64(uint Execution, global ushort8 *Destination, const local ushort8 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global short8 *Destination, const local short8 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v16i16_p3v16i16_i64_i64_i64(uint Execution, global ushort16 *Destination, const local ushort16 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global short16 *Destination, const local short16 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v16i16_p3v16i16_i32_i32_i64(uint Execution, global ushort16 *Destination, const local ushort16 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global short16 *Destination, const local short16 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v2i32_p3v2i32_i64_i64_i64(uint Execution, global uint2 *Destination, const local uint2 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global int2 *Destination, const local int2 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v2i32_p3v2i32_i32_i32_i64(uint Execution, global uint2 *Destination, const local uint2 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global int2 *Destination, const local int2 *Source, uint NumElements, uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v3i32_p3v3i32_i64_i64_i64(uint Execution, global uint3 *Destination, const local uint3 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global int3 *Destination, const local int3 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v3i32_p3v3i32_i32_i32_i64(uint Execution, global uint3 *Destination, const local uint3 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global int3 *Destination, const local int3 *Source, uint NumElements, uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v4i32_p3v4i32_i64_i64_i64(uint Execution, global uint4 *Destination, const local uint4 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global int4 *Destination, const local int4 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v4i32_p3v4i32_i32_i32_i64(uint Execution, global uint4 *Destination, const local uint4 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global int4 *Destination, const local int4 *Source, uint NumElements, uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v8i32_p3v8i32_i64_i64_i64(uint Execution, global uint8 *Destination, const local uint8 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global int8 *Destination, const local int8 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v8i32_p3v8i32_i32_i32_i64(uint Execution, global uint8 *Destination, const local uint8 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global int8 *Destination, const local int8 *Source, uint NumElements, uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v16i32_p3v16i32_i64_i64_i64(uint Execution, global uint16 *Destination, const local uint16 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global int16 *Destination, const local int16 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v16i32_p3v16i32_i32_i32_i64(uint Execution, global uint16 *Destination, const local uint16 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global int16 *Destination, const local int16 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v2i64_p3v2i64_i64_i64_i64(uint Execution, global ulong2 *Destination, const local ulong2 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global long2 *Destination, const local long2 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v2i64_p3v2i64_i32_i32_i64(uint Execution, global ulong2 *Destination, const local ulong2 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global long2 *Destination, const local long2 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v3i64_p3v3i64_i64_i64_i64(uint Execution, global ulong3 *Destination, const local ulong3 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global long3 *Destination, const local long3 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v3i64_p3v3i64_i32_i32_i64(uint Execution, global ulong3 *Destination, const local ulong3 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global long3 *Destination, const local long3 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v4i64_p3v4i64_i64_i64_i64(uint Execution, global ulong4 *Destination, const local ulong4 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global long4 *Destination, const local long4 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v4i64_p3v4i64_i32_i32_i64(uint Execution, global ulong4 *Destination, const local ulong4 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global long4 *Destination, const local long4 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v8i64_p3v8i64_i64_i64_i64(uint Execution, global ulong8 *Destination, const local ulong8 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global long8 *Destination, const local long8 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v8i64_p3v8i64_i32_i32_i64(uint Execution, global ulong8 *Destination, const local ulong8 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global long8 *Destination, const local long8 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v16i64_p3v16i64_i64_i64_i64(uint Execution, global ulong16 *Destination, const local ulong16 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global long16 *Destination, const local long16 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v16i64_p3v16i64_i32_i32_i64(uint Execution, global ulong16 *Destination, const local ulong16 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global long16 *Destination, const local long16 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v2f16_p3v2f16_i64_i64_i64(uint Execution, global half2 *Destination, const local half2 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global half2 *Destination, const local half2 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v2f16_p3v2f16_i32_i32_i64(uint Execution, global half2 *Destination, const local half2 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global half2 *Destination, const local half2 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v3f16_p3v3f16_i64_i64_i64(uint Execution, global half3 *Destination, const local half3 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global half3 *Destination, const local half3 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v3f16_p3v3f16_i32_i32_i64(uint Execution, global half3 *Destination, const local half3 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global half3 *Destination, const local half3 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v4f16_p3v4f16_i64_i64_i64(uint Execution, global half4 *Destination, const local half4 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global half4 *Destination, const local half4 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v4f16_p3v4f16_i32_i32_i64(uint Execution, global half4 *Destination, const local half4 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global half4 *Destination, const local half4 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v8f16_p3v8f16_i64_i64_i64(uint Execution, global half8 *Destination, const local half8 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global half8 *Destination, const local half8 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v8f16_p3v8f16_i32_i32_i64(uint Execution, global half8 *Destination, const local half8 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global half8 *Destination, const local half8 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v16f16_p3v16f16_i64_i64_i64(uint Execution, global half16 *Destination, const local half16 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global half16 *Destination, const local half16 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v16f16_p3v16f16_i32_i32_i64(uint Execution, global half16 *Destination, const local half16 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global half16 *Destination, const local half16 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v2f32_p3v2f32_i64_i64_i64(uint Execution, global float2 *Destination, const local float2 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global float2 *Destination, const local float2 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v2f32_p3v2f32_i32_i32_i64(uint Execution, global float2 *Destination, const local float2 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global float2 *Destination, const local float2 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v3f32_p3v3f32_i64_i64_i64(uint Execution, global float3 *Destination, const local float3 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global float3 *Destination, const local float3 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v3f32_p3v3f32_i32_i32_i64(uint Execution, global float3 *Destination, const local float3 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global float3 *Destination, const local float3 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v4f32_p3v4f32_i64_i64_i64(uint Execution, global float4 *Destination, const local float4 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global float4 *Destination, const local float4 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v4f32_p3v4f32_i32_i32_i64(uint Execution, global float4 *Destination, const local float4 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global float4 *Destination, const local float4 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v8f32_p3v8f32_i64_i64_i64(uint Execution, global float8 *Destination, const local float8 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global float8 *Destination, const local float8 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v8f32_p3v8f32_i32_i32_i64(uint Execution, global float8 *Destination, const local float8 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global float8 *Destination, const local float8 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v16f32_p3v16f32_i64_i64_i64(uint Execution, global float16 *Destination, const local float16 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global float16 *Destination, const local float16 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v16f32_p3v16f32_i32_i32_i64(uint Execution, global float16 *Destination, const local float16 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global float16 *Destination, const local float16 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
 #if defined(cl_khr_fp64)
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v2f64_p3v2f64_i64_i64_i64(uint Execution, global double2 *Destination, const local double2 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global double2 *Destination, const local double2 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v2f64_p3v2f64_i32_i32_i64(uint Execution, global double2 *Destination, const local double2 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global double2 *Destination, const local double2 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v3f64_p3v3f64_i64_i64_i64(uint Execution, global double3 *Destination, const local double3 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global double3 *Destination, const local double3 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v3f64_p3v3f64_i32_i32_i64(uint Execution, global double3 *Destination, const local double3 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global double3 *Destination, const local double3 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v4f64_p3v4f64_i64_i64_i64(uint Execution, global double4 *Destination, const local double4 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global double4 *Destination, const local double4 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v4f64_p3v4f64_i32_i32_i64(uint Execution, global double4 *Destination, const local double4 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global double4 *Destination, const local double4 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v8f64_p3v8f64_i64_i64_i64(uint Execution, global double8 *Destination, const local double8 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global double8 *Destination, const local double8 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v8f64_p3v8f64_i32_i32_i64(uint Execution, global double8 *Destination, const local double8 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global double8 *Destination, const local double8 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v16f64_p3v16f64_i64_i64_i64(uint Execution, global double16 *Destination, const local double16 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global double16 *Destination, const local double16 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p1v16f64_p3v16f64_i32_i32_i64(uint Execution, global double16 *Destination, const local double16 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, global double16 *Destination, const local double16 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_L2G(Destination, Source, NumElements, Stride, Event, uint)}
 
-#endif //defined(cl_khr_fp64)
+#endif // defined(cl_khr_fp64)
 
-//G2L
+// G2L
 
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local char *Destination, const global char *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3i8_p1i8_i64_i64_i64(uint Execution, local uchar *Destination, const global uchar *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local char *Destination, const global char *Source, uint NumElements, uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3i8_p1i8_i32_i32_i64(uint Execution, local uchar *Destination, const global uchar *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local short *Destination, const global short *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3i16_p1i16_i64_i64_i64(uint Execution, local ushort *Destination, const global ushort *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local short *Destination, const global short *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3i16_p1i16_i32_i32_i64(uint Execution, local ushort *Destination, const global ushort *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local int *Destination, const global int *Source, ulong NumElements, ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3i32_p1i32_i64_i64_i64(uint Execution, local uint *Destination, const global uint *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local int *Destination, const global int *Source, uint NumElements, uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3i32_p1i32_i32_i32_i64(uint Execution, local uint *Destination, const global uint *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local long *Destination, const global long *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3i64_p1i64_i64_i64_i64(uint Execution, local ulong *Destination, const global ulong *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local long *Destination, const global long *Source, uint NumElements, uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3i64_p1i64_i32_i32_i64(uint Execution, local ulong *Destination, const global ulong *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local half *Destination, const global half *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3f16_p1f16_i64_i64_i64(uint Execution, local half *Destination, const global half *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local half *Destination, const global half *Source, uint NumElements, uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3f16_p1f16_i32_i32_i64(uint Execution, local half *Destination, const global half *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local float *Destination, const global float *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3f32_p1f32_i64_i64_i64(uint Execution, local float *Destination, const global float *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
-
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3f32_p1f32_i32_i32_i64(uint Execution, local float *Destination, const global float *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local float *Destination, const global float *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
 #if defined(cl_khr_fp64)
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3f64_p1f64_i64_i64_i64(uint Execution, local double *Destination, const global double *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local double *Destination, const global double *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3f64_p1f64_i32_i32_i64(uint Execution, local double *Destination, const global double *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local double *Destination, const global double *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
 #endif
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v2i8_p1v2i8_i64_i64_i64(uint Execution, local uchar2 *Destination, const global uchar2 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local char2 *Destination, const global char2 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v2i8_p1v2i8_i32_i32_i64(uint Execution, local uchar2 *Destination, const global uchar2 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local char2 *Destination, const global char2 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v3i8_p1v3i8_i64_i64_i64(uint Execution, local uchar3 *Destination, const global uchar3 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local char3 *Destination, const global char3 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v3i8_p1v3i8_i32_i32_i64(uint Execution, local uchar3 *Destination, const global uchar3 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local char3 *Destination, const global char3 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v4i8_p1v4i8_i64_i64_i64(uint Execution, local uchar4 *Destination, const global uchar4 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local char4 *Destination, const global char4 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v4i8_p1v4i8_i32_i32_i64(uint Execution, local uchar4 *Destination, const global uchar4 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local char4 *Destination, const global char4 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v8i8_p1v8i8_i64_i64_i64(uint Execution, local uchar8 *Destination, const global uchar8 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local char8 *Destination, const global char8 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v8i8_p1v8i8_i32_i32_i64(uint Execution, local uchar8 *Destination, const global uchar8 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local char8 *Destination, const global char8 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v16i8_p1v16i8_i64_i64_i64(uint Execution, local uchar16 *Destination, const global uchar16 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local char16 *Destination, const global char16 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v16i8_p1v16i8_i32_i32_i64(uint Execution, local uchar16 *Destination, const global uchar16 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local char16 *Destination, const global char16 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v2i16_p1v2i16_i64_i64_i64(uint Execution, local ushort2 *Destination, const global ushort2 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local short2 *Destination, const global short2 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v2i16_p1v2i16_i32_i32_i64(uint Execution, local ushort2 *Destination, const global ushort2 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local short2 *Destination, const global short2 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v3i16_p1v3i16_i64_i64_i64(uint Execution, local ushort3 *Destination, const global ushort3 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local short3 *Destination, const global short3 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v3i16_p1v3i16_i32_i32_i64(uint Execution, local ushort3 *Destination, const global ushort3 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local short3 *Destination, const global short3 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v4i16_p1v4i16_i64_i64_i64(uint Execution, local ushort4 *Destination, const global ushort4 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local short4 *Destination, const global short4 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v4i16_p1v4i16_i32_i32_i64(uint Execution, local ushort4 *Destination, const global ushort4 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local short4 *Destination, const global short4 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v8i16_p1v8i16_i64_i64_i64(uint Execution, local ushort8 *Destination, const global ushort8 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local short8 *Destination, const global short8 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v8i16_p1v8i16_i32_i32_i64(uint Execution, local ushort8 *Destination, const global ushort8 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local short8 *Destination, const global short8 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v16i16_p1v16i16_i64_i64_i64(uint Execution, local ushort16 *Destination, const global ushort16 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local short16 *Destination, const global short16 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v16i16_p1v16i16_i32_i32_i64(uint Execution, local ushort16 *Destination, const global ushort16 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local short16 *Destination, const global short16 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v2i32_p1v2i32_i64_i64_i64(uint Execution, local uint2 *Destination, const global uint2 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local int2 *Destination, const global int2 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v2i32_p1v2i32_i32_i32_i64(uint Execution, local uint2 *Destination, const global uint2 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local int2 *Destination, const global int2 *Source, uint NumElements, uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v3i32_p1v3i32_i64_i64_i64(uint Execution, local uint3 *Destination, const global uint3 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local int3 *Destination, const global int3 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v3i32_p1v3i32_i32_i32_i64(uint Execution, local uint3 *Destination, const global uint3 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local int3 *Destination, const global int3 *Source, uint NumElements, uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v4i32_p1v4i32_i64_i64_i64(uint Execution, local uint4 *Destination, const global uint4 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local int4 *Destination, const global int4 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v4i32_p1v4i32_i32_i32_i64(uint Execution, local uint4 *Destination, const global uint4 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local int4 *Destination, const global int4 *Source, uint NumElements, uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v8i32_p1v8i32_i64_i64_i64(uint Execution, local uint8 *Destination, const global uint8 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local int8 *Destination, const global int8 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v8i32_p1v8i32_i32_i32_i64(uint Execution, local uint8 *Destination, const global uint8 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local int8 *Destination, const global int8 *Source, uint NumElements, uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v16i32_p1v16i32_i64_i64_i64(uint Execution, local uint16 *Destination, const global uint16 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local int16 *Destination, const global int16 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v16i32_p1v16i32_i32_i32_i64(uint Execution, local uint16 *Destination, const global uint16 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local int16 *Destination, const global int16 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v2i64_p1v2i64_i64_i64_i64(uint Execution, local ulong2 *Destination, const global ulong2 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local long2 *Destination, const global long2 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v2i64_p1v2i64_i32_i32_i64(uint Execution, local ulong2 *Destination, const global ulong2 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local long2 *Destination, const global long2 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v3i64_p1v3i64_i64_i64_i64(uint Execution, local ulong3 *Destination, const global ulong3 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local long3 *Destination, const global long3 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v3i64_p1v3i64_i32_i32_i64(uint Execution, local ulong3 *Destination, const global ulong3 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local long3 *Destination, const global long3 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v4i64_p1v4i64_i64_i64_i64(uint Execution, local ulong4 *Destination, const global ulong4 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local long4 *Destination, const global long4 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v4i64_p1v4i64_i32_i32_i64(uint Execution, local ulong4 *Destination, const global ulong4 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local long4 *Destination, const global long4 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v8i64_p1v8i64_i64_i64_i64(uint Execution, local ulong8 *Destination, const global ulong8 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local long8 *Destination, const global long8 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v8i64_p1v8i64_i32_i32_i64(uint Execution, local ulong8 *Destination, const global ulong8 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local long8 *Destination, const global long8 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v16i64_p1v16i64_i64_i64_i64(uint Execution, local ulong16 *Destination, const global ulong16 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local long16 *Destination, const global long16 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v16i64_p1v16i64_i32_i32_i64(uint Execution, local ulong16 *Destination, const global ulong16 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local long16 *Destination, const global long16 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v2f16_p1v2f16_i64_i64_i64(uint Execution, local half2 *Destination, const global half2 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local half2 *Destination, const global half2 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v2f16_p1v2f16_i32_i32_i64(uint Execution, local half2 *Destination, const global half2 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local half2 *Destination, const global half2 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v3f16_p1v3f16_i64_i64_i64(uint Execution, local half3 *Destination, const global half3 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local half3 *Destination, const global half3 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v3f16_p1v3f16_i32_i32_i64(uint Execution, local half3 *Destination, const global half3 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local half3 *Destination, const global half3 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v4f16_p1v4f16_i64_i64_i64(uint Execution, local half4 *Destination, const global half4 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local half4 *Destination, const global half4 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v4f16_p1v4f16_i32_i32_i64(uint Execution, local half4 *Destination, const global half4 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local half4 *Destination, const global half4 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v8f16_p1v8f16_i64_i64_i64(uint Execution, local half8 *Destination, const global half8 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local half8 *Destination, const global half8 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v8f16_p1v8f16_i32_i32_i64(uint Execution, local half8 *Destination, const global half8 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local half8 *Destination, const global half8 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v16f16_p1v16f16_i64_i64_i64(uint Execution, local half16 *Destination, const global half16 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local half16 *Destination, const global half16 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v16f16_p1v16f16_i32_i32_i64(uint Execution, local half16 *Destination, const global half16 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local half16 *Destination, const global half16 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v2f32_p1v2f32_i64_i64_i64(uint Execution, local float2 *Destination, const global float2 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local float2 *Destination, const global float2 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v2f32_p1v2f32_i32_i32_i64(uint Execution, local float2 *Destination, const global float2 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local float2 *Destination, const global float2 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v3f32_p1v3f32_i64_i64_i64(uint Execution, local float3 *Destination, const global float3 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local float3 *Destination, const global float3 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v3f32_p1v3f32_i32_i32_i64(uint Execution, local float3 *Destination, const global float3 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local float3 *Destination, const global float3 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v4f32_p1v4f32_i64_i64_i64(uint Execution, local float4 *Destination, const global float4 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local float4 *Destination, const global float4 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v4f32_p1v4f32_i32_i32_i64(uint Execution, local float4 *Destination, const global float4 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local float4 *Destination, const global float4 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v8f32_p1v8f32_i64_i64_i64(uint Execution, local float8 *Destination, const global float8 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local float8 *Destination, const global float8 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v8f32_p1v8f32_i32_i32_i64(uint Execution, local float8 *Destination, const global float8 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local float8 *Destination, const global float8 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v16f32_p1v16f32_i64_i64_i64(uint Execution, local float16 *Destination, const global float16 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local float16 *Destination, const global float16 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v16f32_p1v16f32_i32_i32_i64(uint Execution, local float16 *Destination, const global float16 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local float16 *Destination, const global float16 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
 #if defined(cl_khr_fp64)
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v2f64_p1v2f64_i64_i64_i64(uint Execution, local double2 *Destination, const global double2 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local double2 *Destination, const global double2 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v2f64_p1v2f64_i32_i32_i64(uint Execution, local double2 *Destination, const global double2 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local double2 *Destination, const global double2 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v3f64_p1v3f64_i64_i64_i64(uint Execution, local double3 *Destination, const global double3 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local double3 *Destination, const global double3 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v3f64_p1v3f64_i32_i32_i64(uint Execution, local double3 *Destination, const global double3 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local double3 *Destination, const global double3 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v4f64_p1v4f64_i64_i64_i64(uint Execution, local double4 *Destination, const global double4 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local double4 *Destination, const global double4 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v4f64_p1v4f64_i32_i32_i64(uint Execution, local double4 *Destination, const global double4 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local double4 *Destination, const global double4 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v8f64_p1v8f64_i64_i64_i64(uint Execution, local double8 *Destination, const global double8 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local double8 *Destination, const global double8 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v8f64_p1v8f64_i32_i32_i64(uint Execution, local double8 *Destination, const global double8 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local double8 *Destination, const global double8 *Source, uint NumElements,
+                       uint Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v16f64_p1v16f64_i64_i64_i64(uint Execution, local double16 *Destination, const global double16 *Source, ulong NumElements, ulong Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)
-}
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local double16 *Destination, const global double16 *Source, ulong NumElements,
+                       ulong Stride,
+                       __spirv_Event Event){ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, ulong)}
 
-Event_t __builtin_spirv_OpGroupAsyncCopy_i32_p3v16f64_p1v16f64_i32_i32_i64(uint Execution, local double16 *Destination, const global double16 *Source, uint NumElements, uint Stride, Event_t Event)
-{
-    ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
+__spirv_Event __attribute__((overloadable))
+__spirv_GroupAsyncCopy(int Execution, local double16 *Destination, const global double16 *Source, uint NumElements,
+                       uint Stride, __spirv_Event Event) {
+  ASYNC_COPY_G2L(Destination, Source, NumElements, Stride, Event, uint)
 }
 
 #endif // defined(cl_khr_fp64)
 
-
-void __builtin_spirv_OpGroupWaitEvents_i32_i32_p0i64(uint Execution, uint NumEvents, private Event_t *EventsList)
-{
-    if (Execution == Workgroup)
-    {
-        __builtin_spirv_OpControlBarrier_i32_i32_i32(Execution,0, AcquireRelease | CrossWorkgroupMemory);
-        __builtin_spirv_OpControlBarrier_i32_i32_i32(Execution,0, AcquireRelease | WorkgroupMemory );
-    }
-    else if (Execution == Subgroup)
-    {
-        // This is a no op for now
-    }
-
+void __attribute__((overloadable)) __spirv_GroupWaitEvents(int Execution, int NumEvents,
+                                                           private __spirv_Event *EventsList) {
+  if (Execution == Workgroup) {
+    __spirv_ControlBarrier(Execution, Workgroup, AcquireRelease | CrossWorkgroupMemory);
+    __spirv_ControlBarrier(Execution, Workgroup, AcquireRelease | WorkgroupMemory);
+  } else if (Execution == Subgroup) {
+    // This is a no op for now
+  }
 }
 
 #if (__OPENCL_C_VERSION__ >= CL_VERSION_2_0)
-void __builtin_spirv_OpGroupWaitEvents_i32_i32_p4i64(uint Execution, uint NumEvents, generic Event_t *EventsList)
-{
-    if (Execution == Workgroup)
-    {
-        __builtin_spirv_OpControlBarrier_i32_i32_i32(Execution,0, AcquireRelease | CrossWorkgroupMemory);
-        __builtin_spirv_OpControlBarrier_i32_i32_i32(Execution,0, AcquireRelease | WorkgroupMemory);
-    }
-    else if (Execution == Subgroup)
-    {
-        // This is a no op for now
-    }
+void __attribute__((overloadable)) __spirv_GroupWaitEvents(int Execution, int NumEvents,
+                                                           generic __spirv_Event *EventsList) {
+  if (Execution == Workgroup) {
+    __spirv_ControlBarrier(Execution, Workgroup, AcquireRelease | CrossWorkgroupMemory);
+    __spirv_ControlBarrier(Execution, Workgroup, AcquireRelease | WorkgroupMemory);
+  } else if (Execution == Subgroup) {
+    // This is a no op for now
+  }
 }
 #endif __OPENCL_C_VERSION__ >= CL_VERSION_2_0
 
+bool __attribute__((overloadable)) __spirv_GroupAll(int Execution, bool Predicate) {
+  if (Execution == Workgroup) {
+    // if wg-size is equal to sg-size, don't bother SLM, just do it using subgroups
+    if (__spirv_BuiltInNumSubgroups() == 1)
+      return __spirv_GroupUMin(Subgroup, GroupOperationReduce, (uint)(Predicate));
 
-bool __builtin_spirv_OpGroupAll_i32_i1(uint Execution, bool Predicate)
-{
-    if (Execution == Workgroup)
-    {
-        GET_MEMPOOL_PTR(tmp, int, false, 1)
-        *tmp = 0;
-        __builtin_spirv_OpControlBarrier_i32_i32_i32(Execution, 0, AcquireRelease | WorkgroupMemory); // Wait for tmp to be initialized
-        __builtin_spirv_OpAtomicOr_p3i32_i32_i32_i32((volatile local uint*)tmp, Device, Relaxed, Predicate == 0); // Set to true if predicate is zero
-        __builtin_spirv_OpControlBarrier_i32_i32_i32(Execution, 0, AcquireRelease | WorkgroupMemory); // Wait for threads
-        return (*tmp == 0); // Return true if none of them failed the test
-    }
-    else if (Execution == Subgroup)
-    {
-            int value = ( Predicate == 0 ) ? 1 : 0;
-            value = __builtin_spirv_OpGroupIAdd_i32_i32_i32(Subgroup, GroupOperationReduce, as_uint(value) );
-            value = ( value == 0 ) ? 1 : 0;
-            return value;
-    }
-    else
-    {
-         return 0;
-    }
+    GET_SAFE_MEMPOOL_PTR(tmp, int, false, 1)
+    *tmp = 1;
+    __spirv_ControlBarrier(Execution, 0, AcquireRelease | WorkgroupMemory); // Wait for tmp to be initialized
+    if (Predicate == 0)
+      *tmp = 0; // intentional data race here, as we do not care for the value itself, rather than the fact it was
+                // overriden
+    __spirv_ControlBarrier(Execution, 0, AcquireRelease | WorkgroupMemory); // Wait for threads
+    return *tmp; // Return true if none of them failed the test
+  } else {
+    return __spirv_GroupUMin(Subgroup, GroupOperationReduce, (uint)Predicate);
+  }
 }
 
-bool __builtin_spirv_OpGroupAny_i32_i1(uint Execution, bool Predicate)
-{
-    if (Execution == Workgroup)
-    {
-        GET_MEMPOOL_PTR(tmp, int, false, 1)
-        *tmp = 0;
-        __builtin_spirv_OpControlBarrier_i32_i32_i32(Execution, 0, AcquireRelease | WorkgroupMemory); // Wait for tmp to be initialized
-        __builtin_spirv_OpAtomicOr_p3i32_i32_i32_i32((volatile local uint*)tmp, Device, Relaxed, Predicate != 0); // Set to true if predicate is non-zero
-        __builtin_spirv_OpControlBarrier_i32_i32_i32(Execution, 0, AcquireRelease | WorkgroupMemory);
-        return *tmp; // Return true if any of them passed the test
-    }
-    else if (Execution == Subgroup)
-    {
-            int value = ( Predicate != 0 ) ? 1 : 0;
-            value = __builtin_spirv_OpGroupIAdd_i32_i32_i32(Subgroup, GroupOperationReduce, as_uint(value) );
-            return value;
-    }
-    else
-    {
-         return 0;
-    }
+bool __attribute__((overloadable)) __spirv_GroupAny(int Execution, bool Predicate) {
+  if (Execution == Workgroup) {
+    // if wg-size is equal to sg-size, don't bother SLM, just do it using subgroups
+    if (__spirv_BuiltInNumSubgroups() == 1)
+      return __spirv_GroupUMax(Subgroup, GroupOperationReduce, (uint)Predicate);
+
+    GET_SAFE_MEMPOOL_PTR(tmp, int, false, 1)
+    *tmp = 0;
+    __spirv_ControlBarrier(Execution, 0, AcquireRelease | WorkgroupMemory); // Wait for tmp to be initialized
+    if (Predicate == 1)
+      *tmp = 1; // intentional data race here, as we do not care for the value itself, rather than the fact it was
+                // overriden
+    __spirv_ControlBarrier(Execution, 0, AcquireRelease | WorkgroupMemory);
+    return *tmp; // Return true if any of them passed the test
+  } else {
+    return __spirv_GroupUMax(Subgroup, GroupOperationReduce, (uint)Predicate);
+  }
 }
 
-//Broadcast Functions
-
-// ***Note that technically the spec allows for 64 bit local Id's but currently our hardware cannot support
-// this in which case we cast all ulong local Id's to uint's at this time.
-
-
-#define BROADCAST_WORKGROUP(type)                                                       \
-{                                                                                       \
-    GET_MEMPOOL_PTR(tmp, type, false, 1)                                                       \
-    if( (__spirv_LocalID(0) == LocalId.s0) &                                            \
-        (__spirv_LocalID(1) == LocalId.s1) &                                            \
-        (__spirv_LocalID(2) == LocalId.s2) )                                            \
-    {                                                                                   \
-        *tmp = Value;                                                                   \
-    }                                                                                   \
-    __builtin_spirv_OpControlBarrier_i32_i32_i32(Execution, 0, AcquireRelease | WorkgroupMemory);        \
-    type ret = *tmp;                                                                    \
-    __builtin_spirv_OpControlBarrier_i32_i32_i32(Execution, 0, AcquireRelease | WorkgroupMemory);        \
-    return ret;                                                                         \
+#if defined(cl_khr_subgroup_non_uniform_vote)
+bool __attribute__((overloadable)) __spirv_GroupNonUniformElect(int Execution) {
+  if (Execution == Subgroup) {
+    uint activeChannels = __builtin_IB_WaveBallot(true);
+    uint firstActive = __spirv_ocl_ctz(as_int(activeChannels));
+    if (__builtin_IB_get_simd_id() == firstActive)
+      return true;
+    else
+      return false;
+  } else {
+    return false;
+  }
 }
 
-ushort __builtin_spirv_OpGroupBroadcast_i32_i16_v3i32(uint Execution, ushort Value, uint3 LocalId)
-{
-    if (Execution == Workgroup)
-    {
-        BROADCAST_WORKGROUP(ushort)
-    }
-    else if (Execution == Subgroup)
-    {
-        return as_ushort(__builtin_IB_simd_shuffle_h(as_half(Value), LocalId.s0));
-    }
-    else
-    {
-        return 0;
-    }
+bool __attribute__((overloadable)) __spirv_GroupNonUniformAll(int Execution, bool Predicate) {
+  if (Execution == Subgroup)
+    return __spirv_GroupAll(Execution, Predicate);
+  else
+    return false;
 }
 
-ushort __builtin_spirv_OpGroupBroadcast_i32_i16_v3i64(uint Execution, ushort Value, ulong3 LocalId)
-{
-    if (Execution == Workgroup)
-    {
-        BROADCAST_WORKGROUP(ushort)
-    }
-    else if (Execution == Subgroup)
-    {
-        return as_ushort(__builtin_IB_simd_shuffle_h(as_half(Value), (uint)LocalId.s0));
-    }
-    else
-    {
-        return 0;
-    }
+bool __attribute__((overloadable)) __spirv_GroupNonUniformAny(int Execution, bool Predicate) {
+  if (Execution == Subgroup)
+    return __spirv_GroupAny(Execution, Predicate);
+  else
+    return false;
 }
 
-uint __builtin_spirv_OpGroupBroadcast_i32_i32_v3i32(uint Execution, uint Value, uint3 LocalId)
-{
-    if (Execution == Workgroup)
-    {
-        BROADCAST_WORKGROUP(uint)
+#define DEFN_NON_UNIFORM_ALL_EQUAL(TYPE, TYPE_ABBR)                                                                    \
+  bool __attribute__((overloadable)) __spirv_GroupNonUniformAllEqual(int Execution, TYPE Value) {                      \
+    if (Execution == Subgroup) {                                                                                       \
+      uint activeChannels = __builtin_IB_WaveBallot(true);                                                             \
+      uint firstActive = __spirv_ocl_ctz(as_int(activeChannels));                                                      \
+                                                                                                                       \
+      TYPE firstLaneValue = __spirv_GroupBroadcast(Execution, Value, firstActive);                                     \
+      bool isSame = firstLaneValue == Value;                                                                           \
+                                                                                                                       \
+      uint4 equalChannels = __spirv_GroupNonUniformBallot(Execution, isSame);                                          \
+                                                                                                                       \
+      if (equalChannels.x == activeChannels)                                                                           \
+        return true;                                                                                                   \
+      else                                                                                                             \
+        return false;                                                                                                  \
+    } else                                                                                                             \
+      return false;                                                                                                    \
+  }
+
+DEFN_NON_UNIFORM_ALL_EQUAL(char, i8)
+DEFN_NON_UNIFORM_ALL_EQUAL(short, i16)
+DEFN_NON_UNIFORM_ALL_EQUAL(int, i32)
+DEFN_NON_UNIFORM_ALL_EQUAL(long, i64)
+DEFN_NON_UNIFORM_ALL_EQUAL(float, f32)
+#if defined(cl_khr_fp64)
+DEFN_NON_UNIFORM_ALL_EQUAL(double, f64)
+#endif // defined(cl_khr_fp64)
+#if defined(cl_khr_fp16)
+DEFN_NON_UNIFORM_ALL_EQUAL(half, f16)
+#endif // defined(cl_khr_fp16)
+#endif // defined(cl_khr_subgroup_non_uniform_vote)
+
+// OpSubgroupBlockReadINTEL
+//
+// Reads one or more components of 'Result' data for each invocation in the subgroup from the specified 'Ptr'
+// as a block operation.
+
+#define DEF_INTEL_SUB_GROUP_BLOCK_READ_GLOBAL(TYPE, TYPE_ABBR, ELEM_TYPE, ELEM_TYPE_ABBR, INTERNAL_FUNC)               \
+  TYPE __attribute__((overloadable)) __spirv_SubgroupBlockReadINTEL_R##TYPE(const global u##ELEM_TYPE *p) {            \
+    return as_##TYPE(__builtin_IB_##INTERNAL_FUNC((__global void *)p));                                                \
+  }                                                                                                                    \
+  TYPE __internal_SubgroupBlockReadINTEL_##TYPE##_cache_controls(const global u##ELEM_TYPE *p,                         \
+                                                                 enum LSC_LDCC cache_controls) {                       \
+    return as_##TYPE(__builtin_IB_cache_controls_##INTERNAL_FUNC((__global void *)p, cache_controls));                 \
+  }
+
+#ifdef cl_intel_subgroups_char
+DEF_INTEL_SUB_GROUP_BLOCK_READ_GLOBAL(char, i8, char, i8, simd_block_read_1_global_b)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_GLOBAL(char2, v2i8, char, i8, simd_block_read_2_global_b)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_GLOBAL(char4, v4i8, char, i8, simd_block_read_4_global_b)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_GLOBAL(char8, v8i8, char, i8, simd_block_read_8_global_b)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_GLOBAL(char16, v16i8, char, i8, simd_block_read_16_global_b)
+#endif // cl_intel_subgroups_char
+
+DEF_INTEL_SUB_GROUP_BLOCK_READ_GLOBAL(short, i16, short, i16, simd_block_read_1_global_h)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_GLOBAL(short2, v2i16, short, i16, simd_block_read_2_global_h)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_GLOBAL(short4, v4i16, short, i16, simd_block_read_4_global_h)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_GLOBAL(short8, v8i16, short, i16, simd_block_read_8_global_h)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_GLOBAL(short16, v16i16, short, i16, simd_block_read_16_global_h)
+
+DEF_INTEL_SUB_GROUP_BLOCK_READ_GLOBAL(int, i32, int, i32, simd_block_read_1_global)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_GLOBAL(int2, v2i32, int, i32, simd_block_read_2_global)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_GLOBAL(int4, v4i32, int, i32, simd_block_read_4_global)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_GLOBAL(int8, v8i32, int, i32, simd_block_read_8_global)
+
+#ifdef cl_intel_subgroups_long
+DEF_INTEL_SUB_GROUP_BLOCK_READ_GLOBAL(long, i64, long, i64, simd_block_read_1_global_l)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_GLOBAL(long2, v2i64, long, i64, simd_block_read_2_global_l)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_GLOBAL(long4, v4i64, long, i64, simd_block_read_4_global_l)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_GLOBAL(long8, v8i64, long, i64, simd_block_read_8_global_l)
+#endif // cl_intel_subgroups_long
+
+#ifdef cl_intel_subgroup_buffer_prefetch
+
+void __internal_SubgroupBlockPrefetchINTEL_char_cache_controls(const global uchar *ptr, uint num_bytes,
+                                                               enum LSC_LDCC cacheOpt) {
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    if (num_bytes == 1) {
+      __builtin_IB_lsc_simd_block_prefetch_uchar(ptr, cacheOpt);
+    } else if (num_bytes == 2) {
+      __builtin_IB_lsc_simd_block_prefetch_uchar2(ptr, cacheOpt);
+    } else if (num_bytes == 4) {
+      __builtin_IB_lsc_simd_block_prefetch_uchar4(ptr, cacheOpt);
+    } else if (num_bytes == 8) {
+      __builtin_IB_lsc_simd_block_prefetch_uchar8(ptr, cacheOpt);
+    } else if (num_bytes == 16) {
+      __builtin_IB_lsc_simd_block_prefetch_uchar16(ptr, cacheOpt);
     }
-    else if (Execution == Subgroup)
-    {
-        return __builtin_IB_simd_shuffle(Value, LocalId.s0);
-    }
-    else
-    {
-        return 0;
-    }
+  }
 }
 
-uint __builtin_spirv_OpGroupBroadcast_i32_i32_v3i64(uint Execution, uint Value, ulong3 LocalId)
-{
-    if (Execution == Workgroup)
-    {
-        BROADCAST_WORKGROUP(uint)
-    }
-    else if (Execution == Subgroup)
-    {
-        return __builtin_IB_simd_shuffle(Value, (uint)LocalId.s0);
-    }
-    else
-    {
-        return 0;
-    }
+void __attribute__((overloadable)) __spirv_SubgroupBlockPrefetchINTEL(const global uchar *ptr, uint num_bytes) {
+  __internal_SubgroupBlockPrefetchINTEL_char_cache_controls(ptr, num_bytes, LSC_LDCC_DEFAULT);
 }
 
-ulong __builtin_spirv_OpGroupBroadcast_i32_i64_v3i32(uint Execution, ulong Value, uint3 LocalId)
-{
-    if (Execution == Workgroup)
-    {
-        BROADCAST_WORKGROUP(ulong)
+void __internal_SubgroupBlockPrefetchINTEL_short_cache_controls(const global ushort *ptr, uint num_bytes,
+                                                                enum LSC_LDCC cacheOpt) {
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    if (num_bytes == 2) {
+      __builtin_IB_lsc_simd_block_prefetch_ushort(ptr, cacheOpt);
+    } else if (num_bytes == 4) {
+      __builtin_IB_lsc_simd_block_prefetch_ushort2(ptr, cacheOpt);
+    } else if (num_bytes == 8) {
+      __builtin_IB_lsc_simd_block_prefetch_ushort4(ptr, cacheOpt);
+    } else if (num_bytes == 16) {
+      __builtin_IB_lsc_simd_block_prefetch_ushort8(ptr, cacheOpt);
+    } else if (num_bytes == 32) {
+      __builtin_IB_lsc_simd_block_prefetch_ushort16(ptr, cacheOpt);
     }
-    else if (Execution == Subgroup)
-    {
-        return ((((ulong)__builtin_IB_simd_shuffle(Value >> 32, LocalId.s0)) << 32 ) | __builtin_IB_simd_shuffle((uint)Value, LocalId.s0));
-    }
-    else
-    {
-        return 0;
-    }
+  }
 }
 
-ulong __builtin_spirv_OpGroupBroadcast_i32_i64_v3i64(uint Execution, ulong Value, ulong3 LocalId)
-{
-    if (Execution == Workgroup)
-    {
-        BROADCAST_WORKGROUP(ulong)
-    }
-    else if (Execution == Subgroup)
-    {
-        return ((((ulong)__builtin_IB_simd_shuffle(Value >> 32, (uint)LocalId.s0)) << 32 ) | __builtin_IB_simd_shuffle((uint)Value, (uint)LocalId.s0));
-    }
-    else
-    {
-        return 0;
-    }
+void __attribute__((overloadable)) __spirv_SubgroupBlockPrefetchINTEL(const global ushort *ptr, uint num_bytes) {
+  __internal_SubgroupBlockPrefetchINTEL_short_cache_controls(ptr, num_bytes, LSC_LDCC_DEFAULT);
 }
 
-half __builtin_spirv_OpGroupBroadcast_i32_f16_v3i32(uint Execution, half Value, uint3 LocalId)
-{
-    if (Execution == Workgroup)
-    {
-        BROADCAST_WORKGROUP(half)
+void __internal_SubgroupBlockPrefetchINTEL_int_cache_controls(const global uint *ptr, uint num_bytes,
+                                                              enum LSC_LDCC cacheOpt) {
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    if (num_bytes == 4) {
+      __builtin_IB_lsc_simd_block_prefetch_uint(ptr, cacheOpt);
+    } else if (num_bytes == 8) {
+      __builtin_IB_lsc_simd_block_prefetch_uint2(ptr, cacheOpt);
+    } else if (num_bytes == 16) {
+      __builtin_IB_lsc_simd_block_prefetch_uint4(ptr, cacheOpt);
+    } else if (num_bytes == 32) {
+      __builtin_IB_lsc_simd_block_prefetch_uint8(ptr, cacheOpt);
     }
-    else if (Execution == Subgroup)
-    {
-        return __builtin_IB_simd_shuffle_h( Value, (uint)LocalId.s0 );
-    }
-    else
-    {
-        return 0;
-    }
+  }
 }
 
-half __builtin_spirv_OpGroupBroadcast_i32_f16_v3i64(uint Execution, half Value, ulong3 LocalId)
-{
-    if (Execution == Workgroup)
-    {
-        BROADCAST_WORKGROUP(half)
-    }
-    else if (Execution == Subgroup)
-    {
-        return as_half2(__builtin_IB_simd_shuffle( (uint)(as_short(Value)), (uint)LocalId.s0 )).x;
-    }
-    else
-    {
-        return 0;
-    }
+void __attribute__((overloadable)) __spirv_SubgroupBlockPrefetchINTEL(const global uint *ptr, uint num_bytes) {
+  __internal_SubgroupBlockPrefetchINTEL_int_cache_controls(ptr, num_bytes, LSC_LDCC_DEFAULT);
 }
 
-float __builtin_spirv_OpGroupBroadcast_i32_f32_v3i32(uint Execution, float Value, uint3 LocalId)
-{
-    if (Execution == Workgroup)
-    {
-        BROADCAST_WORKGROUP(float)
+void __internal_SubgroupBlockPrefetchINTEL_long_cache_controls(const global ulong *ptr, uint num_bytes,
+                                                               enum LSC_LDCC cacheOpt) {
+  if (BIF_FLAG_CTRL_GET(UseLSC)) {
+    if (num_bytes == 8) {
+      __builtin_IB_lsc_simd_block_prefetch_ulong(ptr, cacheOpt);
+    } else if (num_bytes == 16) {
+      __builtin_IB_lsc_simd_block_prefetch_ulong2(ptr, cacheOpt);
+    } else if (num_bytes == 32) {
+      __builtin_IB_lsc_simd_block_prefetch_ulong4(ptr, cacheOpt);
+    } else if (num_bytes == 64) {
+      __builtin_IB_lsc_simd_block_prefetch_ulong8(ptr, cacheOpt);
     }
-    else if (Execution == Subgroup)
-    {
-        return __builtin_IB_simd_shuffle_f( Value, LocalId.s0 );
-    }
-    else
-    {
-        return 0;
-    }
+  }
 }
 
-float __builtin_spirv_OpGroupBroadcast_i32_f32_v3i64(uint Execution, float Value, ulong3 LocalId)
-{
-    if (Execution == Workgroup)
-    {
-        BROADCAST_WORKGROUP(float)
+void __attribute__((overloadable)) __spirv_SubgroupBlockPrefetchINTEL(const global ulong *ptr, uint num_bytes) {
+  __internal_SubgroupBlockPrefetchINTEL_long_cache_controls(ptr, num_bytes, LSC_LDCC_DEFAULT);
+}
+#endif // cl_intel_subgroup_buffer_prefetch
+
+#ifdef cl_intel_subgroup_local_block_io
+
+#define DEF_INTEL_SUB_GROUP_BLOCK_READ_LOCAL(TYPE, TYPE_ABBR, ELEM_TYPE, ELEM_TYPE_ABBR, INTERNAL_FUNC)                \
+  TYPE __attribute__((overloadable)) __spirv_SubgroupBlockReadINTEL_R##TYPE(const local ELEM_TYPE *p) {                \
+    return as_##TYPE(INTERNAL_FUNC(p));                                                                                \
+  }
+
+#ifdef cl_intel_subgroups_char
+DEF_INTEL_SUB_GROUP_BLOCK_READ_LOCAL(char, i8, uchar, i8, __builtin_IB_simd_block_read_1_local_b)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_LOCAL(char2, v2i8, uchar, i8, __builtin_IB_simd_block_read_2_local_b)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_LOCAL(char4, v4i8, uchar, i8, __builtin_IB_simd_block_read_4_local_b)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_LOCAL(char8, v8i8, uchar, i8, __builtin_IB_simd_block_read_8_local_b)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_LOCAL(char16, v16i8, uchar, i8, __builtin_IB_simd_block_read_16_local_b)
+#endif // cl_intel_subgroups_char
+
+DEF_INTEL_SUB_GROUP_BLOCK_READ_LOCAL(short, i16, ushort, i16, __builtin_IB_simd_block_read_1_local_h)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_LOCAL(short2, v2i16, ushort, i16, __builtin_IB_simd_block_read_2_local_h)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_LOCAL(short4, v4i16, ushort, i16, __builtin_IB_simd_block_read_4_local_h)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_LOCAL(short8, v8i16, ushort, i16, __builtin_IB_simd_block_read_8_local_h)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_LOCAL(short16, v16i16, ushort, i16, __builtin_IB_simd_block_read_16_local_h)
+
+DEF_INTEL_SUB_GROUP_BLOCK_READ_LOCAL(int, i32, uint, i32, __builtin_IB_simd_block_read_1_local)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_LOCAL(int2, v2i32, uint, i32, __builtin_IB_simd_block_read_2_local)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_LOCAL(int4, v4i32, uint, i32, __builtin_IB_simd_block_read_4_local)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_LOCAL(int8, v8i32, uint, i32, __builtin_IB_simd_block_read_8_local)
+
+#ifdef cl_intel_subgroups_long
+DEF_INTEL_SUB_GROUP_BLOCK_READ_LOCAL(long, i64, ulong, i64, __builtin_IB_simd_block_read_1_local_l)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_LOCAL(long2, v2i64, ulong, i64, __builtin_IB_simd_block_read_2_local_l)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_LOCAL(long4, v4i64, ulong, i64, __builtin_IB_simd_block_read_4_local_l)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_LOCAL(long8, v8i64, ulong, i64, __builtin_IB_simd_block_read_8_local_l)
+#endif // cl_intel_subgroups_long
+
+#endif // cl_intel_subgroup_local_block_io
+
+// OpSubgroupBlockWriteINTEL
+//
+// Writes one or more components of 'Data' for each invocation in the subgroup from the specified 'Ptr'
+// as a block operation.
+
+#define DEF_INTEL_SUB_GROUP_BLOCK_WRITE_GLOBAL(TYPE, TYPE_ABBR, ELEM_TYPE, ELEM_TYPE_ABBR, INTERNAL_FUNC)              \
+  void __attribute__((overloadable)) __spirv_SubgroupBlockWriteINTEL(__global u##ELEM_TYPE *p, u##TYPE data) {         \
+    __builtin_IB_##INTERNAL_FUNC(p, data);                                                                             \
+  }                                                                                                                    \
+  void __internal_SubgroupBlockWriteINTEL_##TYPE##_cache_controls(const global u##ELEM_TYPE *p, u##TYPE data,          \
+                                                                  enum LSC_STCC cache_controls) {                      \
+    __builtin_IB_cache_controls_##INTERNAL_FUNC(p, data, cache_controls);                                              \
+  }
+
+#ifdef cl_intel_subgroups_char
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_GLOBAL(char, i8, char, i8, simd_block_write_1_global_b)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_GLOBAL(char2, v2i8, char, i8, simd_block_write_2_global_b)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_GLOBAL(char4, v4i8, char, i8, simd_block_write_4_global_b)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_GLOBAL(char8, v8i8, char, i8, simd_block_write_8_global_b)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_GLOBAL(char16, v16i8, char, i8, simd_block_write_16_global_b)
+#endif // cl_intel_subgroups_char
+
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_GLOBAL(short, i16, short, i16, simd_block_write_1_global_h)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_GLOBAL(short2, v2i16, short, i16, simd_block_write_2_global_h)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_GLOBAL(short4, v4i16, short, i16, simd_block_write_4_global_h)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_GLOBAL(short8, v8i16, short, i16, simd_block_write_8_global_h)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_GLOBAL(short16, v16i16, short, i16, simd_block_write_16_global_h)
+
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_GLOBAL(int, i32, int, i32, simd_block_write_1_global)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_GLOBAL(int2, v2i32, int, i32, simd_block_write_2_global)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_GLOBAL(int4, v4i32, int, i32, simd_block_write_4_global)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_GLOBAL(int8, v8i32, int, i32, simd_block_write_8_global)
+
+#ifdef cl_intel_subgroups_long
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_GLOBAL(long, i64, long, i64, simd_block_write_1_global_l)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_GLOBAL(long2, v2i64, long, i64, simd_block_write_2_global_l)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_GLOBAL(long4, v4i64, long, i64, simd_block_write_4_global_l)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_GLOBAL(long8, v8i64, long, i64, simd_block_write_8_global_l)
+#endif // cl_intel_subgroups_long
+
+#ifdef cl_intel_subgroup_local_block_io
+
+#define DEF_INTEL_SUB_GROUP_BLOCK_WRITE_LOCAL(TYPE, TYPE_ABBR, ELEM_TYPE, ELEM_TYPE_ABBR, INTERNAL_FUNC)               \
+  void __attribute__((overloadable)) __spirv_SubgroupBlockWriteINTEL(__local ELEM_TYPE *p, TYPE data) {                \
+    INTERNAL_FUNC(p, data);                                                                                            \
+  }
+
+#ifdef cl_intel_subgroups_char
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_LOCAL(uchar, i8, uchar, i8, __builtin_IB_simd_block_write_1_local_b)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_LOCAL(uchar2, v2i8, uchar, i8, __builtin_IB_simd_block_write_2_local_b)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_LOCAL(uchar4, v4i8, uchar, i8, __builtin_IB_simd_block_write_4_local_b)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_LOCAL(uchar8, v8i8, uchar, i8, __builtin_IB_simd_block_write_8_local_b)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_LOCAL(uchar16, v16i8, uchar, i8, __builtin_IB_simd_block_write_16_local_b)
+#endif // cl_intel_subgroups_char
+
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_LOCAL(ushort, i16, ushort, i16, __builtin_IB_simd_block_write_1_local_h)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_LOCAL(ushort2, v2i16, ushort, i16, __builtin_IB_simd_block_write_2_local_h)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_LOCAL(ushort4, v4i16, ushort, i16, __builtin_IB_simd_block_write_4_local_h)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_LOCAL(ushort8, v8i16, ushort, i16, __builtin_IB_simd_block_write_8_local_h)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_LOCAL(ushort16, v16i16, ushort, i16, __builtin_IB_simd_block_write_16_local_h)
+
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_LOCAL(uint, i32, uint, i32, __builtin_IB_simd_block_write_1_local)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_LOCAL(uint2, v2i32, uint, i32, __builtin_IB_simd_block_write_2_local)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_LOCAL(uint4, v4i32, uint, i32, __builtin_IB_simd_block_write_4_local)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_LOCAL(uint8, v8i32, uint, i32, __builtin_IB_simd_block_write_8_local)
+
+#ifdef cl_intel_subgroups_long
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_LOCAL(ulong, i64, ulong, i64, __builtin_IB_simd_block_write_1_local_l)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_LOCAL(ulong2, v2i64, ulong, i64, __builtin_IB_simd_block_write_2_local_l)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_LOCAL(ulong4, v4i64, ulong, i64, __builtin_IB_simd_block_write_4_local_l)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_LOCAL(ulong8, v8i64, ulong, i64, __builtin_IB_simd_block_write_8_local_l)
+#endif // cl_intel_subgroups_long
+
+#endif // cl_intel_subgroup_local_block_io
+
+// OpSubgroupImageBlockReadINTEL
+//
+// Reads one or more components of 'Result' data for each invocation in the subgroup from the specified 'Image'
+// at the specified 'Coordinate' as a block operation.
+
+#define DEF_INTEL_SUB_GROUP_BLOCK_READ_IMAGE(TYPE, TYPE_ABBR, INTERNAL_FUNC)                                           \
+  TYPE __attribute__((overloadable)) __spirv_SubgroupImageBlockReadINTEL_R##TYPE(global Img2d_ro *image, int2 coord) { \
+    long id = (long)__builtin_IB_cast_object_to_generic_ptr(image);                                                    \
+    return as_##TYPE(INTERNAL_FUNC(id, coord));                                                                        \
+  }                                                                                                                    \
+  TYPE __attribute__((overloadable)) __spirv_SubgroupImageBlockReadINTEL_R##TYPE(global Img2d_rw *image, int2 coord) { \
+    long id = (long)__builtin_IB_cast_object_to_generic_ptr(image);                                                    \
+    return as_##TYPE(INTERNAL_FUNC(id, coord));                                                                        \
+  }
+
+#ifdef cl_intel_subgroups_char
+DEF_INTEL_SUB_GROUP_BLOCK_READ_IMAGE(char, i8, __builtin_IB_simd_media_block_read_1_b)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_IMAGE(char2, v2i8, __builtin_IB_simd_media_block_read_2_b)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_IMAGE(char4, v4i8, __builtin_IB_simd_media_block_read_4_b)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_IMAGE(char8, v8i8, __builtin_IB_simd_media_block_read_8_b)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_IMAGE(char16, v16i8, __builtin_IB_simd_media_block_read_16_b)
+#endif // cl_intel_subgroups_char
+
+DEF_INTEL_SUB_GROUP_BLOCK_READ_IMAGE(short, i16, __builtin_IB_simd_media_block_read_1_h)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_IMAGE(short2, v2i16, __builtin_IB_simd_media_block_read_2_h)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_IMAGE(short4, v4i16, __builtin_IB_simd_media_block_read_4_h)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_IMAGE(short8, v8i16, __builtin_IB_simd_media_block_read_8_h)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_IMAGE(short16, v16i16, __builtin_IB_simd_media_block_read_16_h)
+
+DEF_INTEL_SUB_GROUP_BLOCK_READ_IMAGE(int, i32, __builtin_IB_simd_media_block_read_1)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_IMAGE(int2, v2i32, __builtin_IB_simd_media_block_read_2)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_IMAGE(int4, v4i32, __builtin_IB_simd_media_block_read_4)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_IMAGE(int8, v8i32, __builtin_IB_simd_media_block_read_8)
+
+#ifdef cl_intel_subgroups_long
+DEF_INTEL_SUB_GROUP_BLOCK_READ_IMAGE(long, i64, __builtin_IB_simd_media_block_read_1_l)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_IMAGE(long2, v2i64, __builtin_IB_simd_media_block_read_2_l)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_IMAGE(long4, v4i64, __builtin_IB_simd_media_block_read_4_l)
+DEF_INTEL_SUB_GROUP_BLOCK_READ_IMAGE(long8, v8i64, __builtin_IB_simd_media_block_read_8_l)
+#endif // cl_intel_subgroups_long
+
+// OpSubgroupImageBlockWriteINTEL
+//
+// Writes one or more components of 'Data' for each invocation in the subgroup to the specified 'Image'
+// at the specified 'Coordinate' as a block operation.
+
+#define DEF_INTEL_SUB_GROUP_BLOCK_WRITE_IMAGE(TYPE, TYPE_ABBR, INTERNAL_FUNC)                                          \
+  void __attribute__((overloadable)) __spirv_SubgroupImageBlockWriteINTEL(global Img2d_wo *image, int2 coord,          \
+                                                                          TYPE data) {                                 \
+    long id = (long)__builtin_IB_cast_object_to_generic_ptr(image);                                                    \
+    INTERNAL_FUNC((long)image, coord, data);                                                                           \
+  }                                                                                                                    \
+  void __attribute__((overloadable)) __spirv_SubgroupImageBlockWriteINTEL(global Img2d_rw *image, int2 coord,          \
+                                                                          TYPE data) {                                 \
+    long id = (long)__builtin_IB_cast_object_to_generic_ptr(image);                                                    \
+    INTERNAL_FUNC((long)image, coord, data);                                                                           \
+  }
+
+#ifdef cl_intel_subgroups_char
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_IMAGE(uchar, i8, __builtin_IB_simd_media_block_write_1_b)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_IMAGE(uchar2, v2i8, __builtin_IB_simd_media_block_write_2_b)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_IMAGE(uchar4, v4i8, __builtin_IB_simd_media_block_write_4_b)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_IMAGE(uchar8, v8i8, __builtin_IB_simd_media_block_write_8_b)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_IMAGE(uchar16, v16i8, __builtin_IB_simd_media_block_write_16_b)
+#endif // cl_intel_subgroups_char
+
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_IMAGE(ushort, i16, __builtin_IB_simd_media_block_write_1_h)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_IMAGE(ushort2, v2i16, __builtin_IB_simd_media_block_write_2_h)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_IMAGE(ushort4, v4i16, __builtin_IB_simd_media_block_write_4_h)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_IMAGE(ushort8, v8i16, __builtin_IB_simd_media_block_write_8_h)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_IMAGE(ushort16, v16i16, __builtin_IB_simd_media_block_write_16_h)
+
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_IMAGE(uint, i32, __builtin_IB_simd_media_block_write_1)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_IMAGE(uint2, v2i32, __builtin_IB_simd_media_block_write_2)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_IMAGE(uint4, v4i32, __builtin_IB_simd_media_block_write_4)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_IMAGE(uint8, v8i32, __builtin_IB_simd_media_block_write_8)
+
+#ifdef cl_intel_subgroups_long
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_IMAGE(ulong, i64, __builtin_IB_simd_media_block_write_1_l)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_IMAGE(ulong2, v2i64, __builtin_IB_simd_media_block_write_2_l)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_IMAGE(ulong4, v4i64, __builtin_IB_simd_media_block_write_4_l)
+DEF_INTEL_SUB_GROUP_BLOCK_WRITE_IMAGE(ulong8, v8i64, __builtin_IB_simd_media_block_write_8_l)
+#endif // cl_intel_subgroups_long
+
+// OpSubgroupImageMediaBlockReadINTEL
+//
+// Reads a block of data from a 2D region of the specified 'Image'.
+
+#define DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_READ_IMAGE(TYPE, TYPE_ABBR)                                                    \
+  TYPE __attribute__((overloadable)) __spirv_SubgroupImageMediaBlockReadINTEL_R##TYPE(                                 \
+      global Img2d_ro *image, int2 coord, int width, int height) {                                                     \
+    long id = (long)__builtin_IB_cast_object_to_generic_ptr(image);                                                    \
+    return as_##TYPE(__builtin_IB_media_block_read_u##TYPE(id, coord, width, height));                                 \
+  }                                                                                                                    \
+  TYPE __attribute__((overloadable)) __spirv_SubgroupImageMediaBlockReadINTEL_R##TYPE(                                 \
+      global Img2d_rw *image, int2 coord, int width, int height) {                                                     \
+    long id = (long)__builtin_IB_cast_object_to_generic_ptr(image);                                                    \
+    return as_##TYPE(__builtin_IB_media_block_read_u##TYPE(id, coord, width, height));                                 \
+  }
+
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_READ_IMAGE(char, i8)
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_READ_IMAGE(char2, v2i8)
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_READ_IMAGE(char4, v4i8)
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_READ_IMAGE(char8, v8i8)
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_READ_IMAGE(char16, v16i8)
+
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_READ_IMAGE(short, i16)
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_READ_IMAGE(short2, v2i16)
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_READ_IMAGE(short4, v4i16)
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_READ_IMAGE(short8, v8i16)
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_READ_IMAGE(short16, v16i16)
+
+// Integer block reads don't have 16 element version.
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_READ_IMAGE(int, i32)
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_READ_IMAGE(int2, v2i32)
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_READ_IMAGE(int4, v4i32)
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_READ_IMAGE(int8, v8i32)
+
+// OpSubgroupImageMediaBlockWriteINTEL
+//
+// Writes a block of data into a 2D region of the specified 'Image'.
+
+#define DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_WRITE_IMAGE(TYPE, TYPE_ABBR)                                                   \
+  void __attribute__((overloadable)) __spirv_SubgroupImageMediaBlockWriteINTEL(global Img2d_wo *image, int2 coord,     \
+                                                                               int width, int height, TYPE data) {     \
+    long id = (long)__builtin_IB_cast_object_to_generic_ptr(image);                                                    \
+    __builtin_IB_media_block_write_u##TYPE(id, coord, width, height, as_u##TYPE(data));                                \
+  }                                                                                                                    \
+  void __attribute__((overloadable)) __spirv_SubgroupImageMediaBlockWriteINTEL(global Img2d_rw *image, int2 coord,     \
+                                                                               int width, int height, TYPE data) {     \
+    long id = (long)__builtin_IB_cast_object_to_generic_ptr(image);                                                    \
+    __builtin_IB_media_block_write_u##TYPE(id, coord, width, height, as_u##TYPE(data));                                \
+  }
+
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_WRITE_IMAGE(char, i8)
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_WRITE_IMAGE(char2, v2i8)
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_WRITE_IMAGE(char4, v4i8)
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_WRITE_IMAGE(char8, v8i8)
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_WRITE_IMAGE(char16, v16i8)
+
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_WRITE_IMAGE(short, i16)
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_WRITE_IMAGE(short2, v2i16)
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_WRITE_IMAGE(short4, v4i16)
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_WRITE_IMAGE(short8, v8i16)
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_WRITE_IMAGE(short16, v16i16)
+
+// Integer block writes don't have 16 element version.
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_WRITE_IMAGE(int, i32)
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_WRITE_IMAGE(int2, v2i32)
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_WRITE_IMAGE(int4, v4i32)
+DEF_INTEL_SUB_GROUP_MEDIA_BLOCK_WRITE_IMAGE(int8, v8i32)
+
+// Ballot Functions
+
+uint intel_sub_group_ballot(bool p) { return __builtin_IB_WaveBallot(p); }
+
+uint4 __builtin_spirv_OpSubgroupBallotKHR_i1(bool Predicate) {
+  uint4 v = 0;
+  v.x = __builtin_IB_WaveBallot(Predicate);
+  return v;
+}
+
+uint __builtin_spirv_OpSubgroupFirstInvocationKHR_i32(uint Value) {
+  uint chanEnable = __builtin_IB_WaveBallot(true);
+  uint firstActive = __spirv_ocl_ctz(as_int(chanEnable));
+  uint3 id = (uint3)(firstActive, 0, 0);
+  return __spirv_GroupBroadcast(Subgroup, as_int(Value), id);
+}
+
+float __builtin_spirv_OpSubgroupFirstInvocationKHR_f32(float Value) {
+  return as_float(__builtin_spirv_OpSubgroupFirstInvocationKHR_i32(as_uint(Value)));
+}
+
+#if defined(cl_khr_subgroup_ballot)
+char __attribute__((overloadable)) __spirv_GroupNonUniformBroadcast(int Execution, char Value, uint Id) {
+  if (Execution == Subgroup) {
+    return __builtin_IB_simd_shuffle_c(Value, Id);
+  } else {
+    return __spirv_GroupBroadcast(Execution, Value, Id);
+  }
+}
+
+short __attribute__((overloadable)) __spirv_GroupNonUniformBroadcast(int Execution, short Value, uint Id) {
+  if (Execution == Subgroup) {
+    if (BIF_FLAG_CTRL_GET(UseOOBChecks)) {
+      Id = Id & (get_max_sub_group_size() - 1);
     }
-    else if (Execution == Subgroup)
-    {
-        return __builtin_IB_simd_shuffle_f( Value, (uint)LocalId.s0 );
-    }
-    else
-    {
-        return 0;
-    }
+    return as_ushort(__builtin_IB_simd_shuffle_h(as_half(Value), Id));
+  } else {
+    return __spirv_GroupBroadcast(Execution, Value, Id);
+  }
+}
+
+int __attribute__((overloadable)) __spirv_GroupNonUniformBroadcast(int Execution, int Value, uint Id) {
+  if (Execution == Subgroup) {
+    return __builtin_IB_simd_shuffle(Value, Id);
+  } else {
+    return __spirv_GroupBroadcast(Execution, Value, Id);
+  }
+}
+
+long __attribute__((overloadable)) __spirv_GroupNonUniformBroadcast(int Execution, long Value, uint Id) {
+  if (Execution == Subgroup) {
+    return ((((ulong)__builtin_IB_simd_shuffle(Value >> 32, Id)) << 32) | __builtin_IB_simd_shuffle((uint)Value, Id));
+  } else {
+    return __spirv_GroupBroadcast(Execution, Value, Id);
+  }
+}
+
+#if defined(cl_khr_fp16)
+half __attribute__((overloadable)) __spirv_GroupNonUniformBroadcast(int Execution, half Value, uint Id) {
+  if (Execution == Subgroup) {
+    return as_half2(__builtin_IB_simd_shuffle((uint)(as_short(Value)), Id)).x;
+  } else {
+    return __spirv_GroupBroadcast(Execution, Value, Id);
+  }
+}
+#endif // defined(cl_khr_fp16)
+
+float __attribute__((overloadable)) __spirv_GroupNonUniformBroadcast(int Execution, float Value, uint Id) {
+  if (Execution == Subgroup) {
+    return __builtin_IB_simd_shuffle_f(Value, Id);
+  } else {
+    return __spirv_GroupBroadcast(Execution, Value, Id);
+  }
 }
 
 #if defined(cl_khr_fp64)
-
-double __builtin_spirv_OpGroupBroadcast_i32_f64_v3i32(uint Execution, double Value, uint3 LocalId)
-{
-    if (Execution == Workgroup)
-    {
-        BROADCAST_WORKGROUP(double)
+double __attribute__((overloadable)) __spirv_GroupNonUniformBroadcast(int Execution, double Value, uint Id) {
+  if (Execution == Subgroup) {
+    if (BIF_FLAG_CTRL_GET(UseOOBChecks)) {
+      Id = Id & (get_max_sub_group_size() - 1);
     }
-    else if (Execution == Subgroup)
-    {
-        return __builtin_IB_simd_shuffle_df( Value, LocalId.s0 );
-    }
-    else
-    {
-        return 0;
-    }
+    return __builtin_IB_simd_shuffle_df(Value, Id);
+  } else {
+    return __spirv_GroupBroadcast(Execution, Value, Id);
+  }
 }
-
-
-double __builtin_spirv_OpGroupBroadcast_i32_f64_v3i64(uint Execution, double Value, ulong3 LocalId)
-{
-    if (Execution == Workgroup)
-    {
-        BROADCAST_WORKGROUP(double)
-    }
-    else if (Execution == Subgroup)
-    {
-        return __builtin_IB_simd_shuffle_df( Value, (uint) LocalId.s0 );
-    }
-    else
-    {
-        return 0;
-    }
-}
-
 #endif // defined(cl_khr_fp64)
 
-uint __builtin_spirv_OpGroupBroadcast_i32_i32_v2i32(uint Execution, uint Value, uint2 LocalId)
-{
-    return __builtin_spirv_OpGroupBroadcast_i32_i32_v3i32(Execution,Value,(uint3)(LocalId.s0,LocalId.s1,0));
-}
+#define DEFN_NON_UNIFORM_BROADCAS_VEC(__vargtype, __abbrvargtype)                                                      \
+  GENERATE_SPIRV_VECTOR_FUNCTIONS_3ARGS_SVS(GroupNonUniformBroadcast, __vargtype, int, __vargtype, uint, i32,          \
+                                            __abbrvargtype, i32)
 
-uint __builtin_spirv_OpGroupBroadcast_i32_i32_v2i64(uint Execution, uint Value, ulong2 LocalId)
-{
-    return __builtin_spirv_OpGroupBroadcast_i32_i32_v3i64(Execution,Value,(ulong3)(LocalId.s0,LocalId.s1,0));
-}
+#define DEFN_NON_UNIFORM_BROADCAST_BASE(TYPE, TYPE_ABBR)                                                               \
+  TYPE __attribute__((overloadable)) __spirv_GroupNonUniformBroadcastFirst(int Execution, TYPE Value) {                \
+    uint activeChannels = __builtin_IB_WaveBallot(true);                                                               \
+    int firstActive = __spirv_ocl_ctz(as_int(activeChannels));                                                         \
+    return __spirv_GroupNonUniformBroadcast(Execution, Value, as_uint(firstActive));                                   \
+  }
 
-ulong __builtin_spirv_OpGroupBroadcast_i32_i64_v2i32(uint Execution, ulong Value, uint2 LocalId)
-{
-    return __builtin_spirv_OpGroupBroadcast_i32_i64_v3i32(Execution,Value,(uint3)(LocalId.s0,LocalId.s1,0));
-}
+#define DEFN_NON_UNIFORM_BROADCAST(TYPE, TYPE_ABBR)                                                                    \
+  DEFN_NON_UNIFORM_BROADCAS_VEC(TYPE, TYPE_ABBR)                                                                       \
+  DEFN_NON_UNIFORM_BROADCAST_BASE(TYPE, TYPE_ABBR)                                                                     \
+  DEFN_NON_UNIFORM_BROADCAST_BASE(TYPE##2, v2##TYPE_ABBR)                                                              \
+  DEFN_NON_UNIFORM_BROADCAST_BASE(TYPE##3, v3##TYPE_ABBR)                                                              \
+  DEFN_NON_UNIFORM_BROADCAST_BASE(TYPE##4, v4##TYPE_ABBR)                                                              \
+  DEFN_NON_UNIFORM_BROADCAST_BASE(TYPE##8, v8##TYPE_ABBR)                                                              \
+  DEFN_NON_UNIFORM_BROADCAST_BASE(TYPE##16, v16##TYPE_ABBR)
 
-ulong __builtin_spirv_OpGroupBroadcast_i32_i64_v2i64(uint Execution, ulong Value, ulong2 LocalId)
-{
-   return __builtin_spirv_OpGroupBroadcast_i32_i64_v3i64(Execution,Value,(ulong3)(LocalId.s0,LocalId.s1,0));
-}
-
-half __builtin_spirv_OpGroupBroadcast_i32_f16_v2i32(uint Execution, half Value, uint2 LocalId)
-{
-    return __builtin_spirv_OpGroupBroadcast_i32_f16_v3i32(Execution,Value,(uint3)(LocalId.s0,LocalId.s1,0));
-}
-
-half __builtin_spirv_OpGroupBroadcast_i32_f16_v2i64(uint Execution, half Value, ulong2 LocalId)
-{
-   return __builtin_spirv_OpGroupBroadcast_i32_f16_v3i64(Execution,Value,(ulong3)(LocalId.s0,LocalId.s1,0));
-}
-
-float __builtin_spirv_OpGroupBroadcast_i32_f32_v2i32(uint Execution, float Value, uint2 LocalId)
-{
-    return __builtin_spirv_OpGroupBroadcast_i32_f32_v3i32(Execution,Value,(uint3)(LocalId.s0,LocalId.s1,0));
-}
-
-float __builtin_spirv_OpGroupBroadcast_i32_f32_v2i64(uint Execution, float Value, ulong2 LocalId)
-{
-    return __builtin_spirv_OpGroupBroadcast_i32_f32_v3i64(Execution,Value,(ulong3)(LocalId.s0,LocalId.s1,0));
-}
-
+DEFN_NON_UNIFORM_BROADCAST(char, i8)
+DEFN_NON_UNIFORM_BROADCAST(short, i16)
+DEFN_NON_UNIFORM_BROADCAST(int, i32)
+DEFN_NON_UNIFORM_BROADCAST(long, i64)
+DEFN_NON_UNIFORM_BROADCAST(float, f32)
 #if defined(cl_khr_fp64)
+DEFN_NON_UNIFORM_BROADCAST(double, f64)
+#endif // defined(cl_khr_fp64)
+#if defined(cl_khr_fp16)
+DEFN_NON_UNIFORM_BROADCAST(half, f16)
+#endif // defined(cl_khr_fp16)
 
-double __builtin_spirv_OpGroupBroadcast_i32_f64_v2i32(uint Execution, double Value, uint2 LocalId)
-{
-    return __builtin_spirv_OpGroupBroadcast_i32_f64_v3i32(Execution,Value,(uint3)(LocalId.s0,LocalId.s1,0));
+uint4 __attribute__((overloadable)) __spirv_GroupNonUniformBallot(int Execution, bool Predicate) {
+  uint4 v = 0;
+  if (Execution == Subgroup) {
+    v.x = __builtin_IB_WaveBallot(Predicate);
+  }
+  return v;
 }
 
-double __builtin_spirv_OpGroupBroadcast_i32_f64_v2i64(uint Execution, double Value, ulong2 LocalId)
-{
-    return __builtin_spirv_OpGroupBroadcast_i32_f64_v3i64(Execution,Value,(ulong3)(LocalId.s0,LocalId.s1,0));
+bool __attribute__((overloadable)) __spirv_GroupNonUniformInverseBallot(int Execution, uint4 Value) {
+  if (Execution == Subgroup) {
+    return (Value.x & (1 << __builtin_IB_get_simd_id())) ? true : false;
+  }
+  return false;
 }
 
-#endif
-
-uint __builtin_spirv_OpGroupBroadcast_i32_i32_i32(uint Execution, uint Value, uint LocalId)
-{
-    return __builtin_spirv_OpGroupBroadcast_i32_i32_v3i32(Execution,Value,(uint3)(LocalId,0,0));
+bool __attribute__((overloadable)) __spirv_GroupNonUniformBallotBitExtract(int Execution, uint4 Value, uint Index) {
+  if (Execution == Subgroup) {
+    return (Value.x & (1 << Index)) ? true : false;
+  }
+  return false;
 }
 
-uint __builtin_spirv_OpGroupBroadcast_i32_i32_i64(uint Execution, uint Value, ulong LocalId)
-{
-    return __builtin_spirv_OpGroupBroadcast_i32_i32_v3i64(Execution,Value,(ulong3)(LocalId,0,0));
+uint __attribute__((overloadable)) __spirv_GroupNonUniformBallotBitCount(int Execution, int Operation, uint4 Value) {
+  uint result = 0;
+  if (Execution == Subgroup) {
+    uint sgsize = __spirv_BuiltInSubgroupMaxSize();
+    uint sglid = __spirv_BuiltInSubgroupLocalInvocationId();
+    uint consideredBits = Value.x << (32 - sgsize);
+    // intended fallthrough in the switch statement
+    switch (Operation) {
+    case GroupOperationExclusiveScan:
+      consideredBits <<= 1;
+    case GroupOperationInclusiveScan:
+      consideredBits <<= ((sgsize - 1) - sglid);
+    case GroupOperationReduce:
+      result = __spirv_ocl_popcount(as_int(consideredBits));
+      break;
+    }
+  }
+  return result;
 }
 
-ulong __builtin_spirv_OpGroupBroadcast_i32_i64_i32(uint Execution, ulong Value, uint LocalId)
-{
-    return __builtin_spirv_OpGroupBroadcast_i32_i64_v3i32(Execution,Value,(uint3)(LocalId,0,0));
+uint __attribute__((overloadable)) __spirv_GroupNonUniformBallotFindLSB(int Execution, uint4 Value) {
+  if (Execution == Subgroup) {
+    return __spirv_ocl_ctz(as_int(Value.x));
+  }
+  return 0;
 }
 
-ulong __builtin_spirv_OpGroupBroadcast_i32_i64_i64(uint Execution, ulong Value, ulong LocalId)
-{
-   return __builtin_spirv_OpGroupBroadcast_i32_i64_v3i64(Execution,Value,(ulong3)(LocalId,0,0));
+uint __attribute__((overloadable)) __spirv_GroupNonUniformBallotFindMSB(int Execution, uint4 Value) {
+  if (Execution == Subgroup) {
+    uint sgsize = __spirv_BuiltInSubgroupMaxSize();
+    uint consideredBits = Value.x << (32 - sgsize);
+    return (sgsize - 1) - __spirv_ocl_clz((int)consideredBits);
+  }
+  return 0;
 }
 
-half __builtin_spirv_OpGroupBroadcast_i32_f16_i32(uint Execution, half Value, uint LocalId)
-{
-    return __builtin_spirv_OpGroupBroadcast_i32_f16_v3i32(Execution,Value,(uint3)(LocalId,0,0));
-}
+#endif // defined(cl_khr_subgroup_ballot)
 
-half __builtin_spirv_OpGroupBroadcast_i32_f16_i64(uint Execution, half Value, ulong LocalId)
-{
-   return __builtin_spirv_OpGroupBroadcast_i32_f16_v3i64(Execution,Value,(ulong3)(LocalId,0,0));
-}
+#define DEFN_SUPPORTED_OPERATION(op_name, op, type)                                                                    \
+  static type OVERLOADABLE __intel_##op_name(type lhs, type rhs) { return lhs op rhs; }
 
-float __builtin_spirv_OpGroupBroadcast_i32_f32_i32(uint Execution, float Value, uint LocalId)
-{
-    return __builtin_spirv_OpGroupBroadcast_i32_f32_v3i32(Execution,Value,(uint3)(LocalId,0,0));
-}
+#define DEFN_BINARY_OPERATIONS(type)                                                                                   \
+  DEFN_SUPPORTED_OPERATION(and, &, type)                                                                               \
+  DEFN_SUPPORTED_OPERATION(or, |, type)                                                                                \
+  DEFN_SUPPORTED_OPERATION(xor, ^, type)
 
-float __builtin_spirv_OpGroupBroadcast_i32_f32_i64(uint Execution, float Value, ulong LocalId)
-{
-    return __builtin_spirv_OpGroupBroadcast_i32_f32_v3i64(Execution,Value,(ulong3)(LocalId,0,0));
-}
+DEFN_BINARY_OPERATIONS(bool)
+DEFN_BINARY_OPERATIONS(char)
+DEFN_BINARY_OPERATIONS(short)
+DEFN_BINARY_OPERATIONS(int)
+DEFN_BINARY_OPERATIONS(long)
 
+#define DEFN_ARITH_OPERATIONS(type)                                                                                    \
+  DEFN_SUPPORTED_OPERATION(mul, *, type)                                                                               \
+  DEFN_SUPPORTED_OPERATION(add, +, type)
+
+DEFN_ARITH_OPERATIONS(char)
+DEFN_ARITH_OPERATIONS(short)
+DEFN_ARITH_OPERATIONS(int)
+DEFN_ARITH_OPERATIONS(long)
+DEFN_ARITH_OPERATIONS(float)
 #if defined(cl_khr_fp64)
+DEFN_ARITH_OPERATIONS(double)
+#endif // defined(cl_khr_fp64)
+#if defined(cl_khr_fp16)
+DEFN_ARITH_OPERATIONS(half)
+#endif // defined(cl_khr_fp16)
 
-double __builtin_spirv_OpGroupBroadcast_i32_f64_i32(uint Execution, double Value, uint LocalId)
-{
-    return __builtin_spirv_OpGroupBroadcast_i32_f64_v3i32(Execution,Value,(uint3)(LocalId,0,0));
-}
+#define DEFN_WORK_GROUP_REDUCE(func, type_abbr, type, op, identity)                                                    \
+  type __builtin_IB_WorkGroupReduce_##func##_##type_abbr(type X) {                                                     \
+    if (BIF_FLAG_CTRL_GET(PlatformType) == IGFX_PVC) {                                                                 \
+      type sg_x = __spirv_Group##func(Subgroup, GroupOperationReduce, X); /* 1 step */                                 \
+      /* number of values to reduce */                                                                                 \
+      uint values_num = __spirv_BuiltInNumSubgroups();                                                                 \
+                                                                                                                       \
+      /* In case we have only one small wg - return the ready value quick */                                           \
+      if (values_num == 1) {                                                                                           \
+        return sg_x;                                                                                                   \
+      } else {                                                                                                         \
+        GET_SAFE_MEMPOOL_PTR(scratch, type, true, 0)                                                                   \
+        uint sg_id = __spirv_BuiltInSubgroupId();                                                                      \
+        uint sg_lid = __spirv_BuiltInSubgroupLocalInvocationId();                                                      \
+        uint sg_size = __spirv_BuiltInSubgroupMaxSize();                                                               \
+                                                                                                                       \
+        if (sg_lid == 0) {                                                                                             \
+          scratch[sg_id] = sg_x;                                                                                       \
+        }                                                                                                              \
+        __spirv_ControlBarrier(Workgroup, 0, AcquireRelease | WorkgroupMemory);                                        \
+                                                                                                                       \
+        if (sg_id == 0) {                                                                                              \
+          type low_data;                                                                                               \
+          type high_data;                                                                                              \
+          type reduce;                                                                                                 \
+                                                                                                                       \
+          if (sg_size == 32) /* SIMD32 */                                                                              \
+          {                                                                                                            \
+            low_data = sg_lid < values_num ? scratch[sg_lid] : identity;                                               \
+            high_data = sg_lid + 32 < values_num ? scratch[sg_lid + 32] : identity;                                    \
+            /* 64 (from 64) elements reduces to 32 */                                                                  \
+            reduce = op(low_data, high_data);                                                                          \
+          } else if (sg_size == 16) /* SIMD16 */                                                                       \
+          {                                                                                                            \
+            low_data = sg_lid < values_num ? scratch[sg_lid] : identity;                                               \
+            type mid_low_data = sg_lid + 16 < values_num ? scratch[sg_lid + 16] : identity;                            \
+            type mid_high_data = sg_lid + 32 < values_num ? scratch[sg_lid + 32] : identity;                           \
+            high_data = sg_lid + 32 + 16 < values_num ? scratch[sg_lid + 32 + 16] : identity;                          \
+            /* 32 first part (from 64) elements reduces to 16 */                                                       \
+            low_data = op(low_data, mid_low_data);                                                                     \
+            /* 32 second part (from 64) elements reduces to 16 */                                                      \
+            high_data = op(mid_high_data, high_data);                                                                  \
+            /* 64 (from 64) elements reduces to 16 */                                                                  \
+            reduce = op(low_data, high_data);                                                                          \
+          }                                                                                                            \
+          /* SIMD8 is not available on PVC */                                                                          \
+                                                                                                                       \
+          sg_x = __spirv_Group##func(Subgroup, GroupOperationReduce, reduce);                                          \
+          if (sg_lid == 0) {                                                                                           \
+            scratch[0] = sg_x;                                                                                         \
+          }                                                                                                            \
+        }                                                                                                              \
+        __spirv_ControlBarrier(Workgroup, 0, AcquireRelease | WorkgroupMemory);                                        \
+        return scratch[0];                                                                                             \
+      }                                                                                                                \
+    } else {                                                                                                           \
+      type sg_x = __spirv_Group##func(Subgroup, GroupOperationReduce, X);                                              \
+      GET_SAFE_MEMPOOL_PTR(scratch, type, true, 0)                                                                     \
+      uint sg_id = __spirv_BuiltInSubgroupId();                                                                        \
+      uint num_sg = __spirv_BuiltInNumSubgroups();                                                                     \
+      uint sg_lid = __spirv_BuiltInSubgroupLocalInvocationId();                                                        \
+      uint sg_size = __spirv_BuiltInSubgroupSize();                                                                    \
+      uint sg_max_size = __spirv_BuiltInSubgroupMaxSize();                                                             \
+                                                                                                                       \
+      if (sg_lid == 0) {                                                                                               \
+        scratch[sg_id] = sg_x;                                                                                         \
+      }                                                                                                                \
+      __spirv_ControlBarrier(Workgroup, 0, AcquireRelease | WorkgroupMemory);                                          \
+                                                                                                                       \
+      uint global_id = sg_id * sg_max_size + sg_lid;                                                                   \
+      uint values_num = num_sg;                                                                                        \
+      while (values_num > sg_max_size) {                                                                               \
+        uint max_id = ((values_num + sg_max_size - 1) / sg_max_size) * sg_max_size;                                    \
+        type value = global_id < values_num ? scratch[global_id] : identity;                                           \
+        __spirv_ControlBarrier(Workgroup, 0, AcquireRelease | WorkgroupMemory);                                        \
+        if (global_id < max_id) {                                                                                      \
+          sg_x = __spirv_Group##func(Subgroup, GroupOperationReduce, value);                                           \
+          if (sg_lid == 0) {                                                                                           \
+            scratch[sg_id] = sg_x;                                                                                     \
+          }                                                                                                            \
+        }                                                                                                              \
+        values_num = max_id / sg_max_size;                                                                             \
+        __spirv_ControlBarrier(Workgroup, 0, AcquireRelease | WorkgroupMemory);                                        \
+      }                                                                                                                \
+                                                                                                                       \
+      type result;                                                                                                     \
+      if (values_num > sg_size) {                                                                                      \
+        type sg_aggregate = scratch[0];                                                                                \
+        for (int s = 1; s < values_num; ++s) {                                                                         \
+          sg_aggregate = op(sg_aggregate, scratch[s]);                                                                 \
+        }                                                                                                              \
+        result = sg_aggregate;                                                                                         \
+      } else {                                                                                                         \
+        type value = sg_lid < values_num ? scratch[sg_lid] : identity;                                                 \
+        result = __spirv_Group##func(Subgroup, GroupOperationReduce, value);                                           \
+      }                                                                                                                \
+      return result;                                                                                                   \
+    }                                                                                                                  \
+  }
 
-double __builtin_spirv_OpGroupBroadcast_i32_f64_i64(uint Execution, double Value, ulong LocalId)
-{
-    return __builtin_spirv_OpGroupBroadcast_i32_f64_v3i64(Execution,Value,(ulong3)(LocalId,0,0));
-}
+#define DEFN_WORK_GROUP_SCAN_INCL(func, type_abbr, type, op)                                                           \
+  type __builtin_IB_WorkGroupScanInclusive_##func##_##type_abbr(type X) {                                              \
+    type sg_x = __spirv_Group##func(Subgroup, GroupOperationInclusiveScan, X);                                         \
+                                                                                                                       \
+    GET_SAFE_MEMPOOL_PTR(scratch, type, true, 0)                                                                       \
+    uint sg_id = __spirv_BuiltInSubgroupId();                                                                          \
+    uint num_sg = __spirv_BuiltInNumSubgroups();                                                                       \
+    uint sg_lid = __spirv_BuiltInSubgroupLocalInvocationId();                                                          \
+    uint sg_size = __spirv_BuiltInSubgroupSize();                                                                      \
+                                                                                                                       \
+    if (sg_lid == sg_size - 1) {                                                                                       \
+      scratch[sg_id] = sg_x;                                                                                           \
+    }                                                                                                                  \
+    __spirv_ControlBarrier(Workgroup, 0, AcquireRelease | WorkgroupMemory);                                            \
+                                                                                                                       \
+    type sg_prefix;                                                                                                    \
+    type sg_aggregate = scratch[0];                                                                                    \
+    for (int s = 1; s < num_sg; ++s) {                                                                                 \
+      if (sg_id == s) {                                                                                                \
+        sg_prefix = sg_aggregate;                                                                                      \
+        break;                                                                                                         \
+      }                                                                                                                \
+      sg_aggregate = op(sg_aggregate, scratch[s]);                                                                     \
+    }                                                                                                                  \
+                                                                                                                       \
+    type result;                                                                                                       \
+    if (sg_id == 0) {                                                                                                  \
+      result = sg_x;                                                                                                   \
+    } else {                                                                                                           \
+      result = op(sg_x, sg_prefix);                                                                                    \
+    }                                                                                                                  \
+    return result;                                                                                                     \
+  }
 
-#endif
+#define DEFN_WORK_GROUP_SCAN_EXCL(func, type_abbr, type, op, identity)                                                 \
+  type __builtin_IB_WorkGroupScanExclusive_##func##_##type_abbr(type X) {                                              \
+    type carry = __spirv_Group##func(Subgroup, GroupOperationInclusiveScan, X);                                        \
+                                                                                                                       \
+    GET_SAFE_MEMPOOL_PTR(scratch, type, true, 0)                                                                       \
+    uint sg_id = __spirv_BuiltInSubgroupId();                                                                          \
+    uint num_sg = __spirv_BuiltInNumSubgroups();                                                                       \
+    uint sg_lid = __spirv_BuiltInSubgroupLocalInvocationId();                                                          \
+    uint sg_size = __spirv_BuiltInSubgroupSize();                                                                      \
+                                                                                                                       \
+    type sg_x = intel_sub_group_shuffle_up((type)identity, carry, 1);                                                  \
+    if (sg_lid == 0) {                                                                                                 \
+      sg_x = identity;                                                                                                 \
+    }                                                                                                                  \
+                                                                                                                       \
+    if (sg_lid == sg_size - 1) {                                                                                       \
+      scratch[sg_id] = carry;                                                                                          \
+    }                                                                                                                  \
+    __spirv_ControlBarrier(Workgroup, 0, AcquireRelease | WorkgroupMemory);                                            \
+                                                                                                                       \
+    type sg_prefix;                                                                                                    \
+    type sg_aggregate = scratch[0];                                                                                    \
+    for (int s = 1; s < num_sg; ++s) {                                                                                 \
+      if (sg_id == s) {                                                                                                \
+        sg_prefix = sg_aggregate;                                                                                      \
+        break;                                                                                                         \
+      }                                                                                                                \
+      sg_aggregate = op(sg_aggregate, scratch[s]);                                                                     \
+    }                                                                                                                  \
+                                                                                                                       \
+    type result;                                                                                                       \
+    if (sg_id == 0) {                                                                                                  \
+      result = sg_x;                                                                                                   \
+    } else {                                                                                                           \
+      result = op(sg_x, sg_prefix);                                                                                    \
+    }                                                                                                                  \
+    return result;                                                                                                     \
+  }
 
-static ushort   OVERLOADABLE __intel_add(ushort lhs, ushort rhs){ return lhs + rhs; }
-static uint     OVERLOADABLE __intel_add(uint lhs, uint rhs)    { return lhs + rhs; }
-static ulong    OVERLOADABLE __intel_add(ulong lhs, ulong rhs)  { return lhs + rhs; }
-static float    OVERLOADABLE __intel_add(float lhs, float rhs)  { return lhs + rhs; }
-static half     OVERLOADABLE __intel_add(half lhs, half rhs)    { return lhs + rhs; }
-#if defined(cl_khr_fp64)
-static double   OVERLOADABLE __intel_add(double lhs, double rhs) { return lhs + rhs; }
-#endif
+#define DEFN_SUB_GROUP_REDUCE(func, type_abbr, type, op, identity, signed_cast)                                                             \
+  type __builtin_IB_SubGroupReduce_##func##_##type_abbr(type X) {                                                                           \
+    uint sgsize = __spirv_BuiltInSubgroupSize();                                                                                            \
+    if (sgsize == 8) {                                                                                                                      \
+      X = op(intel_sub_group_shuffle(X, 0),                                                                                                 \
+             op(intel_sub_group_shuffle(X, 1),                                                                                              \
+                op(intel_sub_group_shuffle(X, 2),                                                                                           \
+                   op(intel_sub_group_shuffle(X, 3),                                                                                        \
+                      op(intel_sub_group_shuffle(X, 4),                                                                                     \
+                         op(intel_sub_group_shuffle(X, 5),                                                                                  \
+                            op(intel_sub_group_shuffle(X, 6), intel_sub_group_shuffle(X, 7))))))));                                         \
+    } else if (sgsize == 16) {                                                                                                              \
+      X = op(intel_sub_group_shuffle(X, 0),                                                                                                 \
+             op(intel_sub_group_shuffle(X, 1),                                                                                              \
+                op(intel_sub_group_shuffle(X, 2),                                                                                           \
+                   op(intel_sub_group_shuffle(X, 3),                                                                                        \
+                      op(intel_sub_group_shuffle(X, 4),                                                                                     \
+                         op(intel_sub_group_shuffle(X, 5),                                                                                  \
+                            op(intel_sub_group_shuffle(X, 6),                                                                               \
+                               op(intel_sub_group_shuffle(X, 7),                                                                            \
+                                  op(intel_sub_group_shuffle(X, 8),                                                                         \
+                                     op(intel_sub_group_shuffle(X, 9),                                                                      \
+                                        op(intel_sub_group_shuffle(X, 10),                                                                  \
+                                           op(intel_sub_group_shuffle(X, 11),                                                               \
+                                              op(intel_sub_group_shuffle(X, 12),                                                            \
+                                                 op(intel_sub_group_shuffle(X, 13),                                                         \
+                                                    op(intel_sub_group_shuffle(X, 14),                                                      \
+                                                       intel_sub_group_shuffle(X, 15))))))))))))))));                                       \
+    } else if (sgsize == 32) {                                                                                                              \
+      X = op(                                                                                                                               \
+          intel_sub_group_shuffle(X, 0),                                                                                                    \
+          op(intel_sub_group_shuffle(X, 1),                                                                                                 \
+             op(intel_sub_group_shuffle(X, 2),                                                                                              \
+                op(intel_sub_group_shuffle(X, 3),                                                                                           \
+                   op(intel_sub_group_shuffle(X, 4),                                                                                        \
+                      op(intel_sub_group_shuffle(X, 5),                                                                                     \
+                         op(intel_sub_group_shuffle(X, 6),                                                                                  \
+                            op(intel_sub_group_shuffle(X, 7),                                                                               \
+                               op(intel_sub_group_shuffle(X, 8),                                                                            \
+                                  op(intel_sub_group_shuffle(X, 9),                                                                         \
+                                     op(intel_sub_group_shuffle(X, 10),                                                                     \
+                                        op(intel_sub_group_shuffle(X, 11),                                                                  \
+                                           op(intel_sub_group_shuffle(X, 12),                                                               \
+                                              op(intel_sub_group_shuffle(X, 13),                                                            \
+                                                 op(intel_sub_group_shuffle(X, 14),                                                         \
+                                                    op(intel_sub_group_shuffle(X, 15),                                                      \
+                                                       op(intel_sub_group_shuffle(X, 16),                                                   \
+                                                          op(intel_sub_group_shuffle(X, 17),                                                \
+                                                             op(intel_sub_group_shuffle(X, 18),                                             \
+                                                                op(intel_sub_group_shuffle(X, 19),                                          \
+                                                                   op(intel_sub_group_shuffle(X, 20),                                       \
+                                                                      op(intel_sub_group_shuffle(X, 21),                                    \
+                                                                         op(intel_sub_group_shuffle(X, 22),                                 \
+                                                                            op(intel_sub_group_shuffle(X, 23),                              \
+                                                                               op(intel_sub_group_shuffle(X, 24),                           \
+                                                                                  op(intel_sub_group_shuffle(X, 25),                        \
+                                                                                     op(intel_sub_group_shuffle(X,                          \
+                                                                                                                26),                        \
+                                                                                        op(intel_sub_group_shuffle(                         \
+                                                                                               X, 27),                                      \
+                                                                                           op(intel_sub_group_shuffle(                      \
+                                                                                                  X, 28),                                   \
+                                                                                              op(intel_sub_group_shuffle(                   \
+                                                                                                     X, 29),                                \
+                                                                                                 op(intel_sub_group_shuffle(                \
+                                                                                                        X, 30),                             \
+                                                                                                    intel_sub_group_shuffle(                \
+                                                                                                        X,                                  \
+                                                                                                        31)))))))))))))))))))))))))))))))); \
+    } else {                                                                                                                                \
+      uint sglid = __spirv_BuiltInSubgroupLocalInvocationId();                                                                              \
+      uint sgMaxSize = __spirv_BuiltInSubgroupMaxSize();                                                                                    \
+                                                                                                                                            \
+      for (uint i = 1; i < sgMaxSize; i <<= 1) {                                                                                            \
+        type shuffle = intel_sub_group_shuffle_up((type)identity, X, i);                                                                    \
+        type contribution = (sglid < i) ? identity : shuffle;                                                                               \
+        X = op(X, contribution);                                                                                                            \
+      }                                                                                                                                     \
+      X = intel_sub_group_shuffle(X, sgsize - 1);                                                                                           \
+    }                                                                                                                                       \
+    uint3 vec3;                                                                                                                             \
+    vec3.s0 = 0;                                                                                                                            \
+    return __spirv_GroupBroadcast(Subgroup, signed_cast(X), vec3);                                                                          \
+  }
 
-#define DEFN_WORK_GROUP_REDUCE(type, op, identity, X)                                       \
-{                                                                                          \
-    GET_MEMPOOL_PTR(data, type, true, 0)                                                     \
-    uint lid = __spirv_BuiltInLocalInvocationIndex();                                        \
-    uint lsize = __spirv_WorkgroupSize();                                                 \
-    data[lid] = X;                                                                       \
-    __builtin_spirv_OpControlBarrier_i32_i32_i32(Execution, 0, AcquireRelease | WorkgroupMemory);         \
-    uint mask = 1 << ( ((8 * sizeof(uint)) - __builtin_spirv_OpenCL_clz_i32(lsize - 1)) - 1) ;  \
-    while( mask > 0 )                                                                    \
-    {                                                                                    \
-        uint c = lid ^ mask;                                                             \
-        type other = ( c < lsize ) ? data[ c ] : identity;                                  \
-        X = op( other, X );                                                                 \
-        __builtin_spirv_OpControlBarrier_i32_i32_i32(Workgroup, 0, AcquireRelease | WorkgroupMemory);     \
-        data[lid] = X;                                                              \
-        __builtin_spirv_OpControlBarrier_i32_i32_i32(Workgroup, 0, AcquireRelease | WorkgroupMemory);     \
-        mask >>= 1;                                                                      \
-    }                                                                                    \
-    type ret = data[0];                                                                  \
-    __builtin_spirv_OpControlBarrier_i32_i32_i32(Workgroup, 0, AcquireRelease | WorkgroupMemory);         \
-    return ret;                                                                           \
-}
+#define DEFN_SUB_GROUP_SCAN_INCL(func, type_abbr, type, op, identity)                                                  \
+  type __builtin_IB_SubGroupScanInclusive_##func##_##type_abbr(type X) {                                               \
+    uint sgsize = __spirv_BuiltInSubgroupSize();                                                                       \
+    uint offset = 1;                                                                                                   \
+    while (offset < sgsize) {                                                                                          \
+      type other = intel_sub_group_shuffle_up((type)identity, X, offset);                                              \
+      X = op(X, other);                                                                                                \
+      offset <<= 1;                                                                                                    \
+    }                                                                                                                  \
+    return X;                                                                                                          \
+  }
 
+#define DEFN_SUB_GROUP_SCAN_EXCL(func, type_abbr, type, op, identity)                                                  \
+  type __builtin_IB_SubGroupScanExclusive_##func##_##type_abbr(type X) {                                               \
+    uint sgsize = __spirv_BuiltInSubgroupSize();                                                                       \
+    X = intel_sub_group_shuffle_up((type)identity, X, 1);                                                              \
+    uint offset = 1;                                                                                                   \
+    while (offset < sgsize) {                                                                                          \
+      type other = intel_sub_group_shuffle_up((type)identity, X, offset);                                              \
+      X = op(X, other);                                                                                                \
+      offset <<= 1;                                                                                                    \
+    }                                                                                                                  \
+    return X;                                                                                                          \
+  }
 
-#define DEFN_WORK_GROUP_SCAN_INCL(type, op, identity, X)                                   \
-{                                                                                          \
-    GET_MEMPOOL_PTR(data, type, true, 0)                                                     \
-    uint lid = __spirv_BuiltInLocalInvocationIndex();                                         \
-    uint lsize = __spirv_WorkgroupSize();                                                 \
-    data[lid] = X;                                                                       \
-    __builtin_spirv_OpControlBarrier_i32_i32_i32(Workgroup, 0,AcquireRelease |  WorkgroupMemory);         \
-    uint offset = 1;                                                                      \
-    while( offset < lsize )                                                              \
-    {                                                                                    \
-        type other = ( lid >= offset ) ?                                                  \
-                     data[ lid - offset ] :                                               \
-                     identity;                                                            \
-        X = op( X, other );                                                              \
-        __builtin_spirv_OpControlBarrier_i32_i32_i32(Workgroup, 0, AcquireRelease | WorkgroupMemory);     \
-        data[lid] = X;                                                                   \
-        __builtin_spirv_OpControlBarrier_i32_i32_i32(Workgroup, 0, AcquireRelease | WorkgroupMemory);     \
-        offset <<= 1;                                                                     \
-    }                                                                                    \
-    return X;                                                                            \
-}
+#define DEFN_UNIFORM_GROUP_FUNC_BASE(func, type, type_gen, type_abbr, op, identity, signed_cast)                       \
+                                                                                                                       \
+  DEFN_SUB_GROUP_REDUCE(func, type_abbr, type, op, identity, signed_cast)                                              \
+  DEFN_SUB_GROUP_SCAN_INCL(func, type_abbr, type, op, identity)                                                        \
+  DEFN_SUB_GROUP_SCAN_EXCL(func, type_abbr, type, op, identity)                                                        \
+                                                                                                                       \
+  DEFN_WORK_GROUP_REDUCE(func, type_abbr, type, op, identity)                                                          \
+  DEFN_WORK_GROUP_SCAN_INCL(func, type_abbr, type, op)                                                                 \
+  DEFN_WORK_GROUP_SCAN_EXCL(func, type_abbr, type, op, identity)                                                       \
+                                                                                                                       \
+  type __attribute__((overloadable)) __spirv_Group##func(int Execution, int Operation, type X) {                       \
+    if (Execution == Workgroup) {                                                                                      \
+      switch (Operation) {                                                                                             \
+      case GroupOperationReduce:                                                                                       \
+        return __builtin_IB_WorkGroupReduce_##func##_##type_abbr(X);                                                   \
+        break;                                                                                                         \
+      case GroupOperationInclusiveScan:                                                                                \
+        return __builtin_IB_WorkGroupScanInclusive_##func##_##type_abbr(X);                                            \
+        break;                                                                                                         \
+      case GroupOperationExclusiveScan:                                                                                \
+        return __builtin_IB_WorkGroupScanExclusive_##func##_##type_abbr(X);                                            \
+        break;                                                                                                         \
+      default:                                                                                                         \
+        break;                                                                                                         \
+      }                                                                                                                \
+    } else if (Execution == Subgroup) {                                                                                \
+      if (sizeof(X) < 8 || BIF_FLAG_CTRL_N(UseNative64Bit##type_gen##Builtin)) {                                       \
+        switch (Operation) {                                                                                           \
+        case GroupOperationReduce:                                                                                     \
+          return __builtin_IB_sub_group_reduce_##func##_##type_abbr(X);                                                \
+          break;                                                                                                       \
+        case GroupOperationInclusiveScan:                                                                              \
+          return op(X, __builtin_IB_sub_group_scan_##func##_##type_abbr(X));                                           \
+          break;                                                                                                       \
+        case GroupOperationExclusiveScan:                                                                              \
+          return __builtin_IB_sub_group_scan_##func##_##type_abbr(X);                                                  \
+          break;                                                                                                       \
+        default:                                                                                                       \
+          break;                                                                                                       \
+        }                                                                                                              \
+      } else {                                                                                                         \
+        switch (Operation) {                                                                                           \
+        case GroupOperationReduce:                                                                                     \
+          return __builtin_IB_SubGroupReduce_##func##_##type_abbr(X);                                                  \
+          break;                                                                                                       \
+        case GroupOperationInclusiveScan:                                                                              \
+          return __builtin_IB_SubGroupScanInclusive_##func##_##type_abbr(X);                                           \
+          break;                                                                                                       \
+        case GroupOperationExclusiveScan:                                                                              \
+          return __builtin_IB_SubGroupScanExclusive_##func##_##type_abbr(X);                                           \
+          break;                                                                                                       \
+        default:                                                                                                       \
+          break;                                                                                                       \
+        }                                                                                                              \
+      }                                                                                                                \
+    }                                                                                                                  \
+                                                                                                                       \
+    return 0;                                                                                                          \
+  }                                                                                                                    \
+                                                                                                                       \
+  type __builtin_IB_WorkGroupReduce_WI0_##func##_##type_abbr(type X) {                                                 \
+    type sg_x = __spirv_Group##func(Subgroup, GroupOperationReduce, X);                                                \
+    GET_SAFE_MEMPOOL_PTR(scratch, type, true, 0)                                                                       \
+    uint sg_id = __spirv_BuiltInSubgroupId();                                                                          \
+    uint num_sg = __spirv_BuiltInNumSubgroups();                                                                       \
+    uint sg_lid = __spirv_BuiltInSubgroupLocalInvocationId();                                                          \
+    uint sg_size = __spirv_BuiltInSubgroupSize();                                                                      \
+    uint sg_max_size = __spirv_BuiltInSubgroupMaxSize();                                                               \
+                                                                                                                       \
+    if (sg_lid == 0) {                                                                                                 \
+      scratch[sg_id] = sg_x;                                                                                           \
+    }                                                                                                                  \
+    __spirv_ControlBarrier(Workgroup, 0, AcquireRelease | WorkgroupMemory);                                            \
+                                                                                                                       \
+    uint global_id = sg_id * sg_max_size + sg_lid;                                                                     \
+    uint values_num = num_sg;                                                                                          \
+    while (values_num > sg_max_size) {                                                                                 \
+      uint max_id = ((values_num + sg_max_size - 1) / sg_max_size) * sg_max_size;                                      \
+      type value = global_id < values_num ? scratch[global_id] : identity;                                             \
+      __spirv_ControlBarrier(Workgroup, 0, AcquireRelease | WorkgroupMemory);                                          \
+      if (global_id < max_id) {                                                                                        \
+        sg_x = __spirv_Group##func(Subgroup, GroupOperationReduce, value);                                             \
+        if (sg_lid == 0) {                                                                                             \
+          scratch[sg_id] = sg_x;                                                                                       \
+        }                                                                                                              \
+      }                                                                                                                \
+      values_num = max_id / sg_max_size;                                                                               \
+      __spirv_ControlBarrier(Workgroup, 0, AcquireRelease | WorkgroupMemory);                                          \
+    }                                                                                                                  \
+                                                                                                                       \
+    type result;                                                                                                       \
+    if (sg_id == 0) {                                                                                                  \
+      type value = sg_lid < values_num ? scratch[sg_lid] : identity;                                                   \
+      result = __spirv_Group##func(Subgroup, GroupOperationReduce, value);                                             \
+    }                                                                                                                  \
+    return result;                                                                                                     \
+  }
 
+#define DEFN_UNIFORM_GROUP_FUNC(func, type, type_gen, type_abbr, op, identity)                                         \
+  DEFN_UNIFORM_GROUP_FUNC_BASE(func, type, type_gen, type_abbr, op, identity, )
 
-#define DEFN_WORK_GROUP_SCAN_EXCL(type, op, identity, X)                                   \
-{                                                                                         \
-    GET_MEMPOOL_PTR(data, type, true, 1)                                                 \
-    uint lid = __spirv_BuiltInLocalInvocationIndex();                                         \
-    uint lsize = __spirv_WorkgroupSize();                                                 \
-    data[0] = identity;                                                                  \
-    data[lid + 1] = X;                                                                   \
-    __builtin_spirv_OpControlBarrier_i32_i32_i32(Workgroup, 0, AcquireRelease | WorkgroupMemory);         \
-    X = data[lid];                                                                       \
-    uint offset = 1;                                                                      \
-    while( offset < lsize )                                                              \
-    {                                                                                    \
-        type other = ( lid >= offset ) ?                                                  \
-                     data[ lid - offset ] :                                               \
-                     identity;                                                            \
-        X = op( X, other );                                                              \
-        __builtin_spirv_OpControlBarrier_i32_i32_i32(Workgroup, 0, AcquireRelease | WorkgroupMemory);       \
-        data[lid] = X;                                                                   \
-        __builtin_spirv_OpControlBarrier_i32_i32_i32(Workgroup, 0, AcquireRelease | WorkgroupMemory);       \
-        offset <<= 1;                                                                    \
-    }                                                                                    \
-    return X;                                                                            \
-}
-
-#define DEFN_SUB_GROUP_REDUCE(type, type_abbr, op, identity, X)                             \
-{                                                                                         \
-    uint sgsize = __builtin_spirv_BuiltInSubgroupSize();                                 \
-    if(sgsize == 8)    \
-    {    \
-        X = op((type)intel_sub_group_shuffle( X, 0 ),    \
-                op((type)intel_sub_group_shuffle( X, 1 ),    \
-                op((type)intel_sub_group_shuffle( X, 2 ),    \
-                op((type)intel_sub_group_shuffle( X, 3 ),    \
-                op((type)intel_sub_group_shuffle( X, 4 ),    \
-                op((type)intel_sub_group_shuffle( X, 5 ),    \
-                op((type)intel_sub_group_shuffle( X, 6 ),(type)intel_sub_group_shuffle( X, 7 )    \
-                )))))));    \
-    }    \
-    else if(sgsize == 16)    \
-    {    \
-        X = op((type)intel_sub_group_shuffle( X, 0 ),    \
-                op((type)intel_sub_group_shuffle( X, 1 ),    \
-                op((type)intel_sub_group_shuffle( X, 2 ),    \
-                op((type)intel_sub_group_shuffle( X, 3 ),    \
-                op((type)intel_sub_group_shuffle( X, 4 ),    \
-                op((type)intel_sub_group_shuffle( X, 5 ),    \
-                op((type)intel_sub_group_shuffle( X, 6 ),    \
-                op((type)intel_sub_group_shuffle( X, 7 ),    \
-                op((type)intel_sub_group_shuffle( X, 8 ),    \
-                op((type)intel_sub_group_shuffle( X, 9 ),    \
-                op((type)intel_sub_group_shuffle( X, 10 ),    \
-                op((type)intel_sub_group_shuffle( X, 11 ),    \
-                op((type)intel_sub_group_shuffle( X, 12 ),    \
-                op((type)intel_sub_group_shuffle( X, 13 ),    \
-                op((type)intel_sub_group_shuffle( X, 14 ),(type)intel_sub_group_shuffle( X, 15 )    \
-                )))))))))))))));    \
-    }    \
-    else if(sgsize == 32)    \
-    {    \
-        X = op((type)intel_sub_group_shuffle( X, 0 ),    \
-                op((type)intel_sub_group_shuffle( X, 1 ),    \
-                op((type)intel_sub_group_shuffle( X, 2 ),    \
-                op((type)intel_sub_group_shuffle( X, 3 ),    \
-                op((type)intel_sub_group_shuffle( X, 4 ),    \
-                op((type)intel_sub_group_shuffle( X, 5 ),    \
-                op((type)intel_sub_group_shuffle( X, 6 ),    \
-                op((type)intel_sub_group_shuffle( X, 7 ),    \
-                op((type)intel_sub_group_shuffle( X, 8 ),    \
-                op((type)intel_sub_group_shuffle( X, 9 ),    \
-                op((type)intel_sub_group_shuffle( X, 10 ),    \
-                op((type)intel_sub_group_shuffle( X, 11 ),    \
-                op((type)intel_sub_group_shuffle( X, 12 ),    \
-                op((type)intel_sub_group_shuffle( X, 13 ),    \
-                op((type)intel_sub_group_shuffle( X, 14 ),    \
-                op((type)intel_sub_group_shuffle( X, 15 ),    \
-                op((type)intel_sub_group_shuffle( X, 16 ),    \
-                op((type)intel_sub_group_shuffle( X, 17 ),    \
-                op((type)intel_sub_group_shuffle( X, 18 ),    \
-                op((type)intel_sub_group_shuffle( X, 19 ),    \
-                op((type)intel_sub_group_shuffle( X, 20 ),    \
-                op((type)intel_sub_group_shuffle( X, 21 ),    \
-                op((type)intel_sub_group_shuffle( X, 22 ),    \
-                op((type)intel_sub_group_shuffle( X, 23 ),    \
-                op((type)intel_sub_group_shuffle( X, 24 ),    \
-                op((type)intel_sub_group_shuffle( X, 25 ),    \
-                op((type)intel_sub_group_shuffle( X, 26 ),    \
-                op((type)intel_sub_group_shuffle( X, 27 ),    \
-                op((type)intel_sub_group_shuffle( X, 28 ),    \
-                op((type)intel_sub_group_shuffle( X, 29 ),    \
-                op((type)intel_sub_group_shuffle( X, 30 ),(type)intel_sub_group_shuffle( X, 31 )    \
-                )))))))))))))))))))))))))))))));    \
-    }    \
-    else    \
-    {    \
-        uint sglid = __builtin_spirv_BuiltInSubgroupLocalInvocationId();                     \
-        uint mask = 1 << ( ((8 * sizeof(uint)) - __builtin_spirv_OpenCL_clz_i32(sgsize - 1)) - 1 ); \
-        while( mask > 0 )                                                                    \
-        {                                                                                    \
-            uint c = sglid ^ mask;                                                            \
-            type other = ( c < sgsize ) ?                                                      \
-                            intel_sub_group_shuffle( X, c ):                                       \
-                            identity;                                                            \
-            X = op( other, X );                                                                 \
-            mask >>= 1;                                                                      \
-        }    \
-    }    \
-    uint3 vec3;                                                                              \
-    vec3.s0 = 0;                                                                           \
-    return __builtin_spirv_OpGroupBroadcast_i32_##type_abbr##_v3i32(Subgroup, X, vec3 ); \
-}
-
-
-#define DEFN_SUB_GROUP_SCAN_INCL(type, type_abbr, op, identity, X)                        \
-{                                                                                         \
-    uint sgsize = __builtin_spirv_BuiltInSubgroupSize();                                 \
-    uint offset = 1;                                                                      \
-    while( offset < sgsize )                                                             \
-    {                                                                                    \
-        type other = intel_sub_group_shuffle_up( (type)identity, X, offset );              \
-        X = op( X, other );                                                              \
-        offset <<= 1;                                                                    \
-    }                                                                                    \
-    return X;                                                                            \
-}
-
-#define DEFN_SUB_GROUP_SCAN_EXCL(type, type_abbr, op, identity, X)                        \
-{                                                                                         \
-    uint sgsize = __builtin_spirv_BuiltInSubgroupSize();                                 \
-    X = intel_sub_group_shuffle_up( (type)identity, X, 1 );                              \
-    uint offset = 1;                                                                      \
-    while( offset < sgsize )                                                             \
-    {                                                                                    \
-        type other = intel_sub_group_shuffle_up( (type)identity, X, offset );              \
-        X = op( X, other );                                                              \
-        offset <<= 1;                                                                    \
-    }                                                                                    \
-    return X;                                                                            \
-}
-
-#define WORK_GROUP_SWITCH(type, op, identity, X, Operation)                                 \
-{                                                                                         \
-    switch(Operation){                                                                     \
-        case GroupOperationReduce:                                                         \
-            DEFN_WORK_GROUP_REDUCE(type, op, identity, X)                                 \
-            break;                                                                         \
-        case GroupOperationInclusiveScan:                                                 \
-            DEFN_WORK_GROUP_SCAN_INCL(type, op, identity, X)                             \
-            break;                                                                         \
-        case GroupOperationExclusiveScan:                                                 \
-            DEFN_WORK_GROUP_SCAN_EXCL(type, op, identity, X)                             \
-            break;                                                                         \
-        default:                                                                         \
-            return 0;                                                                    \
-            break;                                                                         \
-    }                                                                                     \
-}
-
-#define SUB_GROUP_SWITCH(type, type_abbr, op, identity, X, Operation)                     \
-{                                                                                         \
-    switch(Operation){                                                                     \
-        case GroupOperationReduce:                                                         \
-            DEFN_SUB_GROUP_REDUCE(type, type_abbr, op, identity, X)                         \
-            break;                                                                         \
-        case GroupOperationInclusiveScan:                                                 \
-            DEFN_SUB_GROUP_SCAN_INCL(type, type_abbr, op, identity, X)                     \
-            break;                                                                         \
-        case GroupOperationExclusiveScan:                                                 \
-            DEFN_SUB_GROUP_SCAN_EXCL(type, type_abbr, op, identity, X)                     \
-            break;                                                                         \
-        default:                                                                         \
-            return 0;                                                                     \
-            break;                                                                         \
-    }                                                                                     \
-}
-
-#define DEFN_BUILTIN_SPIRV_FUNC(func, type, type_abbr, op, identity)                             \
-type  __builtin_spirv_##func##_i32_i32_##type_abbr(uint Execution, uint Operation, type X)       \
-{                                                                                                \
-    if (Execution == Workgroup)                                                                  \
-    {                                                                                            \
-        WORK_GROUP_SWITCH(type, op, identity, X, Operation)                                      \
-    }                                                                                            \
-    else if (Execution == Subgroup)                                                              \
-    {                                                                                             \
-        if (sizeof(X) < 8 || __UseNative64BitSubgroupBuiltin)                                            \
-        {                                                                                        \
-            if (Operation == GroupOperationReduce)                                                     \
-            {                                                                                         \
-                return __builtin_IB_sub_group_reduce_##func##_##type_abbr(X);                         \
-            }                                                                                         \
-            else if (Operation == GroupOperationInclusiveScan)                                         \
-            {                                                                                         \
-                return op(X, __builtin_IB_sub_group_scan_##func##_##type_abbr(X));                     \
-            }                                                                                         \
-            else if (Operation == GroupOperationExclusiveScan)                                         \
-            {                                                                                         \
-                return __builtin_IB_sub_group_scan_##func##_##type_abbr(X);                           \
-            }                                                                                         \
-        }                                                                                         \
-        else {                                                                                     \
-            SUB_GROUP_SWITCH(type, type_abbr, op, identity, X, Operation)                         \
-        }                                                                                         \
-        return 0;                                                                                 \
-    }                                                                                            \
-    else                                                                                         \
-    {                                                                                            \
-        return 0;                                                                                \
-    }                                                                                            \
-}
+#define DEFN_UNIFORM_GROUP_FUNC_UNSIGNED(func, signed_type, type_gen, type_abbr, op, identity)                         \
+  DEFN_UNIFORM_GROUP_FUNC_BASE(func, u##signed_type, type_gen, type_abbr, op, identity, as_##signed_type)
 
 // ---- Add ----
-DEFN_BUILTIN_SPIRV_FUNC(OpGroupIAdd, ushort, i16, __intel_add, 0)
-DEFN_BUILTIN_SPIRV_FUNC(OpGroupIAdd, uint,   i32, __intel_add, 0)
-DEFN_BUILTIN_SPIRV_FUNC(OpGroupIAdd, ulong,  i64, __intel_add, 0)
-DEFN_BUILTIN_SPIRV_FUNC(OpGroupFAdd, half,   f16, __intel_add, 0)
-DEFN_BUILTIN_SPIRV_FUNC(OpGroupFAdd, float,  f32, __intel_add, 0)
+DEFN_UNIFORM_GROUP_FUNC(IAdd, char, Int, i8, __intel_add, 0)
+DEFN_UNIFORM_GROUP_FUNC(IAdd, short, Int, i16, __intel_add, 0)
+DEFN_UNIFORM_GROUP_FUNC(IAdd, int, Int, i32, __intel_add, 0)
+DEFN_UNIFORM_GROUP_FUNC(IAdd, long, IntAdd, i64, __intel_add, 0)
+DEFN_UNIFORM_GROUP_FUNC(FAdd, half, Float, f16, __intel_add, 0)
+DEFN_UNIFORM_GROUP_FUNC(FAdd, float, Float, f32, __intel_add, 0)
 #if defined(cl_khr_fp64)
-DEFN_BUILTIN_SPIRV_FUNC(OpGroupFAdd, double, f64, __intel_add, 0)
+DEFN_UNIFORM_GROUP_FUNC(FAdd, double, Float, f64, __intel_add, 0)
 #endif
 // ---- Min ----
-DEFN_BUILTIN_SPIRV_FUNC(OpGroupFMin, half,   f16, __builtin_spirv_OpenCL_fmin_f16_f16, INFINITY)
-DEFN_BUILTIN_SPIRV_FUNC(OpGroupFMin, float,  f32, __builtin_spirv_OpenCL_fmin_f32_f32, INFINITY)
+DEFN_UNIFORM_GROUP_FUNC(FMin, half, Float, f16, __spirv_ocl_fmin, INFINITY)
+DEFN_UNIFORM_GROUP_FUNC(FMin, float, Float, f32, __spirv_ocl_fmin, INFINITY)
 #if defined(cl_khr_fp64)
-DEFN_BUILTIN_SPIRV_FUNC(OpGroupFMin, double, f64, __builtin_spirv_OpenCL_fmin_f64_f64, INFINITY)
+DEFN_UNIFORM_GROUP_FUNC(FMin, double, Float, f64, __spirv_ocl_fmin, INFINITY)
 #endif
-DEFN_BUILTIN_SPIRV_FUNC(OpGroupUMin, ushort, i16, __builtin_spirv_OpenCL_u_min_i16_i16, USHRT_MAX)
-DEFN_BUILTIN_SPIRV_FUNC(OpGroupUMin, uint,   i32, __builtin_spirv_OpenCL_u_min_i32_i32, UINT_MAX)
-DEFN_BUILTIN_SPIRV_FUNC(OpGroupUMin, ulong,  i64, __builtin_spirv_OpenCL_u_min_i64_i64, ULONG_MAX)
-DEFN_BUILTIN_SPIRV_FUNC(OpGroupSMin, short,  i16, __builtin_spirv_OpenCL_s_min_i16_i16, SHRT_MAX)
-DEFN_BUILTIN_SPIRV_FUNC(OpGroupSMin, int,    i32, __builtin_spirv_OpenCL_s_min_i32_i32, INT_MAX)
-DEFN_BUILTIN_SPIRV_FUNC(OpGroupSMin, long,   i64, __builtin_spirv_OpenCL_s_min_i64_i64, LONG_MAX)
+DEFN_UNIFORM_GROUP_FUNC(SMin, char, Int, i8, __spirv_ocl_s_min, CHAR_MAX)
+DEFN_UNIFORM_GROUP_FUNC(SMin, short, Int, i16, __spirv_ocl_s_min, SHRT_MAX)
+DEFN_UNIFORM_GROUP_FUNC(SMin, int, Int, i32, __spirv_ocl_s_min, INT_MAX)
+DEFN_UNIFORM_GROUP_FUNC(SMin, long, Int, i64, __spirv_ocl_s_min, LONG_MAX)
+DEFN_UNIFORM_GROUP_FUNC_UNSIGNED(UMin, char, Int, i8, __spirv_ocl_u_min, UCHAR_MAX)
+DEFN_UNIFORM_GROUP_FUNC_UNSIGNED(UMin, short, Int, i16, __spirv_ocl_u_min, USHRT_MAX)
+DEFN_UNIFORM_GROUP_FUNC_UNSIGNED(UMin, int, Int, i32, __spirv_ocl_u_min, UINT_MAX)
+DEFN_UNIFORM_GROUP_FUNC_UNSIGNED(UMin, long, Int, i64, __spirv_ocl_u_min, ULONG_MAX)
 // ---- Max ----
-DEFN_BUILTIN_SPIRV_FUNC(OpGroupFMax, half,   f16, __builtin_spirv_OpenCL_fmax_f16_f16, -INFINITY)
-DEFN_BUILTIN_SPIRV_FUNC(OpGroupFMax, float,  f32, __builtin_spirv_OpenCL_fmax_f32_f32, -INFINITY)
+DEFN_UNIFORM_GROUP_FUNC(FMax, half, Float, f16, __spirv_ocl_fmax, -INFINITY)
+DEFN_UNIFORM_GROUP_FUNC(FMax, float, Float, f32, __spirv_ocl_fmax, -INFINITY)
 #if defined(cl_khr_fp64)
-DEFN_BUILTIN_SPIRV_FUNC(OpGroupFMax, double, f64, __builtin_spirv_OpenCL_fmax_f64_f64, -INFINITY)
+DEFN_UNIFORM_GROUP_FUNC(FMax, double, Float, f64, __spirv_ocl_fmax, -INFINITY)
 #endif
-DEFN_BUILTIN_SPIRV_FUNC(OpGroupUMax, ushort, i16, __builtin_spirv_OpenCL_u_max_i16_i16, 0)
-DEFN_BUILTIN_SPIRV_FUNC(OpGroupUMax, uint,   i32, __builtin_spirv_OpenCL_u_max_i32_i32, 0)
-DEFN_BUILTIN_SPIRV_FUNC(OpGroupUMax, ulong,  i64, __builtin_spirv_OpenCL_u_max_i64_i64, 0)
-DEFN_BUILTIN_SPIRV_FUNC(OpGroupSMax, short,  i16, __builtin_spirv_OpenCL_s_max_i16_i16, SHRT_MIN)
-DEFN_BUILTIN_SPIRV_FUNC(OpGroupSMax, int,    i32, __builtin_spirv_OpenCL_s_max_i32_i32, INT_MIN)
-DEFN_BUILTIN_SPIRV_FUNC(OpGroupSMax, long,   i64, __builtin_spirv_OpenCL_s_max_i64_i64, LONG_MIN)
+DEFN_UNIFORM_GROUP_FUNC(SMax, char, Int, i8, __spirv_ocl_s_max, CHAR_MIN)
+DEFN_UNIFORM_GROUP_FUNC(SMax, short, Int, i16, __spirv_ocl_s_max, SHRT_MIN)
+DEFN_UNIFORM_GROUP_FUNC(SMax, int, Int, i32, __spirv_ocl_s_max, INT_MIN)
+DEFN_UNIFORM_GROUP_FUNC(SMax, long, Int, i64, __spirv_ocl_s_max, LONG_MIN)
+DEFN_UNIFORM_GROUP_FUNC_UNSIGNED(UMax, char, Int, i8, __spirv_ocl_u_max, 0)
+DEFN_UNIFORM_GROUP_FUNC_UNSIGNED(UMax, short, Int, i16, __spirv_ocl_u_max, 0)
+DEFN_UNIFORM_GROUP_FUNC_UNSIGNED(UMax, int, Int, i32, __spirv_ocl_u_max, 0)
+DEFN_UNIFORM_GROUP_FUNC_UNSIGNED(UMax, long, Int, i64, __spirv_ocl_u_max, 0)
+// ---- Mul ----
+DEFN_UNIFORM_GROUP_FUNC(IMulKHR, char, Int, i8, __intel_mul, 1)
+DEFN_UNIFORM_GROUP_FUNC(IMulKHR, short, Int, i16, __intel_mul, 1)
+DEFN_UNIFORM_GROUP_FUNC(IMulKHR, int, Int, i32, __intel_mul, 1)
+DEFN_UNIFORM_GROUP_FUNC(IMulKHR, long, Int, i64, __intel_mul, 1)
+DEFN_UNIFORM_GROUP_FUNC(FMulKHR, half, Float, f16, __intel_mul, 1)
+DEFN_UNIFORM_GROUP_FUNC(FMulKHR, float, Float, f32, __intel_mul, 1)
+#if defined(cl_khr_fp64)
+DEFN_UNIFORM_GROUP_FUNC(FMulKHR, double, Float, f64, __intel_mul, 1)
+#endif
+// ---- Bitwise Operations ----
+DEFN_UNIFORM_GROUP_FUNC(BitwiseAndKHR, char, Int, i8, __intel_and, 0xFF)
+DEFN_UNIFORM_GROUP_FUNC(BitwiseAndKHR, short, Int, i16, __intel_and, 0xFFFF)
+DEFN_UNIFORM_GROUP_FUNC(BitwiseAndKHR, int, Int, i32, __intel_and, 0xFFFFFFFF)
+DEFN_UNIFORM_GROUP_FUNC(BitwiseAndKHR, long, Int, i64, __intel_and, 0xFFFFFFFFFFFFFFFF)
+
+DEFN_UNIFORM_GROUP_FUNC(BitwiseOrKHR, char, Int, i8, __intel_or, 0)
+DEFN_UNIFORM_GROUP_FUNC(BitwiseOrKHR, short, Int, i16, __intel_or, 0)
+DEFN_UNIFORM_GROUP_FUNC(BitwiseOrKHR, int, Int, i32, __intel_or, 0)
+DEFN_UNIFORM_GROUP_FUNC(BitwiseOrKHR, long, Int, i64, __intel_or, 0)
+
+DEFN_UNIFORM_GROUP_FUNC(BitwiseXorKHR, char, Int, i8, __intel_xor, 0)
+DEFN_UNIFORM_GROUP_FUNC(BitwiseXorKHR, short, Int, i16, __intel_xor, 0)
+DEFN_UNIFORM_GROUP_FUNC(BitwiseXorKHR, int, Int, i32, __intel_xor, 0)
+DEFN_UNIFORM_GROUP_FUNC(BitwiseXorKHR, long, Int, i64, __intel_xor, 0)
+// ---- Logical Operations ----
+DEFN_UNIFORM_GROUP_FUNC(LogicalAndKHR, bool, Int, i1, __intel_and, 1)
+DEFN_UNIFORM_GROUP_FUNC(LogicalOrKHR, bool, Int, i1, __intel_or, 0)
+DEFN_UNIFORM_GROUP_FUNC(LogicalXorKHR, bool, Int, i1, __intel_xor, 0)
+
+#if defined(cl_khr_subgroup_non_uniform_arithmetic) || defined(cl_khr_subgroup_clustered_reduce)
+#define DEFN_SUB_GROUP_REDUCE_NON_UNIFORM(type, type_abbr, op, identity, X, signed_cast)                               \
+  {                                                                                                                    \
+    uint activeChannels = __builtin_IB_WaveBallot(true);                                                               \
+    uint firstActive = __spirv_ocl_ctz(as_int(activeChannels));                                                        \
+                                                                                                                       \
+    type result = identity;                                                                                            \
+    while (activeChannels) {                                                                                           \
+      uint activeId = __spirv_ocl_ctz(as_int(activeChannels));                                                         \
+                                                                                                                       \
+      type value = intel_sub_group_shuffle(X, activeId);                                                               \
+      result = op(value, result);                                                                                      \
+                                                                                                                       \
+      uint disable = 1 << activeId;                                                                                    \
+      activeChannels ^= disable;                                                                                       \
+    }                                                                                                                  \
+                                                                                                                       \
+    uint3 vec3;                                                                                                        \
+    vec3.s0 = firstActive;                                                                                             \
+    X = __spirv_GroupBroadcast(Subgroup, signed_cast(result), vec3);                                                   \
+  }
+
+#define DEFN_SUB_GROUP_SCAN_INCL_NON_UNIFORM(type, type_abbr, op, identity, X)                                         \
+  {                                                                                                                    \
+    uint sglid = __spirv_BuiltInSubgroupLocalInvocationId();                                                           \
+    uint activeChannels = __builtin_IB_WaveBallot(true);                                                               \
+    uint activeId = __spirv_ocl_ctz(as_int(activeChannels));                                                           \
+    activeChannels ^= 1 << activeId;                                                                                   \
+    while (activeChannels) {                                                                                           \
+      type value = intel_sub_group_shuffle(X, activeId);                                                               \
+      activeId = __spirv_ocl_ctz(as_int(activeChannels));                                                              \
+      if (sglid == activeId)                                                                                           \
+        X = op(value, X);                                                                                              \
+      activeChannels ^= 1 << activeId;                                                                                 \
+    }                                                                                                                  \
+  }
+
+#define DEFN_SUB_GROUP_SCAN_EXCL_NON_UNIFORM(type, type_abbr, op, identity, X)                                         \
+  {                                                                                                                    \
+    uint sglid = __spirv_BuiltInSubgroupLocalInvocationId();                                                           \
+    uint activeChannels = __builtin_IB_WaveBallot(true);                                                               \
+    type result = identity;                                                                                            \
+    while (activeChannels) {                                                                                           \
+      uint activeId = __spirv_ocl_ctz(as_int(activeChannels));                                                         \
+      if (sglid == activeId) {                                                                                         \
+        type value = X;                                                                                                \
+        X = result;                                                                                                    \
+        result = op(result, value);                                                                                    \
+      }                                                                                                                \
+      result = sub_group_shuffle(result, activeId);                                                                    \
+      activeChannels ^= 1 << activeId;                                                                                 \
+    }                                                                                                                  \
+  }
+
+#define DEFN_SUB_GROUP_CLUSTERED_REDUCE(type, type_abbr, op, identity, X, ClusterSize, signed_cast)                    \
+  {                                                                                                                    \
+    uint activeChannels = __builtin_IB_WaveBallot(true);                                                               \
+    while (activeChannels != 0) {                                                                                      \
+      uint clusterBallot = activeChannels;                                                                             \
+      for (uint Counter = 0; Counter < ClusterSize; Counter++) {                                                       \
+        activeChannels &= activeChannels - 1;                                                                          \
+      }                                                                                                                \
+      clusterBallot ^= activeChannels;                                                                                 \
+      uint active = __spirv_GroupNonUniformInverseBallot(Subgroup, clusterBallot);                                     \
+      if (active) {                                                                                                    \
+        DEFN_SUB_GROUP_REDUCE_NON_UNIFORM(type, type_abbr, op, identity, X, signed_cast)                               \
+      }                                                                                                                \
+    }                                                                                                                  \
+  }
+
+#define SUB_GROUP_SWITCH_NON_UNIFORM(type, type_abbr, op, identity, X, Operation, ClusterSize, signed_cast)            \
+  {                                                                                                                    \
+    switch (Operation) {                                                                                               \
+    case GroupOperationReduce:                                                                                         \
+      DEFN_SUB_GROUP_REDUCE_NON_UNIFORM(type, type_abbr, op, identity, X, signed_cast)                                 \
+      break;                                                                                                           \
+    case GroupOperationInclusiveScan:                                                                                  \
+      DEFN_SUB_GROUP_SCAN_INCL_NON_UNIFORM(type, type_abbr, op, identity, X)                                           \
+      break;                                                                                                           \
+    case GroupOperationExclusiveScan:                                                                                  \
+      DEFN_SUB_GROUP_SCAN_EXCL_NON_UNIFORM(type, type_abbr, op, identity, X)                                           \
+      break;                                                                                                           \
+    case GroupOperationClusteredReduce:                                                                                \
+      DEFN_SUB_GROUP_CLUSTERED_REDUCE(type, type_abbr, op, identity, X, ClusterSize, signed_cast)                      \
+      break;                                                                                                           \
+    default:                                                                                                           \
+      return 0;                                                                                                        \
+      break;                                                                                                           \
+    }                                                                                                                  \
+  }
+
+// ClusterSize is an optional parameter
+#define DEFN_NON_UNIFORM_GROUP_FUNC_BASE(func, type, type_gen, type_abbr, op, identity, signed_cast)                   \
+  type __attribute__((overloadable)) __spirv_GroupNonUniform##func(int Execution, int Operation, type X,               \
+                                                                   uint ClusterSize) {                                 \
+    if (Execution == Subgroup) {                                                                                       \
+      if (Operation == GroupOperationClusteredReduce && ClusterSize == 1)                                              \
+        return X;                                                                                                      \
+      if (sizeof(X) < 8 || BIF_FLAG_CTRL_N(UseNative64Bit##type_gen##Builtin)) {                                       \
+        if (Operation == GroupOperationReduce) {                                                                       \
+          return __builtin_IB_sub_group_reduce_##func##_##type_abbr(X);                                                \
+        } else if (Operation == GroupOperationInclusiveScan) {                                                         \
+          return op(X, __builtin_IB_sub_group_scan_##func##_##type_abbr(X));                                           \
+        } else if (Operation == GroupOperationExclusiveScan) {                                                         \
+          return __builtin_IB_sub_group_scan_##func##_##type_abbr(X);                                                  \
+        } else if (Operation == GroupOperationClusteredReduce) {                                                       \
+          return __builtin_IB_sub_group_clustered_reduce_##func##_##type_abbr(X, ClusterSize);                         \
+        }                                                                                                              \
+      } else {                                                                                                         \
+        SUB_GROUP_SWITCH_NON_UNIFORM(type, type_abbr, op, identity, X, Operation, ClusterSize, signed_cast)            \
+        return X;                                                                                                      \
+      }                                                                                                                \
+      return 0;                                                                                                        \
+    } else {                                                                                                           \
+      return 0;                                                                                                        \
+    }                                                                                                                  \
+  }                                                                                                                    \
+  type __attribute__((overloadable)) __spirv_GroupNonUniform##func(int Execution, int Operation, type X) {             \
+    return __spirv_GroupNonUniform##func(Execution, Operation, X, 0);                                                  \
+  }
+
+#define DEFN_NON_UNIFORM_GROUP_FUNC(func, type, type_gen, type_abbr, op, identity)                                     \
+  DEFN_NON_UNIFORM_GROUP_FUNC_BASE(func, type, type_gen, type_abbr, op, identity, )
+
+#define DEFN_NON_UNIFORM_GROUP_FUNC_UNSIGNED(func, signed_type, type_gen, type_abbr, op, identity)                     \
+  DEFN_NON_UNIFORM_GROUP_FUNC_BASE(func, u##signed_type, type_gen, type_abbr, op, identity, as_##signed_type)
+
+// OpGroupNonUniformIAdd, OpGroupNonUniformFAdd
+DEFN_NON_UNIFORM_GROUP_FUNC(IAdd, char, Int, i8, __intel_add, 0)
+DEFN_NON_UNIFORM_GROUP_FUNC(IAdd, short, Int, i16, __intel_add, 0)
+DEFN_NON_UNIFORM_GROUP_FUNC(IAdd, int, Int, i32, __intel_add, 0)
+DEFN_NON_UNIFORM_GROUP_FUNC(IAdd, long, IntAdd, i64, __intel_add, 0)
+DEFN_NON_UNIFORM_GROUP_FUNC(FAdd, float, Float, f32, __intel_add, 0)
+#if defined(cl_khr_fp64)
+DEFN_NON_UNIFORM_GROUP_FUNC(FAdd, double, Float, f64, __intel_add, 0)
+#endif // defined(cl_khr_fp64)
+#if defined(cl_khr_fp16)
+DEFN_NON_UNIFORM_GROUP_FUNC(FAdd, half, Float, f16, __intel_add, 0)
+#endif // defined(cl_khr_fp16)
+
+// OpGroupNonUniformSMin, OpGroupNonUniformUMin, OpGroupNonUniformFMin
+DEFN_NON_UNIFORM_GROUP_FUNC(SMin, char, Int, i8, __spirv_ocl_s_min, CHAR_MAX)
+DEFN_NON_UNIFORM_GROUP_FUNC(SMin, short, Int, i16, __spirv_ocl_s_min, SHRT_MAX)
+DEFN_NON_UNIFORM_GROUP_FUNC(SMin, int, Int, i32, __spirv_ocl_s_min, INT_MAX)
+DEFN_NON_UNIFORM_GROUP_FUNC(SMin, long, Int, i64, __spirv_ocl_s_min, LONG_MAX)
+DEFN_NON_UNIFORM_GROUP_FUNC(FMin, float, Float, f32, __spirv_ocl_fmin, INFINITY)
+DEFN_NON_UNIFORM_GROUP_FUNC_UNSIGNED(UMin, char, Int, i8, __spirv_ocl_u_min, UCHAR_MAX)
+DEFN_NON_UNIFORM_GROUP_FUNC_UNSIGNED(UMin, short, Int, i16, __spirv_ocl_u_min, USHRT_MAX)
+DEFN_NON_UNIFORM_GROUP_FUNC_UNSIGNED(UMin, int, Int, i32, __spirv_ocl_u_min, UINT_MAX)
+DEFN_NON_UNIFORM_GROUP_FUNC_UNSIGNED(UMin, long, Int, i64, __spirv_ocl_u_min, ULONG_MAX)
+#if defined(cl_khr_fp64)
+DEFN_NON_UNIFORM_GROUP_FUNC(FMin, double, Float, f64, __spirv_ocl_fmin, INFINITY)
+#endif // defined(cl_khr_fp64)
+#if defined(cl_khr_fp16)
+DEFN_NON_UNIFORM_GROUP_FUNC(FMin, half, Float, f16, __spirv_ocl_fmin, INFINITY)
+#endif // defined(cl_khr_fp16)
+
+// OpGroupNonUniformSMax, OpGroupNonUniformUMax, OpGroupNonUniformFMax
+DEFN_NON_UNIFORM_GROUP_FUNC(SMax, char, Int, i8, __spirv_ocl_s_max, CHAR_MIN)
+DEFN_NON_UNIFORM_GROUP_FUNC(SMax, short, Int, i16, __spirv_ocl_s_max, SHRT_MIN)
+DEFN_NON_UNIFORM_GROUP_FUNC(SMax, int, Int, i32, __spirv_ocl_s_max, INT_MIN)
+DEFN_NON_UNIFORM_GROUP_FUNC(SMax, long, Int, i64, __spirv_ocl_s_max, LONG_MIN)
+DEFN_NON_UNIFORM_GROUP_FUNC(FMax, float, Float, f32, __spirv_ocl_fmax, -INFINITY)
+DEFN_NON_UNIFORM_GROUP_FUNC_UNSIGNED(UMax, char, Int, i8, __spirv_ocl_u_max, 0)
+DEFN_NON_UNIFORM_GROUP_FUNC_UNSIGNED(UMax, short, Int, i16, __spirv_ocl_u_max, 0)
+DEFN_NON_UNIFORM_GROUP_FUNC_UNSIGNED(UMax, int, Int, i32, __spirv_ocl_u_max, 0)
+DEFN_NON_UNIFORM_GROUP_FUNC_UNSIGNED(UMax, long, Int, i64, __spirv_ocl_u_max, 0)
+#if defined(cl_khr_fp64)
+DEFN_NON_UNIFORM_GROUP_FUNC(FMax, double, Float, f64, __spirv_ocl_fmax, -INFINITY)
+#endif // defined(cl_khr_fp64)
+#if defined(cl_khr_fp16)
+DEFN_NON_UNIFORM_GROUP_FUNC(FMax, half, Float, f16, __spirv_ocl_fmax, -INFINITY)
+#endif // defined(cl_khr_fp16)
+
+// OpGroupNonUniformIMul, OpGroupNonUniformFMul
+DEFN_NON_UNIFORM_GROUP_FUNC(IMul, char, Int, i8, __intel_mul, 1)
+DEFN_NON_UNIFORM_GROUP_FUNC(IMul, short, Int, i16, __intel_mul, 1)
+DEFN_NON_UNIFORM_GROUP_FUNC(IMul, int, Int, i32, __intel_mul, 1)
+DEFN_NON_UNIFORM_GROUP_FUNC(IMul, long, Int, i64, __intel_mul, 1)
+DEFN_NON_UNIFORM_GROUP_FUNC(FMul, float, Float, f32, __intel_mul, 1)
+#if defined(cl_khr_fp64)
+DEFN_NON_UNIFORM_GROUP_FUNC(FMul, double, Float, f64, __intel_mul, 1)
+#endif // defined(cl_khr_fp64)
+#if defined(cl_khr_fp16)
+DEFN_NON_UNIFORM_GROUP_FUNC(FMul, half, Float, f16, __intel_mul, 1)
+#endif // defined(cl_khr_fp16)
+
+// OpGroupNonUniformBitwiseAnd, OpGroupNonUniformBitwiseOr, OpGroupNonUniformBitwiseXor
+DEFN_NON_UNIFORM_GROUP_FUNC(BitwiseAnd, char, Int, i8, __intel_and, 0xFF)
+DEFN_NON_UNIFORM_GROUP_FUNC(BitwiseAnd, short, Int, i16, __intel_and, 0xFFFF)
+DEFN_NON_UNIFORM_GROUP_FUNC(BitwiseAnd, int, Int, i32, __intel_and, 0xFFFFFFFF)
+DEFN_NON_UNIFORM_GROUP_FUNC(BitwiseAnd, long, Int, i64, __intel_and, 0xFFFFFFFFFFFFFFFF)
+
+DEFN_NON_UNIFORM_GROUP_FUNC(BitwiseOr, char, Int, i8, __intel_or, 0)
+DEFN_NON_UNIFORM_GROUP_FUNC(BitwiseOr, short, Int, i16, __intel_or, 0)
+DEFN_NON_UNIFORM_GROUP_FUNC(BitwiseOr, int, Int, i32, __intel_or, 0)
+DEFN_NON_UNIFORM_GROUP_FUNC(BitwiseOr, long, Int, i64, __intel_or, 0)
+
+DEFN_NON_UNIFORM_GROUP_FUNC(BitwiseXor, char, Int, i8, __intel_xor, 0)
+DEFN_NON_UNIFORM_GROUP_FUNC(BitwiseXor, short, Int, i16, __intel_xor, 0)
+DEFN_NON_UNIFORM_GROUP_FUNC(BitwiseXor, int, Int, i32, __intel_xor, 0)
+DEFN_NON_UNIFORM_GROUP_FUNC(BitwiseXor, long, Int, i64, __intel_xor, 0)
+
+// OpGroupNonUniformLogicalAnd, OpGroupNonUniformLogicalOr, OpGroupNonUniformLogicalXor
+DEFN_NON_UNIFORM_GROUP_FUNC(LogicalAnd, bool, Int, i1, __intel_and, 1)
+DEFN_NON_UNIFORM_GROUP_FUNC(LogicalOr, bool, Int, i1, __intel_or, 0)
+DEFN_NON_UNIFORM_GROUP_FUNC(LogicalXor, bool, Int, i1, __intel_xor, 0)
+#endif // defined(cl_khr_subgroup_non_uniform_arithmetic) || defined(cl_khr_subgroup_clustered_reduce)
+
+#if defined(cl_khr_subgroup_shuffle_relative)
+// Shuffle down functions
+char __attribute__((overloadable)) __spirv_GroupNonUniformShuffleDown(int Execution, char x, uint c) {
+  if (Execution == Subgroup) {
+    if (BIF_FLAG_CTRL_GET(UseOOBChecks)) {
+      c = c & (get_max_sub_group_size() - 1);
+    }
+    return __builtin_IB_simd_shuffle_down_uc(x, 0, c);
+  }
+  return 0;
+}
+
+short __attribute__((overloadable)) __spirv_GroupNonUniformShuffleDown(int Execution, short x, uint c) {
+  if (Execution == Subgroup) {
+    if (BIF_FLAG_CTRL_GET(UseOOBChecks)) {
+      c = c & (get_max_sub_group_size() - 1);
+    }
+    return __builtin_IB_simd_shuffle_down_us(x, 0, c);
+  }
+  return 0;
+}
+
+int __attribute__((overloadable)) __spirv_GroupNonUniformShuffleDown(int Execution, int x, uint c) {
+  if (Execution == Subgroup) {
+    if (BIF_FLAG_CTRL_GET(UseOOBChecks)) {
+      c = c & (get_max_sub_group_size() - 1);
+    }
+    return __builtin_IB_simd_shuffle_down(x, 0, c);
+  }
+  return 0;
+}
+
+long __attribute__((overloadable)) __spirv_GroupNonUniformShuffleDown(int Execution, long x, uint c) {
+  if (Execution == Subgroup) {
+    if (BIF_FLAG_CTRL_GET(UseOOBChecks)) {
+      c = c & (get_max_sub_group_size() - 1);
+    }
+    uint2 X = as_uint2(x);
+    uint2 result = (uint2)(__builtin_IB_simd_shuffle_down(X.s0, 0, c), __builtin_IB_simd_shuffle_down(X.s1, 0, c));
+    return as_ulong(result);
+  }
+  return 0;
+}
+
+float __attribute__((overloadable)) __spirv_GroupNonUniformShuffleDown(int Execution, float x, uint c) {
+  if (Execution == Subgroup) {
+    if (BIF_FLAG_CTRL_GET(UseOOBChecks)) {
+      c = c & (get_max_sub_group_size() - 1);
+    }
+    return as_float(__builtin_IB_simd_shuffle_down(as_uint(x), 0, c));
+  }
+  return 0;
+}
+
+#if defined(cl_khr_fp64)
+double __attribute__((overloadable)) __spirv_GroupNonUniformShuffleDown(int Execution, double x, uint c) {
+  if (Execution == Subgroup) {
+    if (BIF_FLAG_CTRL_GET(UseOOBChecks)) {
+      c = c & (get_max_sub_group_size() - 1);
+    }
+    uint2 X = as_uint2(x);
+    uint2 result = (uint2)(__builtin_IB_simd_shuffle_down(X.s0, 0, c), __builtin_IB_simd_shuffle_down(X.s1, 0, c));
+    return as_double(result);
+  }
+  return 0;
+}
+#endif // defined(cl_khr_fp64)
+
+#if defined(cl_khr_fp16)
+half __attribute__((overloadable)) __spirv_GroupNonUniformShuffleDown(int Execution, half x, uint c) {
+  if (Execution == Subgroup) {
+    if (BIF_FLAG_CTRL_GET(UseOOBChecks)) {
+      c = c & (get_max_sub_group_size() - 1);
+    }
+    return as_half(__builtin_IB_simd_shuffle_down_us(as_ushort(x), 0, c));
+  }
+  return 0;
+}
+#endif // defined(cl_khr_fp16)
+
+GENERATE_SPIRV_VECTOR_FUNCTIONS_3ARGS_SVS(GroupNonUniformShuffleDown, char, int, char, uint, i32, i8, i32)
+GENERATE_SPIRV_VECTOR_FUNCTIONS_3ARGS_SVS(GroupNonUniformShuffleDown, short, int, short, uint, i32, i16, i32)
+GENERATE_SPIRV_VECTOR_FUNCTIONS_3ARGS_SVS(GroupNonUniformShuffleDown, int, int, int, uint, i32, i32, i32)
+GENERATE_SPIRV_VECTOR_FUNCTIONS_3ARGS_SVS(GroupNonUniformShuffleDown, long, int, long, uint, i32, i64, i32)
+GENERATE_SPIRV_VECTOR_FUNCTIONS_3ARGS_SVS(GroupNonUniformShuffleDown, float, int, float, uint, i32, f32, i32)
+#if defined(cl_khr_fp64)
+GENERATE_SPIRV_VECTOR_FUNCTIONS_3ARGS_SVS(GroupNonUniformShuffleDown, double, int, double, uint, i32, f64, i32)
+#endif // defined(cl_khr_fp64)
+#if defined(cl_khr_fp16)
+GENERATE_SPIRV_VECTOR_FUNCTIONS_3ARGS_SVS(GroupNonUniformShuffleDown, half, int, half, uint, i32, f16, i32)
+#endif // defined(cl_khr_fp16)
+
+// Shuffle up functions
+#define DEFN_NON_UNIFORM_SHUFFLE_UP(TYPE, TYPE_ABBR)                                                                   \
+  TYPE __attribute__((overloadable)) __spirv_GroupNonUniformShuffleUp(int Execution, TYPE x, uint c) {                 \
+    if (Execution == Subgroup) {                                                                                       \
+      if (BIF_FLAG_CTRL_GET(UseOOBChecks)) {                                                                           \
+        c = c & (get_max_sub_group_size() - 1);                                                                        \
+      }                                                                                                                \
+      return intel_sub_group_shuffle_up((TYPE)0, x, c);                                                                \
+    }                                                                                                                  \
+    return 0;                                                                                                          \
+  }                                                                                                                    \
+  GENERATE_SPIRV_VECTOR_FUNCTIONS_3ARGS_SVS(GroupNonUniformShuffleUp, TYPE, int, TYPE, uint, i32, TYPE_ABBR, i32)
+
+DEFN_NON_UNIFORM_SHUFFLE_UP(char, i8)
+DEFN_NON_UNIFORM_SHUFFLE_UP(short, i16)
+DEFN_NON_UNIFORM_SHUFFLE_UP(int, i32)
+DEFN_NON_UNIFORM_SHUFFLE_UP(long, i64)
+DEFN_NON_UNIFORM_SHUFFLE_UP(float, f32)
+#if defined(cl_khr_fp64)
+DEFN_NON_UNIFORM_SHUFFLE_UP(double, f64)
+#endif // defined(cl_khr_fp64)
+#if defined(cl_khr_fp16)
+DEFN_NON_UNIFORM_SHUFFLE_UP(half, f16)
+#endif // defined(cl_khr_fp16)
+#endif // defined(cl_khr_subgroup_shuffle_relative)
+
+#if defined(cl_khr_subgroup_rotate)
+#define DEFN_NON_UNIFORM_ROTATE_KHR(TYPE)                                                                              \
+  TYPE __attribute__((overloadable)) __spirv_GroupNonUniformRotateKHR(int Execution, TYPE Value, uint Delta,           \
+                                                                      uint ClusterSize) {                              \
+    if (Execution != Subgroup && Execution != Workgroup) {                                                             \
+      return 0;                                                                                                        \
+    }                                                                                                                  \
+                                                                                                                       \
+    uint LocalId;                                                                                                      \
+    if (Execution == Subgroup) {                                                                                       \
+      LocalId = __spirv_BuiltInSubgroupLocalInvocationId();                                                            \
+    } else {                                                                                                           \
+      LocalId = __intel_LocalInvocationIndex() % __spirv_BuiltInSubgroupMaxSize();                                     \
+    }                                                                                                                  \
+                                                                                                                       \
+    uint ClusterBegin = (LocalId / ClusterSize) * ClusterSize;                                                         \
+    uint OffsetInCluster = LocalId - ClusterBegin;                                                                     \
+    uint InvocationID = (OffsetInCluster + Delta) % ClusterSize + ClusterBegin;                                        \
+    return __spirv_SubgroupShuffleINTEL(Value, InvocationID);                                                          \
+  }                                                                                                                    \
+  GENERATE_VECTOR_FUNCTIONS_4ARGS_SVSS(__spirv_GroupNonUniformRotateKHR, TYPE, int, TYPE, uint, uint)                  \
+  TYPE __attribute__((overloadable)) __spirv_GroupNonUniformRotateKHR(int Execution, TYPE Value, uint Delta) {         \
+    return __spirv_GroupNonUniformRotateKHR(Execution, Value, Delta, __spirv_BuiltInSubgroupMaxSize());                \
+  }                                                                                                                    \
+  GENERATE_VECTOR_FUNCTIONS_3ARGS_SVS(__spirv_GroupNonUniformRotateKHR, TYPE, int, TYPE, uint, , , )
+
+DEFN_NON_UNIFORM_ROTATE_KHR(char)
+DEFN_NON_UNIFORM_ROTATE_KHR(short)
+DEFN_NON_UNIFORM_ROTATE_KHR(int)
+DEFN_NON_UNIFORM_ROTATE_KHR(long)
+DEFN_NON_UNIFORM_ROTATE_KHR(float)
+#if defined(cl_khr_fp64)
+DEFN_NON_UNIFORM_ROTATE_KHR(double)
+#endif // defined(cl_khr_fp64)
+#if defined(cl_khr_fp16)
+DEFN_NON_UNIFORM_ROTATE_KHR(half)
+#endif // defined(cl_khr_fp16)
+#endif // defined(cl_khr_subgroup_rotate)

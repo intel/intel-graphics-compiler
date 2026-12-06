@@ -1,3 +1,11 @@
+/*========================== begin_copyright_notice ============================
+
+Copyright (C) 2018-2021 Intel Corporation
+
+SPDX-License-Identifier: MIT
+
+============================= end_copyright_notice ===========================*/
+
 #ifndef _CISA_ADVMEMOPT_H_
 #define _CISA_ADVMEMOPT_H_
 
@@ -9,8 +17,8 @@
 #include "Compiler/CISACodeGen/ShaderCodeGen.hpp"
 
 namespace IGC {
-    void initializeAdvMemOptPass(llvm::PassRegistry&);
-    llvm::FunctionPass* createAdvMemOptPass();
+void initializeAdvMemOptPass(llvm::PassRegistry &);
+llvm::FunctionPass *createAdvMemOptPass();
 } // End namespace IGC
 
 #endif // _CISA_ADVMEMOPT_H_

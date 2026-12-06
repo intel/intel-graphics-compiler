@@ -1,32 +1,14 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2019-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+============================= end_copyright_notice ===========================*/
 
 #pragma once
-#include "VISADefines.h"
 #include "JitterDataStruct.h"
+#include "VISADefines.h"
 
 /**
     API between CMRT and Jitter:
@@ -52,37 +34,31 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  *                  and it should support any CISA file below that version
  *  minorVersion:   minor version of the CISA binary
  *  numArgs:        number of arguments for this JIT compilation.
- *  args:           list of arguments to the Jitter.  The complete list of options
-*                   can be found in Option.cpp
- *  errorMsg:       If JIT compiling fails, the error message will be returned via
- *                  this parameter.  This buffer is allocated by the runtime.
- *  jitInfo:        A structure containing auxiliary information about the JIT
- *                  compilation that the jitter can pass back to the runtime.
+ *  args:           list of arguments to the Jitter.  The complete list of
+ * options can be found in Option.cpp errorMsg:       If JIT compiling fails,
+ * the error message will be returned via this parameter.  This buffer is
+ * allocated by the runtime. jitInfo:        A structure containing auxiliary
+ * information about the JIT compilation that the jitter can pass back to the
+ * runtime.
  */
-DLL_EXPORT int JITCompile(const char* kernelName,
-                          const void* kernelIsa,
-                          unsigned int kernelIsaSize,
-                          void* &genBinary,
-                          unsigned int& genBinarySize,
-                          const char* platform,
-                          int majorVersion,
-                          int minorVersion,
-                          int numArgs,
-                          const char* args[],
-                          char* errorMsg,
-                          FINALIZER_INFO* jitInfo);
+DLL_EXPORT int JITCompile(const char *kernelName, const void *kernelIsa,
+                          unsigned int kernelIsaSize, void *&genBinary,
+                          unsigned int &genBinarySize, const char *platform,
+                          int majorVersion, int minorVersion, int numArgs,
+                          const char *args[], char *errorMsg,
+                          vISA::FINALIZER_INFO *jitInfo);
 
 /**
  *
  *  Interface for CMRT to free the kernel binary allocated by the Jitter
  */
-DLL_EXPORT void freeBlock(void* ptr);
+DLL_EXPORT void freeBlock(void *ptr);
 
 /**
  *
  *  Returns the CISA version #(<major_version>.<minor_version>) for this jitter.
- *  a jitter will support all vISA objects whose major version is the same as the jiter
- *  and whose minor version is <= jitter's minor version.
+ *  a jitter will support all vISA objects whose major version is the same as
+ * the jiter and whose minor version is <= jitter's minor version.
  *
  */
-DLL_EXPORT void getJITVersion(unsigned int& majorV, unsigned int& minorV);
+DLL_EXPORT void getJITVersion(unsigned int &majorV, unsigned int &minorV);

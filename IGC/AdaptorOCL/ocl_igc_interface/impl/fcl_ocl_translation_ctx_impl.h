@@ -1,28 +1,10 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+============================= end_copyright_notice ===========================*/
 
 #pragma once
 
@@ -44,138 +26,173 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "OCLFE/igd_fcl_mcl/headers/common_clang.h"
 
 #include "cif/macros/enable.h"
+#include "OCLAPI/oclapi.h"
 
-namespace TC{
-
-}
+namespace TC {}
 
 namespace IGC {
 
-CIF_DECLARE_INTERFACE_PIMPL(FclOclTranslationCtx) : CIF::PimplBase
-{
-    CIF_PIMPL_DECLARE_CONSTRUCTOR(CIF::Version_t version, CIF_PIMPL(FclOclDeviceCtx) *globalState,
-                                  CodeType::CodeType_t inType, CodeType::CodeType_t outType)
-        : globalState(CIF::Sanity::ToReferenceOrAbort(globalState)), inType(inType), outType(outType){
-        this->legacyInterface = CreateLegacyInterface(inType, outType);
-        CIF::Sanity::NotNullOrAbort(this->legacyInterface);
-        this->legacyInterface->SetOclApiVersion(globalState->MiscOptions.OclApiVersion);
+CIF_DECLARE_INTERFACE_PIMPL(FclOclTranslationCtx) : CIF::PimplBase {
+  OCL_API_CALL CIF_PIMPL_DECLARE_CONSTRUCTOR(CIF::Version_t version, CIF_PIMPL(FclOclDeviceCtx) * globalState,
+                                             CodeType::CodeType_t inType, CodeType::CodeType_t outType)
+      : globalState(CIF::Sanity::ToReferenceOrAbort(globalState)), inType(inType), outType(outType) {
+    this->legacyInterface = CreateLegacyInterface(inType, outType, err);
+    CIF::Sanity::NotNullOrAbort(this->legacyInterface);
+    this->legacyInterface->SetOclApiVersion(globalState->MiscOptions.OclApiVersion);
+  }
+
+  OCL_API_CALL CIF_PIMPL_DECLARE_CONSTRUCTOR(CIF::Version_t version, CIF_PIMPL(FclOclDeviceCtx) * globalState,
+                                             CodeType::CodeType_t inType, CodeType::CodeType_t outType,
+                                             CIF::Builtins::BufferSimple * err)
+      : globalState(CIF::Sanity::ToReferenceOrAbort(globalState)), inType(inType), outType(outType), err(err) {
+    this->legacyInterface = CreateLegacyInterface(inType, outType, err);
+    if (this->legacyInterface) {
+      this->legacyInterface->SetOclApiVersion(globalState->MiscOptions.OclApiVersion);
+    }
+  }
+
+  OCL_API_CALL CIF_PIMPL_DECLARE_DESTRUCTOR() override {
+    if (this->legacyInterface != nullptr) {
+      TC::CClangTranslationBlock::Delete(this->legacyInterface);
+      this->legacyInterface = nullptr;
+    }
+  }
+
+  OCL_API_CALL static bool SupportsTranslation(CodeType::CodeType_t inType, CodeType::CodeType_t outType) {
+    static std::pair<CodeType::CodeType_t, CodeType::CodeType_t> supportedTranslations[] = {
+        // from                 // to
+        {CodeType::elf, CodeType::llvmBc},  {CodeType::elf, CodeType::llvmLl},  {CodeType::elf, CodeType::spirV},
+        {CodeType::oclC, CodeType::llvmBc}, {CodeType::oclC, CodeType::llvmLl}, {CodeType::oclC, CodeType::spirV},
+    };
+    for (const auto &st : supportedTranslations) {
+      if ((inType == st.first) && (outType == st.second)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  OCL_API_CALL OclTranslationOutputBase *TranslateCM(
+      CIF::Version_t outVersion, CIF::Builtins::BufferSimple * src, CIF::Builtins::BufferSimple * options,
+      CIF::Builtins::BufferSimple * internalOptions, CIF::Builtins::BufferSimple * tracingOptions,
+      uint32_t tracingOptionsCount);
+  OCL_API_CALL OclTranslationOutputBase *Translate(
+      CIF::Version_t outVersion, CIF::Builtins::BufferSimple * src, CIF::Builtins::BufferSimple * options,
+      CIF::Builtins::BufferSimple * internalOptions, CIF::Builtins::BufferSimple * tracingOptions,
+      uint32_t tracingOptionsCount, uint64_t srcHash) {
+    if ((options != nullptr) && (options->GetSizeRaw() > 0) && (strstr(options->GetMemory<char>(), "-cmc"))) {
+      assert(this->outType == CodeType::spirV);
+      return TranslateCM(outVersion, src, options, internalOptions, tracingOptions, tracingOptionsCount);
+    }
+    // Create a copy of input arguments that can be modified
+    TC::STB_TranslateInputArgs inputArgs;
+    if (src != nullptr) {
+      inputArgs.pInput = src->GetMemoryWriteable<char>();
+      inputArgs.InputSize = static_cast<uint32_t>(src->GetSizeRaw());
+    }
+    if (options != nullptr) {
+      inputArgs.pOptions = options->GetMemory<char>();
+      inputArgs.OptionsSize = static_cast<uint32_t>(options->GetSizeRaw());
+    }
+    if (internalOptions != nullptr) {
+      inputArgs.pInternalOptions = internalOptions->GetMemory<char>();
+      inputArgs.InternalOptionsSize = static_cast<uint32_t>(internalOptions->GetSizeRaw());
+    }
+    if (tracingOptions != nullptr) {
+      inputArgs.pTracingOptions = tracingOptions->GetMemoryRawWriteable();
+    }
+    inputArgs.TracingOptionsCount = tracingOptionsCount;
+    inputArgs.SrcHash = srcHash;
+
+    TC::STB_TranslateOutputArgs outputArgs;
+    bool success = legacyInterface->Translate(&inputArgs, &outputArgs);
+
+    auto outputInterface =
+        CIF::RAII::UPtr(CIF::InterfaceCreator<OclTranslationOutput>::CreateInterfaceVer(outVersion, outType));
+    if (outputInterface == nullptr) {
+      // OOM or unsupported
+      return nullptr;
     }
 
-    CIF_PIMPL_DECLARE_DESTRUCTOR() override{
-        if(this->legacyInterface != nullptr){
-            TC::CClangTranslationBlock::Delete(this->legacyInterface);
-            this->legacyInterface = nullptr;
-        }
+    bool dataCopiedSuccessfuly = true;
+    if (success) {
+      dataCopiedSuccessfuly &=
+          outputInterface->GetImpl()->AddWarning(outputArgs.ErrorString.data(), outputArgs.ErrorString.size());
+      dataCopiedSuccessfuly &=
+          outputInterface->GetImpl()->CloneDebugData(outputArgs.DebugData.data(), outputArgs.DebugData.size());
+      dataCopiedSuccessfuly &=
+          outputInterface->GetImpl()->SetSuccessfulAndCloneOutput(outputArgs.Output.data(), outputArgs.Output.size());
+    } else {
+      dataCopiedSuccessfuly &=
+          outputInterface->GetImpl()->SetError(TranslationErrorType::FailedCompilation, outputArgs.ErrorString.data());
     }
 
-    static bool SupportsTranslation(CodeType::CodeType_t inType, CodeType::CodeType_t outType){
-        static std::pair<CodeType::CodeType_t, CodeType::CodeType_t> supportedTranslations[] =
-            {
-                  // from                 // to
-                { CodeType::elf,     CodeType::llvmBc },
-                { CodeType::elf,     CodeType::llvmLl },
-                { CodeType::elf,     CodeType::spirV  },
-                { CodeType::oclC,    CodeType::llvmBc },
-                { CodeType::oclC,    CodeType::llvmLl },
-                { CodeType::oclC,    CodeType::spirV },
-            };
-        for(const auto & st : supportedTranslations){
-            if((inType == st.first) && (outType == st.second)){
-                return true;
-            }
-        }
-        return false;
-    }
+    if (!dataCopiedSuccessfuly)
+      return nullptr;
 
-    OclTranslationOutputBase *Translate(CIF::Version_t outVersion,
-                                        CIF::Builtins::BufferSimple *src,
-                                        CIF::Builtins::BufferSimple *options,
-                                        CIF::Builtins::BufferSimple *internalOptions,
-                                        CIF::Builtins::BufferSimple *tracingOptions,
-                                        uint32_t tracingOptionsCount
-                                        ) {
-        // Create a copy of input arguments that can be modified
-        TC::STB_TranslateInputArgs inputArgs;
-        if(src != nullptr){
-            inputArgs.pInput = src->GetMemoryWriteable<char>();
-            inputArgs.InputSize = static_cast<uint32_t>(src->GetSizeRaw());
-        }
-        if(options != nullptr){
-            inputArgs.pOptions =  options->GetMemory<char>();
-            inputArgs.OptionsSize = static_cast<uint32_t>(options->GetSizeRaw());
-        }
-        if(internalOptions != nullptr){
-            inputArgs.pInternalOptions =  internalOptions->GetMemory<char>();
-            inputArgs.InternalOptionsSize = static_cast<uint32_t>(internalOptions->GetSizeRaw());
-        }
-        if(tracingOptions != nullptr){
-            inputArgs.pTracingOptions = tracingOptions->GetMemoryRawWriteable();
-        }
-        inputArgs.TracingOptionsCount = tracingOptionsCount;
-
-        TC::STB_TranslateOutputArgs outputArgs;
-        bool success = legacyInterface->Translate(&inputArgs, &outputArgs);
-
-        auto outputInterface = CIF::RAII::UPtr(CIF::InterfaceCreator<OclTranslationOutput>::CreateInterfaceVer(outVersion, outType));
-        if(outputInterface == nullptr){
-            // OOM or unsupported
-            return nullptr;
-        }
-
-        bool dataCopiedSuccessfuly = true;
-        if(success){
-            dataCopiedSuccessfuly &= outputInterface->GetImpl()->AddWarning(outputArgs.pErrorString, outputArgs.ErrorStringSize);
-            dataCopiedSuccessfuly &= outputInterface->GetImpl()->CloneDebugData(outputArgs.pDebugData, outputArgs.DebugDataSize);
-            dataCopiedSuccessfuly &= outputInterface->GetImpl()->SetSuccessfulAndCloneOutput(outputArgs.pOutput, outputArgs.OutputSize);
-        }else{
-            dataCopiedSuccessfuly &= outputInterface->GetImpl()->SetError(TranslationErrorType::FailedCompilation, outputArgs.pErrorString);
-        }
-
-        if(dataCopiedSuccessfuly == false){
-            legacyInterface->FreeAllocations(&outputArgs);
-            return nullptr; // OOM
-        }
-
-        legacyInterface->FreeAllocations(&outputArgs);
-
-        return outputInterface.release();
-    }
+    return outputInterface.release();
+  }
 
 protected:
-    static TC::CClangTranslationBlock *CreateLegacyInterface(CodeType::CodeType_t inType, CodeType::CodeType_t outType){
-        if(SupportsTranslation(inType, outType) == false){
-            return nullptr;
-        }
+  std::string FclOpts{};
+  std::string FclInternalOpts{};
 
-        TC::STB_CreateArgs createArgs;
-        createArgs.TranslationCode.Type.Input = TC::TB_DATA_FORMAT_OCL_TEXT;
-        if(inType == CodeType::elf){
-            createArgs.TranslationCode.Type.Input = TC::TB_DATA_FORMAT_ELF;
-        }
-        createArgs.TranslationCode.Type.Output = TC::TB_DATA_FORMAT_LLVM_BINARY;
-        if(outType == CodeType::llvmLl){
-            createArgs.TranslationCode.Type.Output = TC::TB_DATA_FORMAT_LLVM_TEXT;
-        }else if(outType == CodeType::spirV) {
-            createArgs.TranslationCode.Type.Output = TC::TB_DATA_FORMAT_SPIR_V;
-        }
+public:
+  OCL_API_CALL void GetFclOptions(CIF::Builtins::BufferSimple * opts) {
+    assert(opts && opts->GetSizeRaw() == 0 && "GetFclOptions expects empty buffer");
+    opts->Resize(FclOpts.size() + 1);
+    strncpy((char *)opts->GetMemoryRawWriteable(), FclOpts.c_str(), FclOpts.size() + 1);
+  }
+  OCL_API_CALL void GetFclInternalOptions(CIF::Builtins::BufferSimple * opts) {
+    assert(opts && opts->GetSizeRaw() == 0 && "GetFclInternalOptions expects empty buffer");
+    opts->Resize(FclInternalOpts.size() + 1);
+    strncpy((char *)opts->GetMemoryRawWriteable(), FclInternalOpts.c_str(), FclInternalOpts.size() + 1);
+  }
 
-        TC::CClangTranslationBlock *legacyInterface = nullptr;
-        TC::CClangTranslationBlock::Create(&createArgs, legacyInterface);
-        if(legacyInterface == nullptr){
-            return nullptr;
-        }
-
-        return legacyInterface;
+protected:
+  OCL_API_CALL static TC::CClangTranslationBlock *CreateLegacyInterface(
+      CodeType::CodeType_t inType, CodeType::CodeType_t outType, CIF::Builtins::BufferSimple * err) {
+    if (SupportsTranslation(inType, outType) == false) {
+      return nullptr;
     }
 
-    CIF_PIMPL(FclOclDeviceCtx) &globalState;
-    CodeType::CodeType_t inType = CodeType::undefined;
-    CodeType::CodeType_t outType = CodeType::undefined;
+    TC::STB_CreateArgs createArgs;
+    createArgs.TranslationCode.Type.Input = TC::TB_DATA_FORMAT_OCL_TEXT;
+    if (inType == CodeType::elf) {
+      createArgs.TranslationCode.Type.Input = TC::TB_DATA_FORMAT_ELF;
+    }
+    createArgs.TranslationCode.Type.Output = TC::TB_DATA_FORMAT_LLVM_BINARY;
+    if (outType == CodeType::llvmLl) {
+      createArgs.TranslationCode.Type.Output = TC::TB_DATA_FORMAT_LLVM_TEXT;
+    } else if (outType == CodeType::spirV) {
+      createArgs.TranslationCode.Type.Output = TC::TB_DATA_FORMAT_SPIR_V;
+    }
+
     TC::CClangTranslationBlock *legacyInterface = nullptr;
+    TC::STB_TranslateOutputArgs outputArgs;
+    bool success;
+    success = TC::CClangTranslationBlock::Create(&createArgs, &outputArgs, legacyInterface);
+    if (!success && err != nullptr) {
+      const char *pErrorMsg = outputArgs.ErrorString.data();
+      uint32_t pErrorMsgSize = outputArgs.ErrorString.size();
+      err->PushBackRawBytes(pErrorMsg, pErrorMsgSize);
+    }
+    if (legacyInterface == nullptr) {
+      return nullptr;
+    }
+
+    return legacyInterface;
+  }
+
+  CIF_PIMPL(FclOclDeviceCtx) & globalState;
+  CodeType::CodeType_t inType = CodeType::undefined;
+  CodeType::CodeType_t outType = CodeType::undefined;
+  CIF::Builtins::BufferSimple *err = nullptr;
+  TC::CClangTranslationBlock *legacyInterface = nullptr;
 };
 
 CIF_DEFINE_INTERFACE_TO_PIMPL_FORWARDING_CTOR_DTOR(FclOclTranslationCtx);
 
-}
+} // namespace IGC
 
 #include "cif/macros/disable.h"

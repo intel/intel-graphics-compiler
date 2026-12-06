@@ -1,432 +1,705 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
-
-// vim:ts=2:sw=2:et:
-
-#define DEBUG_TYPE "type-legalizer"
 #include "TypeLegalizer.h"
 #include "InstPromoter.h"
+#include "llvmWrapper/IR/DerivedTypes.h"
+#include "llvmWrapper/IR/IRBuilder.h"
+#include "llvmWrapper/IR/Constants.h"
 #include "common/LLVMWarningsPush.hpp"
-
-#include "llvmWrapper/Support/Debug.h"
-
-#include "llvm/Support/MathExtras.h"
-#include "llvm/Support/raw_ostream.h"
+#include "llvm/Support/Debug.h"
+#include "llvm/IR/Dominators.h"
+#include "llvm/Transforms/Utils/Local.h"
+#include <llvm/IR/Intrinsics.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "Probe/Assertion.h"
+
+#define DEBUG_TYPE "type-legalizer"
+
 using namespace llvm;
 using namespace IGC::Legalizer;
 
-bool InstPromoter::promote(Instruction* I) {
-    IRB->SetInsertPoint(&(*std::next(BasicBlock::iterator(I))));
-    IRB->SetCurrentDebugLocation(I->getDebugLoc());
-    Promoted = nullptr;
+bool InstPromoter::promote(Instruction *I) {
+  IRB->SetInsertPoint(&(*std::next(BasicBlock::iterator(I))));
+  IRB->SetCurrentDebugLocation(I->getDebugLoc());
+  Promoted = nullptr;
 
-    if (!visit(*I))
-        return false;
+  if (!visit(*I))
+    return false;
 
-    if (Promoted)
-    {
-        TL->setLegalizedValues(I, Promoted);
-        // In the case where we've only legalized the arguments to the instruction,
-        // we can go ahead and replace it with the new promoted instruction since
-        // the return types are the same.
-        if (I->getType() == Promoted->getType())
-        {
-            I->replaceAllUsesWith(Promoted);
-        }
+  if (Promoted) {
+    TL->setLegalizedValues(I, Promoted);
+    // In the case where we've only legalized the arguments to the instruction,
+    // we can go ahead and replace it with the new promoted instruction since
+    // the return types are the same.
+    if (I->getType() == Promoted->getType()) {
+      I->replaceAllUsesWith(Promoted);
+    } else {
+      // Need copy debug information for new legalized instruction
+      replaceAllDbgUsesWith(*I, *Promoted, *I, TL->getDominatorTree());
     }
+  }
 
-    return true;
+  return true;
+}
+
+Value *InstPromoter::getSinglePromotedValueIfExist(Value *OriginalValue) {
+  if (TL->ValueMap.find(OriginalValue) != TL->ValueMap.end()) {
+    const ValueSeq LegalizedValues = TL->ValueMap[OriginalValue];
+    // Instruction should be promoted only by one instruction, not by combination
+    if (LegalizedValues.size() == 1)
+      return (*LegalizedValues.begin());
+  }
+  return nullptr;
+}
+
+Type *InstPromoter::getSinglePromotedTypeIfExist(Type *OriginalType) {
+  if (TL->TypeMap.find(OriginalType) != TL->TypeMap.end()) {
+    const TypeSeq LegalizedTypes = TL->TypeMap[OriginalType];
+    // Instruction should be promoted only by one instruction, not by combination
+    if (LegalizedTypes.size() == 1)
+      return (*LegalizedTypes.begin());
+  }
+  return nullptr;
 }
 
 // By default, capture all missing instructions!
-bool InstPromoter::visitInstruction(Instruction& I) {
-    LLVM_DEBUG(dbgs() << "PROMOTE: " << I << '\n');
-    llvm_unreachable("UNKNOWN INSTRUCTION IS BEING PROMOTED!");
-    return false;
+bool InstPromoter::visitInstruction(Instruction &I) {
+  LLVM_DEBUG(dbgs() << "PROMOTE: " << I << '\n');
+  IGC_ASSERT_EXIT_MESSAGE(0, "UNKNOWN INSTRUCTION IS BEING PROMOTED!");
+  return false;
 }
 
 /// Terminator instructions
 ///
 
-bool InstPromoter::visitTerminatorInst(IGCLLVM::TerminatorInst& I) {
-    // All terminators are handled specially.
-    return false;
+bool InstPromoter::visitTerminatorInst(IGCLLVM::TerminatorInst &I) {
+  // All terminators are handled specially.
+  return false;
 }
 
-bool InstPromoter::visitSelectInst(SelectInst& I) {
+bool InstPromoter::visitSelectInst(SelectInst &I) {
 
-    ValueSeq* Ops0, * Ops1;
-    std::tie(Ops0, std::ignore) = TL->getLegalizedValues(I.getOperand(1), true);
-    assert(Ops0->size() == 1);
-    // we should get value from Ops0 here, as next getLegalizedValues call may grow ValueMap object
-    // when inserting new pair with ValueMap.insert(e.g.when ValueMap.NumBuckets grows from 64 to 128)
-    // and previously received ValueSeq objects will become invalid.
-    Value* LHS = Ops0->front();
+  ValueSeq *Ops0, *Ops1;
+  std::tie(Ops0, std::ignore) = TL->getLegalizedValues(I.getOperand(1), true);
+  IGC_ASSERT(Ops0 != nullptr && Ops0->size() == 1);
+  // we should get value from Ops0 here, as next getLegalizedValues call may grow ValueMap object
+  // when inserting new pair with ValueMap.insert(e.g.when ValueMap.NumBuckets grows from 64 to 128)
+  // and previously received ValueSeq objects will become invalid.
+  Value *LHS = Ops0->front();
 
-    std::tie(Ops1, std::ignore) = TL->getLegalizedValues(I.getOperand(2), true);
-    assert(Ops1->size() == 1);
-    Value* RHS = Ops1->front();
+  std::tie(Ops1, std::ignore) = TL->getLegalizedValues(I.getOperand(2), true);
+  IGC_ASSERT(Ops1 != nullptr && Ops1->size() == 1);
+  Value *RHS = Ops1->front();
 
-    Promoted = IRB->CreateSelect(I.getOperand(0), LHS, RHS,
-        Twine(I.getName(), getSuffix()));
+  Promoted = IRB->CreateSelect(I.getOperand(0), LHS, RHS, Twine(I.getName(), getSuffix()));
 
-    return true;
+  return true;
 }
 
-bool InstPromoter::visitICmpInst(ICmpInst& I)
-{
-    bool isSigned = I.isSigned();
+bool InstPromoter::visitICmpInst(ICmpInst &I) {
+  bool isSigned = I.isSigned();
 
-    ValueSeq* Ops0, * Ops1;
-    std::tie(Ops0, std::ignore) = TL->getLegalizedValues(I.getOperand(0), isSigned);
-    assert(Ops0->size() == 1);
-    // we should get value from Ops0 here, as next getLegalizedValues call may grow ValueMap object
-    // when inserting new pair with ValueMap.insert(e.g.when ValueMap.NumBuckets grows from 64 to 128)
-    // and previously received ValueSeq objects will become invalid.
-    Value* LHS = Ops0->front();
+  ValueSeq *Ops0, *Ops1;
+  std::tie(Ops0, std::ignore) = TL->getLegalizedValues(I.getOperand(0), isSigned);
+  IGC_ASSERT(Ops0 != nullptr && Ops0->size() == 1);
+  // we should get value from Ops0 here, as next getLegalizedValues call may grow ValueMap object
+  // when inserting new pair with ValueMap.insert(e.g.when ValueMap.NumBuckets grows from 64 to 128)
+  // and previously received ValueSeq objects will become invalid.
+  Value *LHS = Ops0->front();
 
-    std::tie(Ops1, std::ignore) = TL->getLegalizedValues(I.getOperand(1), isSigned);
-    assert(Ops1->size() == 1);
-    Value* RHS = Ops1->front();
+  std::tie(Ops1, std::ignore) = TL->getLegalizedValues(I.getOperand(1), isSigned);
+  IGC_ASSERT(Ops1 != nullptr && Ops1->size() == 1);
+  Value *RHS = Ops1->front();
 
-    unsigned initialWidth = I.getOperand(0)->getType()->getIntegerBitWidth();
-    unsigned finalWidth = LHS->getType()->getIntegerBitWidth();
+  unsigned initialWidth = I.getOperand(0)->getType()->getIntegerBitWidth();
+  unsigned finalWidth = LHS->getType()->getIntegerBitWidth();
 
-    if (!isSigned)
-    {
-        LHS = IRB->CreateAnd(LHS, (1 << initialWidth) - 1);
-        RHS = IRB->CreateAnd(RHS, (1 << initialWidth) - 1);
-    }
-    else
-    {
-        assert(finalWidth >= initialWidth);
+  if (!isSigned) {
+    APInt M = APInt::getLowBitsSet(finalWidth, initialWidth);
+    auto *MaskC = ConstantInt::get(LHS->getType(), M);
+    LHS = IRB->CreateAnd(LHS, MaskC);
+    RHS = IRB->CreateAnd(RHS, MaskC);
+  } else {
+    IGC_ASSERT(finalWidth >= initialWidth);
 
-        unsigned shiftAmt = finalWidth - initialWidth;
+    unsigned shiftAmt = finalWidth - initialWidth;
 
-        LHS = IRB->CreateShl(LHS, shiftAmt);
-        LHS = IRB->CreateAShr(LHS, shiftAmt);
-        RHS = IRB->CreateShl(RHS, shiftAmt);
-        RHS = IRB->CreateAShr(RHS, shiftAmt);
-    }
+    LHS = IRB->CreateShl(LHS, shiftAmt);
+    LHS = IRB->CreateAShr(LHS, shiftAmt);
+    RHS = IRB->CreateShl(RHS, shiftAmt);
+    RHS = IRB->CreateAShr(RHS, shiftAmt);
+  }
 
-    Promoted = IRB->CreateICmp(I.getPredicate(), LHS, RHS,
-        Twine(I.getName(), getSuffix()));
+  Promoted = IRB->CreateICmp(I.getPredicate(), LHS, RHS, Twine(I.getName(), getSuffix()));
 
-    return true;
+  return true;
 }
 
 /// Standard binary operators
 ///
 
-bool InstPromoter::visitBinaryOperator(BinaryOperator& I) {
-    ValueSeq* Ops0, * Ops1;
-    std::tie(Ops0, std::ignore) = TL->getLegalizedValues(I.getOperand(0));
-    assert(Ops0->size() == 1);
-    // we should get value from Ops0 here, as next getLegalizedValues call may grow ValueMap object
-    // when inserting new pair with ValueMap.insert(e.g.when ValueMap.NumBuckets grows from 64 to 128)
-    // and previously received ValueSeq objects will become invalid.
-    Value* LHS = Ops0->front();
+bool InstPromoter::visitBinaryOperator(BinaryOperator &I) {
+  ValueSeq *Ops0, *Ops1;
+  std::tie(Ops0, std::ignore) = TL->getLegalizedValues(I.getOperand(0));
+  IGC_ASSERT(Ops0 != nullptr && Ops0->size() == 1);
+  // we should get value from Ops0 here, as next getLegalizedValues call may grow ValueMap object
+  // when inserting new pair with ValueMap.insert(e.g.when ValueMap.NumBuckets grows from 64 to 128)
+  // and previously received ValueSeq objects will become invalid.
+  Value *LHS = Ops0->front();
 
-    std::tie(Ops1, std::ignore) = TL->getLegalizedValues(I.getOperand(1));
-    assert(Ops1->size() == 1);
-    Value* RHS = Ops1->front();
+  std::tie(Ops1, std::ignore) = TL->getLegalizedValues(I.getOperand(1));
+  IGC_ASSERT(Ops1 != nullptr && Ops1->size() == 1);
+  Value *RHS = Ops1->front();
 
-    switch (I.getOpcode()) {
-    case Instruction::Add:
-    case Instruction::Sub:
-    case Instruction::Mul:
-    case Instruction::And:
-    case Instruction::Or:
-    case Instruction::Xor:
-        break;
-    case Instruction::UDiv:
-    case Instruction::URem:
-        std::tie(LHS, RHS) = TL->zext(LHS, RHS, I.getType());
-        break;
-    case Instruction::SDiv:
-    case Instruction::SRem:
-        std::tie(LHS, RHS) = TL->sext(LHS, RHS, I.getType());
-        break;
-    case Instruction::Shl:
-        RHS = TL->zext(RHS, I.getType());
-        break;
-    case Instruction::LShr:
-        std::tie(LHS, RHS) = TL->zext(LHS, RHS, I.getType());
-        break;
-    case Instruction::AShr:
-        LHS = TL->sext(LHS, I.getType());
-        RHS = TL->zext(RHS, I.getType());
-        break;
-    default:
-        llvm_unreachable("UNKNOWN BINARY OPERATOR IS BEING PROMOTED!");
-    }
+  switch (I.getOpcode()) {
+  case Instruction::Add:
+  case Instruction::Sub:
+  case Instruction::Mul:
+  case Instruction::And:
+  case Instruction::Or:
+  case Instruction::Xor:
+    break;
+  case Instruction::UDiv:
+  case Instruction::URem:
+    std::tie(LHS, RHS) = TL->zext(LHS, RHS, I.getType());
+    break;
+  case Instruction::SDiv:
+  case Instruction::SRem:
+    std::tie(LHS, RHS) = TL->sext(LHS, RHS, I.getType());
+    break;
+  case Instruction::Shl:
+    RHS = TL->zext(RHS, I.getType());
+    break;
+  case Instruction::LShr:
+    std::tie(LHS, RHS) = TL->zext(LHS, RHS, I.getType());
+    break;
+  case Instruction::AShr:
+    LHS = TL->sext(LHS, I.getType());
+    RHS = TL->zext(RHS, I.getType());
+    break;
+  default:
+    IGC_ASSERT_EXIT_MESSAGE(0, "UNKNOWN BINARY OPERATOR IS BEING PROMOTED!");
+  }
 
-    Promoted =
-        TL->createBinOpAsGiven(&I, LHS, RHS, Twine(I.getName(), getSuffix()));
+  Promoted = TL->createBinOpAsGiven(&I, LHS, RHS, Twine(I.getName(), getSuffix()));
 
-    return true;
+  return true;
 }
 
 /// Memory operators
 ///
 
-bool InstPromoter::visitLoadInst(LoadInst& I) {
-    Type* OrigTy = I.getType();
+bool InstPromoter::visitAllocaInst(AllocaInst &I) {
+  Type *OrigTy = I.getAllocatedType();
+  TypeSeq *TySeq = TL->getPromotedTypeSeq(OrigTy);
+  IGC_ASSERT(TySeq != nullptr);
 
-    TypeSeq* TySeq;
-    std::tie(TySeq, std::ignore) = TL->getLegalizedTypes(OrigTy);
-    assert(TySeq->size() == 1);
+  Type *PromotedTy = TySeq->front();
 
-    unsigned AS = I.getPointerAddressSpace();
+  AllocaInst *PromotedVal = IRB->CreateAlloca(PromotedTy);
+  PromotedVal->setAlignment(IGCLLVM::getAlign(I));
+  PromotedVal->setName(Twine(I.getName(), ".promotedAlloca"));
 
-    Value* OldPtr = I.getPointerOperand();
-    Type* PromotedTy = TySeq->front();
-
-    Value* NewBasePtr =
-        IRB->CreatePointerCast(OldPtr, IRB->getInt8PtrTy(AS),
-            Twine(OldPtr->getName(), ".ptrcast"));
-
-    // Different from promotion of regular instructions, such as 'add', promotion
-    // of load is required to split the original load into small ones and
-    // concatenate them together, e.g. i56 needs splitting into loads of i32,
-    // i16, and i8. It's because, without alignment checking, out-of-bound load
-    // may be generated if the promoted type is used directly.
-
-    Value* PromotedVal = Constant::getNullValue(PromotedTy);
-    unsigned Off = 0;
-    unsigned Part = 0;
-    for (unsigned TotalLoadBits = TL->getTypeStoreSizeInBits(OrigTy),
-        ActualLoadBits = 0; TotalLoadBits != 0;
-        TotalLoadBits -= ActualLoadBits) {
-        // Get the largest integer type but not bigger than total load bits.
-        ActualLoadBits = TL->getLargestLegalIntTypeSize(TotalLoadBits);
-
-        Type* NewTy = TL->getIntNTy(ActualLoadBits);
-        Type* NewPtrTy = PointerType::get(NewTy, AS);
-
-        Value* NewPtr =
-            TL->getPointerToElt(NewBasePtr, Off, NewPtrTy,
-                Twine(NewBasePtr->getName(), ".off") + Twine(Off));
-
-        LoadInst* NewLd =
-            IRB->CreateLoad(NewPtr, Twine(I.getName(), getSuffix()) + Twine(Part));
-        TL->dupMemoryAttribute(NewLd, &I, Off);
-
-        Value* NewVal =
-            IRB->CreateZExt(NewLd, PromotedTy, Twine(NewLd->getName(), ".zext"));
-        NewVal = TL->shl(NewVal, Off << 3);
-        PromotedVal =
-            IRB->CreateOr(PromotedVal, NewVal, Twine(NewVal->getName(), ".concat"));
-
-        assert((ActualLoadBits & 0x7) == 0 &&
-            "LEGAL INTEGER TYPE IS NOT BYTE ADDRESSABLE!");
-        Off += ActualLoadBits >> 3;
-        ++Part;
-    }
-
-    Promoted = PromotedVal;
-    return true;
+  Promoted = PromotedVal;
+  return true;
 }
 
-bool InstPromoter::visitStoreInst(StoreInst& I) {
-    Value* OrigVal = I.getValueOperand();
-    Type* OrigTy = OrigVal->getType();
+bool InstPromoter::visitLoadInst(LoadInst &I) {
+  Value *OldPtr = I.getPointerOperand();
 
-    ValueSeq* ValSeq;
-    std::tie(ValSeq, std::ignore) = TL->getLegalizedValues(OrigVal);
-    assert(ValSeq->size() == 1);
+  // Check if Load operand was legalized before
+  if (Value *LegalizedNewPtr = getSinglePromotedValueIfExist(OldPtr)) {
+    Type *NewType = getSinglePromotedTypeIfExist(I.getType());
+    IGC_ASSERT(NewType);
+    LoadInst *NewLoad = IRB->CreateLoad(NewType, LegalizedNewPtr, Twine(I.getName(), ".promotedLoad"));
+    NewLoad->setAlignment(IGCLLVM::getAlign(I));
+    Promoted = NewLoad;
+    return true;
+  }
 
-    unsigned AS = I.getPointerAddressSpace();
+  Type *OrigTy = I.getType();
 
-    Value* OldPtr = I.getPointerOperand();
-    Value* PromotedVal = ValSeq->front();
+  TypeSeq *TySeq;
+  std::tie(TySeq, std::ignore) = TL->getLegalizedTypes(OrigTy);
+  IGC_ASSERT(TySeq != nullptr && TySeq->size() == 1);
 
-    Value* NewBasePtr =
-        IRB->CreatePointerCast(OldPtr, IRB->getInt8PtrTy(AS),
-            Twine(OldPtr->getName(), ".ptrcast"));
+  unsigned AS = I.getPointerAddressSpace();
 
-    unsigned Off = 0;
-    for (unsigned TotalStoreBits = TL->getTypeStoreSizeInBits(OrigTy),
-        ActualStoreBits = 0; TotalStoreBits != 0;
-        TotalStoreBits -= ActualStoreBits) {
+  Type *PromotedTy = TySeq->front();
 
-        // Get the largest integer type but not bigger than total store bits.
-        ActualStoreBits = TL->getLargestLegalIntTypeSize(TotalStoreBits);
+  Value *NewBasePtr =
+      IRB->CreatePointerCast(OldPtr, IGCLLVM::getInt8PtrTy(*IRB, AS), Twine(OldPtr->getName(), ".ptrcast"));
 
-        Type* NewTy = TL->getIntNTy(ActualStoreBits);
-        Type* NewPtrTy = PointerType::get(NewTy, AS);
+  // Different from promotion of regular instructions, such as 'add', promotion
+  // of load is required to split the original load into small ones and
+  // concatenate them together, e.g. i56 needs splitting into loads of i32,
+  // i16, and i8. It's because, without alignment checking, out-of-bound load
+  // may be generated if the promoted type is used directly.
 
-        Value* NewPtr =
-            TL->getPointerToElt(NewBasePtr, Off, NewPtrTy,
-                Twine(NewBasePtr->getName(), ".off") + Twine(Off));
+  Value *PromotedVal = Constant::getNullValue(PromotedTy);
+  unsigned Off = 0;
+  unsigned Part = 0;
+  for (unsigned TotalLoadBits = TL->getTypeStoreSizeInBits(OrigTy), ActualLoadBits = 0; TotalLoadBits != 0;
+       TotalLoadBits -= ActualLoadBits) {
+    // Get the largest integer type but not bigger than total load bits.
+    ActualLoadBits = TL->getLargestLegalIntTypeSize(TotalLoadBits);
 
-        Value* NewVal = TL->lshr(PromotedVal, Off << 3);
-        NewVal =
-            IRB->CreateTrunc(NewVal, NewTy, Twine(NewVal->getName(), ".trunc"));
+    Type *NewTy = TL->getIntNTy(ActualLoadBits);
+    Type *NewPtrTy = IGCLLVM::PointerType::get(NewTy, AS);
 
-        StoreInst* NewSt = IRB->CreateStore(NewVal, NewPtr);
-        TL->dupMemoryAttribute(NewSt, &I, Off);
+    Value *NewPtr = TL->getPointerToElt(NewBasePtr, Off, NewPtrTy, Twine(NewBasePtr->getName(), ".off") + Twine(Off));
 
-        assert((ActualStoreBits & 0x7) == 0 &&
-            "LEGAL INTEGER TYPE IS NOT BYTE ADDRESSABLE!");
-        Off += ActualStoreBits >> 3;
+    LoadInst *NewLd = IRB->CreateLoad(NewTy, NewPtr, Twine(I.getName(), getSuffix()) + Twine(Part));
+    TL->dupMemoryAttribute(NewLd, &I, Off);
+
+    Value *NewVal = IRB->CreateZExt(NewLd, PromotedTy, Twine(NewLd->getName(), ".zext"));
+    NewVal = TL->shl(NewVal, Off << 3);
+    PromotedVal = IRB->CreateOr(PromotedVal, NewVal, Twine(NewVal->getName(), ".concat"));
+
+    IGC_ASSERT_MESSAGE((ActualLoadBits & 0x7) == 0, "LEGAL INTEGER TYPE IS NOT BYTE ADDRESSABLE!");
+    Off += ActualLoadBits >> 3;
+    ++Part;
+  }
+
+  Promoted = PromotedVal;
+  return true;
+}
+
+bool InstPromoter::visitStoreInst(StoreInst &I) {
+  Value *OrigVal = I.getValueOperand();
+  Value *OldPtr = I.getPointerOperand();
+
+  // Check if Store operands were legalized before, or stored value is constant
+  if (Value *LegalizedNewPtr = getSinglePromotedValueIfExist(OldPtr)) {
+    Value *NewStoredValue = nullptr;
+    if (NewStoredValue != getSinglePromotedValueIfExist(OrigVal)) {
+      if (auto *ConstantIntAsStoredValue = dyn_cast<ConstantInt>(OrigVal)) {
+        auto NumberStoredInValue = ConstantIntAsStoredValue->getSExtValue();
+        Type *OrigConstTy = ConstantIntAsStoredValue->getType();
+        TypeSeq *TySeq = TL->getPromotedTypeSeq(OrigConstTy);
+        IGC_ASSERT(TySeq != nullptr);
+        Type *PromotedConstTy = TySeq->front();
+        auto *NewConstInt = ConstantInt::get(PromotedConstTy, NumberStoredInValue, false);
+        NewStoredValue = NewConstInt;
+      }
     }
 
-    return true;
+    if (NewStoredValue) {
+      StoreInst *NewStore = nullptr;
+      NewStore = IRB->CreateStore(NewStoredValue, LegalizedNewPtr);
+      NewStore->setAlignment(IGCLLVM::getAlign(I));
+      Promoted = NewStore;
+      return true;
+    }
+  }
+
+  Type *OrigTy = OrigVal->getType();
+
+  ValueSeq *ValSeq;
+  std::tie(ValSeq, std::ignore) = TL->getLegalizedValues(OrigVal);
+  IGC_ASSERT(ValSeq != nullptr && ValSeq->size() == 1);
+
+  unsigned AS = I.getPointerAddressSpace();
+
+  Value *PromotedVal = ValSeq->front();
+
+  Value *NewBasePtr =
+      IRB->CreatePointerCast(OldPtr, IGCLLVM::getInt8PtrTy(*IRB, AS), Twine(OldPtr->getName(), ".ptrcast"));
+
+  unsigned Off = 0;
+  for (unsigned TotalStoreBits = TL->getTypeStoreSizeInBits(OrigTy), ActualStoreBits = 0; TotalStoreBits != 0;
+       TotalStoreBits -= ActualStoreBits) {
+
+    // Get the largest integer type but not bigger than total store bits.
+    ActualStoreBits = TL->getLargestLegalIntTypeSize(TotalStoreBits);
+
+    Type *NewTy = TL->getIntNTy(ActualStoreBits);
+    Type *NewPtrTy = IGCLLVM::PointerType::get(NewTy, AS);
+
+    Value *NewPtr = TL->getPointerToElt(NewBasePtr, Off, NewPtrTy, Twine(NewBasePtr->getName(), ".off") + Twine(Off));
+
+    Value *NewVal = TL->lshr(PromotedVal, Off << 3);
+    NewVal = IRB->CreateTrunc(NewVal, NewTy, Twine(NewVal->getName(), ".trunc"));
+
+    StoreInst *NewSt = IRB->CreateStore(NewVal, NewPtr);
+    TL->dupMemoryAttribute(NewSt, &I, Off);
+
+    IGC_ASSERT_MESSAGE((ActualStoreBits & 0x7) == 0, "LEGAL INTEGER TYPE IS NOT BYTE ADDRESSABLE!");
+    Off += ActualStoreBits >> 3;
+  }
+
+  return true;
 }
 
 /// Cast operators
 
-bool InstPromoter::visitTruncInst(TruncInst& I) {
-    ValueSeq* ValSeq; LegalizeAction ValAct;
-    std::tie(ValSeq, ValAct) = TL->getLegalizedValues(I.getOperand(0));
+bool InstPromoter::visitTruncInst(TruncInst &I) {
+  auto [ValSeq, ValAct] = TL->getLegalizedValues(I.getOperand(0));
 
-    Value* Val = I.getOperand(0);
-    if (ValAct != Legal)
-        Val = ValSeq->front();
+  Value *Val = I.getOperand(0);
+  if (ValAct != Legal)
+    Val = ValSeq->front();
 
-    TypeSeq* TySeq; LegalizeAction Act;
-    std::tie(TySeq, Act) = TL->getLegalizedTypes(I.getDestTy());
-    assert(Act == Legal || Act == Promote);
+  auto [TySeq, Act] = TL->getLegalizedTypes(I.getDestTy());
+  IGC_ASSERT(Act == Legal || Act == Promote);
 
-    if (Act == Legal) {
-        if (Val->getType() == I.getType())
-            I.replaceAllUsesWith(Val);
-        else
-            I.setOperand(0, Val);
-
-        return true;
-    }
-
-    assert(TySeq->size() == 1);
-
-    Type* PromotedTy = TySeq->front();
-
-    assert(cast<IntegerType>(PromotedTy)->getBitWidth() <=
-        cast<IntegerType>(Val->getType())->getBitWidth());
-
-    Promoted =
-        IRB->CreateTrunc(Val, PromotedTy, Twine(I.getName(), getSuffix()));
+  if (Act == Legal) {
+    if (Val->getType() == I.getType())
+      I.replaceAllUsesWith(Val);
+    else
+      I.setOperand(0, Val);
 
     return true;
+  }
+
+  IGC_ASSERT(TySeq->size() == 1);
+
+  Type *PromotedTy = TySeq->front();
+
+  [[maybe_unused]] unsigned PromotedBitWidth = cast<IntegerType>(PromotedTy->getScalarType())->getBitWidth();
+  [[maybe_unused]] unsigned ValBitWidth = cast<IntegerType>(Val->getType()->getScalarType())->getBitWidth();
+  IGC_ASSERT(PromotedBitWidth <= ValBitWidth);
+
+  Value *PromVal = IRB->CreateTrunc(Val, PromotedTy, Twine(I.getName(), getSuffix()));
+  uint64_t mask = (1ULL << I.getType()->getScalarType()->getIntegerBitWidth()) - 1;
+  Promoted = IRB->CreateAnd(PromVal, mask);
+
+  return true;
 }
 
-bool InstPromoter::visitZExtInst(ZExtInst& I) {
-    ValueSeq* ValSeq; LegalizeAction ValAct;
-    std::tie(ValSeq, ValAct) = TL->getLegalizedValues(I.getOperand(0));
+bool InstPromoter::visitSExtInst(SExtInst &I) { return promoteIntExt(I); }
 
-    Value* Val = I.getOperand(0);
-    if (ValAct != Legal)
-        Val = ValSeq->front();
+bool InstPromoter::visitZExtInst(ZExtInst &I) { return promoteIntExt(I); }
 
-    TypeSeq* TySeq; LegalizeAction Act;
-    std::tie(TySeq, Act) = TL->getLegalizedTypes(I.getDestTy());
-    assert(Act == Legal || Act == Promote);
+bool InstPromoter::promoteIntExt(CastInst &I) {
+  IGC_ASSERT(isa<SExtInst>(I) || isa<ZExtInst>(I));
+  const bool IsSigned = isa<SExtInst>(I);
+  // Bits above the source width of a promoted value are undefined, extend from
+  // the original source width.
+  auto ExtendFromSrc = [&](Value *V) { return IsSigned ? TL->sext(V, I.getSrcTy()) : TL->zext(V, I.getSrcTy()); };
 
-    if (Act == Legal) {
-        // Reset insert position as we don't create a new instruction from the
-        // original one due to the legal return type.
-        IRB->SetInsertPoint(&I);
-
-        if (ValAct != Legal)
-            Val = TL->zext(Val, I.getSrcTy());
-
-        if (Val->getType() == I.getType())
-            I.replaceAllUsesWith(Val);
-        else
-            I.setOperand(0, Val);
-
-        return true;
+  Value *Val = I.getOperand(0);
+  // Check if the operand was legalized before
+  if (Value *LegalizedSingleValue = getSinglePromotedValueIfExist(Val)) {
+    if (LegalizedSingleValue->getType() == I.getDestTy()) {
+      Promoted = ExtendFromSrc(LegalizedSingleValue);
+      return true;
     }
+  }
 
-    assert(TySeq->size() == 1);
+  auto [ValSeq, ValAct] = TL->getLegalizedValues(Val, IsSigned);
 
-    Type* PromotedTy = TySeq->front();
+  if (ValAct != Legal) {
+    if (!ValSeq || ValSeq->empty())
+      return false;
+    Val = ValSeq->front();
+  }
 
-    assert(cast<IntegerType>(PromotedTy)->getBitWidth() >=
-        cast<IntegerType>(Val->getType())->getBitWidth());
+  auto [TySeq, Act] = TL->getLegalizedTypes(I.getDestTy());
+  IGC_ASSERT(Act == Legal || Act == Promote);
+
+  if (Act == Legal) {
+    // Reset insert position as we don't create a new instruction from the
+    // original one due to the legal return type.
+    IRB->SetInsertPoint(&I);
 
     if (ValAct != Legal)
-        Val = TL->zext(Val, I.getSrcTy());
+      Val = ExtendFromSrc(Val);
 
-    Promoted =
-        IRB->CreateZExt(Val, PromotedTy, Twine(I.getName(), getSuffix()));
+    if (Val->getType() == I.getType())
+      I.replaceAllUsesWith(Val);
+    else
+      I.setOperand(0, Val);
 
     return true;
+  }
+
+  IGC_ASSERT(TySeq->size() == 1);
+
+  Type *PromotedTy = TySeq->front();
+
+  IGC_ASSERT(cast<IntegerType>(PromotedTy)->getBitWidth() >= cast<IntegerType>(Val->getType())->getBitWidth());
+
+  if (ValAct != Legal)
+    Val = ExtendFromSrc(Val);
+
+  Promoted = IsSigned ? IRB->CreateSExt(Val, PromotedTy, Twine(I.getName(), getSuffix()))
+                      : IRB->CreateZExt(Val, PromotedTy, Twine(I.getName(), getSuffix()));
+
+  return true;
 }
 
-bool InstPromoter::visitBitCastInst(BitCastInst& I) {
-    ValueSeq* ValSeq;
-    LegalizeAction ValAct;
-    std::tie(ValSeq, ValAct) = TL->getLegalizedValues(I.getOperand(0));
-    Value* Val = I.getOperand(0);
-    if (ValAct != Legal && ValSeq != nullptr)
-        Val = ValSeq->front();
+bool InstPromoter::visitBitCastInst(BitCastInst &I) {
+  auto [ValSeq, ValAct] = TL->getLegalizedValues(I.getOperand(0));
+  Value *Val = I.getOperand(0);
+  if (ValAct != Legal && ValSeq != nullptr)
+    Val = ValSeq->front();
 
-    TypeSeq* TySeq;
-    LegalizeAction Act;
-    std::tie(TySeq, Act) = TL->getLegalizedTypes(I.getDestTy());
-    assert(TySeq->size() == 1);
+  auto [TySeq, Act] = TL->getLegalizedTypes(I.getDestTy(), true);
+  IGC_ASSERT(Act == Legal || Act == Promote);
 
-    // Promote bitcast <3 x i8> %0 to i24
-    // %1 = shufflevector <3 x i8> %0, <3 x i8> zeroinitializer, <i32 0, i32
-    // 1, i32 2, i32 3> %2 = bitcast <4 x i8> %1 to i32 bail out for other
-    // cases for now.
-    if (Act == Promote && Val->getType()->isVectorTy() &&
-        I.getType()->isIntegerTy()) {
-        Type* PromotedTy = TySeq->front();
-        unsigned N = PromotedTy->getScalarSizeInBits() /
-            Val->getType()->getScalarSizeInBits();
-        std::vector<Constant*> Vals;
-        for (unsigned i = 0; i < N; i++)
-            Vals.push_back(IRB->getInt32(i));
+  // Promote bitcast i24 %0 to <3 x i8>
+  // -->
+  // %1 = bitcast i32 %0 to <4 x i8>
+  // %2 = shufflevector <4 x i8> %1, <4 x i8> zeroinitializer, <i32 0, i32 1, i32 2>
+  if (Act == Legal && ValAct == Promote && Val->getType()->isIntegerTy() && I.getType()->isVectorTy()) {
+    Type *DestTy = I.getDestTy();
+    unsigned N = Val->getType()->getScalarSizeInBits() / DestTy->getScalarSizeInBits();
+    Value *BC = IRB->CreateBitCast(Val, IGCLLVM::FixedVectorType::get(DestTy->getScalarType(), N));
 
-        Value* Mask = ConstantVector::get(Vals);
-        Value* Zero = Constant::getNullValue(Val->getType());
-        Value* NewVal = IRB->CreateShuffleVector(Val, Zero, Mask,
-            Twine(I.getName(), getSuffix()));
-        Promoted = IRB->CreateBitCast(NewVal, PromotedTy);
-        return true;
+    std::vector<Constant *> Vals;
+    for (unsigned i = 0; i < (unsigned)cast<IGCLLVM::FixedVectorType>(DestTy)->getNumElements(); i++)
+      Vals.push_back(IRB->getInt32(i));
+
+    Value *Mask = ConstantVector::get(Vals);
+    Value *Zero = Constant::getNullValue(BC->getType());
+    Promoted = IRB->CreateShuffleVector(BC, Zero, Mask, Twine(I.getName(), getSuffix()));
+    return true;
+  }
+
+  // Promote bitcast <3 x i8> %0 to i24
+  // -->
+  // %1 = shufflevector <3 x i8> %0, <3 x i8> zeroinitializer, <i32 0, i32 1, i32 2, i32 3>
+  // %2 = bitcast <4 x i8> %1 to i32
+  if (Act == Promote && Val->getType()->isVectorTy() && I.getType()->isIntegerTy()) {
+    Type *PromotedTy = TySeq->front();
+    unsigned N = PromotedTy->getScalarSizeInBits() / Val->getType()->getScalarSizeInBits();
+    unsigned MaxMaskIdx = 2 * (unsigned)cast<IGCLLVM::FixedVectorType>(Val->getType())->getNumElements();
+    std::vector<Constant *> Vals;
+    for (unsigned i = 0; i < N; i++)
+      Vals.push_back(IRB->getInt32(i < MaxMaskIdx ? i : MaxMaskIdx - 1));
+
+    Value *Mask = ConstantVector::get(Vals);
+    Value *Zero = Constant::getNullValue(Val->getType());
+    Value *NewVal = IRB->CreateShuffleVector(Val, Zero, Mask, Twine(I.getName(), getSuffix()));
+    Promoted = IRB->CreateBitCast(NewVal, PromotedTy);
+    return true;
+  }
+
+  // Promote bitcast with illegal src and dst both requiring to be promoted
+  // to the same type. Example:
+  //
+  // bitcast i12 %v to <3 x i4>
+  //
+  // '%v' may just be used as a promoted value, since both i12 and <3 x i4> are
+  // required to be promoted to i16 type.
+  if (Act == Promote && ValAct == Promote && Val->getType() == TySeq->front()) {
+    Promoted = Val;
+    return true;
+  }
+
+  // Unsupported legalization action.
+  return false;
+}
+
+bool InstPromoter::visitPtrToIntInst(PtrToIntInst &I) {
+  // Promote ptrtoint ptr %p to i3
+  // -->
+  // %1 = ptrtoint ptr %p to i8
+  // %2 = and i8 %1, 7
+  auto [TySeq, Act] = TL->getLegalizedTypes(I.getDestTy());
+  IGC_ASSERT(Act == Promote);
+  IGC_ASSERT(TySeq->size() == 1);
+
+  Type *PromotedTy = TySeq->front();
+
+  Value *PromVal = IRB->CreatePtrToInt(I.getOperand(0), PromotedTy, Twine(I.getName(), getSuffix()));
+  Promoted = TL->zext(PromVal, I.getType());
+
+  return true;
+}
+
+bool InstPromoter::visitExtractElementInst(ExtractElementInst &I) {
+  Value *Val = I.getOperand(0);
+  auto [ValSeq, ValAct] = TL->getLegalizedValues(Val);
+
+  if (ValAct != Legal)
+    Val = ValSeq->front();
+
+  auto [TySeq, Act] = TL->getLegalizedTypes(I.getType(), true);
+  IGC_ASSERT(Act == Legal || Act == Promote);
+
+  auto SetBits = [](uint64_t &Data, uint32_t From, uint32_t To) {
+    IGC_ASSERT(From < To);
+    uint64_t N = To - From;
+    uint64_t Mask = (0xFFFFFFFFFFFFFFFFu >> (64 - N));
+    Data |= (Mask << From);
+  };
+
+  if (Act == Promote && Val->getType()->isIntegerTy()) {
+    if (ConstantInt *Index = dyn_cast<ConstantInt>(I.getIndexOperand())) {
+      const uint32_t IndexImm = int_cast<uint32_t>(Index->getZExtValue());
+      const uint32_t IllegalElemTyWidth = I.getOperand(0)->getType()->getScalarSizeInBits();
+
+      // Mask preparation
+      uint64_t Mask = 0;
+      const uint32_t From = IndexImm * IllegalElemTyWidth;
+      const uint32_t To = From + IllegalElemTyWidth;
+      SetBits(Mask, From, To);
+
+      // Clear bits representing source vector elements that are not queried by
+      // extract element instruction
+      Value *And = IRB->CreateAnd(Val, Mask);
+
+      // Shift relevant bits to put sign bit on it's place
+      Type *LegalReturnTy = TySeq->front();
+      const uint32_t LegalReturnTyWidth = LegalReturnTy->getIntegerBitWidth();
+      const uint32_t CurrSignPos = To - 1;
+      const uint32_t TargetSignPos = LegalReturnTyWidth - 1;
+      Value *Shift = nullptr;
+      if (CurrSignPos == TargetSignPos) {
+        // Continue operating on 'and' instruction. Shifting is not required,
+        // since sign bit is already in place.
+        Shift = And;
+      } else {
+        if (CurrSignPos < TargetSignPos) {
+          Shift = IRB->CreateShl(And, TargetSignPos - CurrSignPos);
+        } else if (CurrSignPos > TargetSignPos) {
+          Shift = IRB->CreateLShr(And, CurrSignPos - TargetSignPos);
+        }
+      }
+
+      // Truncate result to a legalized type
+      Value *Trunc = IRB->CreateTrunc(Shift, LegalReturnTy);
+
+      // Shift bits back to put relevant ones at the begging of an integer
+      IGC_ASSERT(LegalReturnTyWidth > IllegalElemTyWidth);
+      Promoted = IRB->CreateAShr(Trunc, LegalReturnTyWidth - IllegalElemTyWidth);
+
+      return true;
+    } else {
+      IGC_ASSERT_MESSAGE(0, "Cannot legalize extract element instruction with non-constant index!");
+      return false;
     }
+  }
 
-    // Unsupported legalization action.
-    return false;
+  return false;
+}
+
+bool InstPromoter::visitInsertElementInst(InsertElementInst &I) {
+  Value *Val = I.getOperand(1);
+  auto [ValSeq, ValAct] = TL->getLegalizedValues(Val);
+
+  if (ValAct != Legal)
+    Val = ValSeq->front();
+
+  Value *VecVal = I.getOperand(0);
+  if (!isa<UndefValue>(VecVal) && !isa<Constant>(VecVal)) {
+    auto [VecValSeq, VecValAct] = TL->getLegalizedValues(VecVal);
+
+    if (VecValAct != Legal)
+      VecVal = VecValSeq->front();
+  }
+
+  auto [TySeq, Act] = TL->getLegalizedTypes(I.getType(), true);
+  IGC_ASSERT(Act == Legal || Act == Promote);
+
+  if (Act == Promote && Val->getType()->isIntegerTy()) {
+    if (ConstantInt *Index = dyn_cast<ConstantInt>(I.getOperand(2))) {
+      // Extend value to be inserted to the legalized insert element return type
+      Value *ZExt = IRB->CreateZExt(Val, TySeq->front());
+
+      // Shift extended value to it's place based on index to imitate insert element behavior
+      // Note: If an insert element index is zero, we don't need to generate shl instruction.
+      const uint32_t IllegalElemTyWidth = I.getOperand(0)->getType()->getScalarSizeInBits();
+      const uint32_t IndexImm = int_cast<uint32_t>(Index->getZExtValue());
+      const uint32_t ShiftFactor = IndexImm * IllegalElemTyWidth;
+      Promoted = (IndexImm > 0) ? IRB->CreateShl(ZExt, ShiftFactor) : ZExt;
+
+      if (!isa<UndefValue>(VecVal) &&
+          !(isa<Constant>(VecVal) && IGCLLVM::Constant::isNullValue(dyn_cast<Constant>(VecVal)))) {
+        // Generate 'and' instruction to merge value returned by another insert element instruction
+        // with value to be inserted.
+        IGC_ASSERT(VecVal->getType()->isIntegerTy());
+        Promoted = IRB->CreateAnd(VecVal, Promoted);
+      }
+    } else {
+      IGC_ASSERT_MESSAGE(0, "Cannot legalize insert element instruction with non-constant index!");
+      return false;
+    }
+  }
+
+  return true;
 }
 
 /// Other operators
 
-bool InstPromoter::visitGenIntrinsicInst(GenIntrinsicInst& I) {
-    llvm_unreachable("UNKNOWN GEN INSTRINSIC INSTRUCTION IS BEING PROMOTED!");
-    return false;
+bool InstPromoter::visitGenIntrinsicInst(GenIntrinsicInst &I) {
+  IGC_ASSERT_EXIT_MESSAGE(0, "UNKNOWN GEN INSTRINSIC INSTRUCTION IS BEING PROMOTED!");
+  return false;
 }
 
-bool InstPromoter::visitCallInst(CallInst& I) {
-    if (isa<GenIntrinsicInst>(&I))
-        return visitGenIntrinsicInst(static_cast<GenIntrinsicInst&>(I));
-    llvm_unreachable("NOT IMPLEMENTED YET!");
-    return false;
+std::pair<Value *, Type *> InstPromoter::preparePromotedIntrinsicInst(IntrinsicInst &I,
+                                                                      std::optional<Instruction::CastOps> ArgExt) {
+  SmallVector<Value *, 2> PromotedArgs;
+  for (Value *Arg : I.args()) {
+    auto [ValSeq, ValAct] = TL->getLegalizedValues(Arg);
+    Value *Val = Arg;
+    if (ValAct != Legal) {
+      Val = ValSeq->front();
+      // Bits above the original width of a promoted value are undefined, so
+      // extend it if the intrinsic depends on them.
+      if (ArgExt) {
+        if (*ArgExt == Instruction::SExt) {
+          Val = TL->sext(Val, Arg->getType());
+        } else {
+          IGC_ASSERT(*ArgExt == Instruction::ZExt);
+          Val = TL->zext(Val, Arg->getType());
+        }
+      }
+    }
+    PromotedArgs.push_back(Val);
+  }
+
+  auto [TySeq, Act] = TL->getLegalizedTypes(I.getType());
+  IGC_ASSERT(Act == Promote);
+  IGC_ASSERT(TySeq->size() == 1);
+  Type *PromotedTy = TySeq->front();
+
+  [[maybe_unused]] unsigned PromotedBitWidth = cast<IntegerType>(PromotedTy->getScalarType())->getBitWidth();
+  for (Value *Val : PromotedArgs) {
+    [[maybe_unused]] unsigned ValBitWidth = cast<IntegerType>(Val->getType()->getScalarType())->getBitWidth();
+    IGC_ASSERT(PromotedBitWidth == ValBitWidth);
+  }
+
+  return {IRB->CreateIntrinsicWithoutFolding(I.getIntrinsicID(), {PromotedTy}, PromotedArgs), PromotedTy};
+}
+
+bool InstPromoter::visitLLVMIntrinsicInst(IntrinsicInst &I) {
+  switch (I.getIntrinsicID()) {
+  case Intrinsic::bitreverse: {
+    auto [Call, PromotedTy] = preparePromotedIntrinsicInst(I);
+    unsigned PromotedBitWidth = cast<IntegerType>(PromotedTy->getScalarType())->getBitWidth();
+    unsigned shift = PromotedBitWidth - cast<IntegerType>(I.getType()->getScalarType())->getBitWidth();
+    IGC_ASSERT(shift > 0);
+    Promoted = IRB->CreateLShr(Call, shift);
+    break;
+  }
+  case Intrinsic::smin:
+  case Intrinsic::smax:
+    Promoted = preparePromotedIntrinsicInst(I, Instruction::SExt).first;
+    break;
+  case Intrinsic::umin:
+  case Intrinsic::umax:
+    Promoted = preparePromotedIntrinsicInst(I, Instruction::ZExt).first;
+    break;
+  default:
+    IGC_ASSERT_EXIT_MESSAGE(0, "UNKNOWN INSTRINSIC INSTRUCTION IS BEING PROMOTED!");
+  }
+  return true;
+}
+
+bool InstPromoter::visitCallInst(CallInst &I) {
+  if (isa<GenIntrinsicInst>(&I))
+    return visitGenIntrinsicInst(static_cast<GenIntrinsicInst &>(I));
+  if (isa<IntrinsicInst>(&I))
+    return visitLLVMIntrinsicInst(static_cast<IntrinsicInst &>(I));
+  IGC_ASSERT_EXIT_MESSAGE(0, "NOT IMPLEMENTED YET!");
+  return false;
 }

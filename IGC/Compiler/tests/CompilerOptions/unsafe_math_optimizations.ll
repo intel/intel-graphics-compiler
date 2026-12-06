@@ -1,29 +1,12 @@
-;===================== begin_copyright_notice ==================================
+;=========================== begin_copyright_notice ============================
+;
+; Copyright (C) 2017-2024 Intel Corporation
+;
+; SPDX-License-Identifier: MIT
+;
+;============================ end_copyright_notice =============================
 
-;Copyright (c) 2017 Intel Corporation
-
-;Permission is hereby granted, free of charge, to any person obtaining a
-;copy of this software and associated documentation files (the
-;"Software"), to deal in the Software without restriction, including
-;without limitation the rights to use, copy, modify, merge, publish,
-;distribute, sublicense, and/or sell copies of the Software, and to
-;permit persons to whom the Software is furnished to do so, subject to
-;the following conditions:
-
-;The above copyright notice and this permission notice shall be included
-;in all copies or substantial portions of the Software.
-
-;THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-;OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-;MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-;IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-;CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-;TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-;SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-;======================= end_copyright_notice ==================================
-; RUN: igc_opt -igc-set-fast-math-flags -S %s -o %t.ll
+; RUN: igc_opt --opaque-pointers -igc-process-func-attributes -igc-set-fast-math-flags -S %s -o %t.ll
 ; RUN: FileCheck %s --input-file=%t.ll
 
 define void @testunsafe1(float %a, float %b) {
@@ -36,11 +19,11 @@ define void @testunsafe1(float %a, float %b) {
 }
 
 ; CHECK: testunsafe1
-; CHECK: fadd nsz
-; CHECK: fsub nsz
-; CHECK: fmul nsz
-; CHECK: fdiv nsz
-; CHECK: frem nsz
+; CHECK: fadd reassoc nsz arcp contract afn
+; CHECK: fsub reassoc nsz arcp contract afn
+; CHECK: fmul reassoc nsz arcp contract afn
+; CHECK: fdiv reassoc nsz arcp contract afn
+; CHECK: frem reassoc nsz arcp contract afn
 
 define void @testunsafe2(float %a, float %b) {
   %1 = fadd arcp float %a, %b
@@ -51,11 +34,11 @@ define void @testunsafe2(float %a, float %b) {
   ret void
 }
 ; CHECK: testunsafe2
-; CHECK: fadd nsz arcp
-; CHECK: fsub nsz arcp
-; CHECK: fmul nsz arcp
-; CHECK: fdiv nsz arcp
-; CHECK: frem nsz arcp
+; CHECK: fadd reassoc nsz arcp contract afn
+; CHECK: fsub reassoc nsz arcp contract afn
+; CHECK: fmul reassoc nsz arcp contract afn
+; CHECK: fdiv reassoc nsz arcp contract afn
+; CHECK: frem reassoc nsz arcp contract afn
 
 define void @testunsafe3(float %a, float %b) {
   %1 = fadd ninf float %a, %b
@@ -67,11 +50,11 @@ define void @testunsafe3(float %a, float %b) {
 }
 
 ; CHECK: testunsafe3
-; CHECK: fadd ninf nsz
-; CHECK: fsub ninf nsz
-; CHECK: fmul ninf nsz
-; CHECK: fdiv ninf nsz
-; CHECK: frem ninf nsz
+; CHECK: fadd reassoc ninf nsz arcp contract afn
+; CHECK: fsub reassoc ninf nsz arcp contract afn
+; CHECK: fmul reassoc ninf nsz arcp contract afn
+; CHECK: fdiv reassoc ninf nsz arcp contract afn
+; CHECK: frem reassoc ninf nsz arcp contract afn
 
 !IGCMetadata = !{!0}
 

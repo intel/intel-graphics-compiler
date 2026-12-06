@@ -1,37 +1,20 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
 #include "Interface.hpp"
-#include "InstEncoder.hpp"
-#include "../BitProcessor.hpp"
 #include "../../strings.hpp"
+#include "../BitProcessor.hpp"
+#include "InstCompactor.hpp"
+#include "InstEncoder.hpp"
 
 #include <vector>
 
 using namespace iga;
-
 
 ///////////////////////////////////////////////////////////////////////////
 //
@@ -42,13 +25,13 @@ using namespace iga;
 //     the kernel and order instructions etc...  Examples of this are a
 //     a serial or a parallel encoder.  E.g. SerialEncoder
 //
-//   * a "child" or instruction encoder (InstEncoder), concerned with
+//   * A "child" or instruction encoder (InstEncoder), concerned with
 //     encoding a single instruction at a time only.  It is blissfully
 //     unaware of any clever parallelism or other tricks.
 //
 // The general encoding algorithm consists of two phases:
 //
-//   1. Encoding.  initial encoding encodes most instruction fields
+//   1. Encoding.  Initial encoding encodes most instruction fields
 //      but may not be able to resolve backpatches since later instructions
 //      may not have known sizes at the moment.
 //
@@ -69,200 +52,163 @@ using namespace iga;
 // located (e.g. see Native/PreG12 for older encodings).
 //
 ///////////////////////////////////////////////////////////////////////////
-template <Platform P>
-static size_t encodeInst(
-    InstEncoder &enc,
-    const EncoderOpts &opts,
-    int ix, // instruction's index in the output array
-    Instruction *inst,
-    MInst *bits)
-{
-    bool mustCompact = inst->hasInstOpt(InstOpt::COMPACTED);
-    bool mustntCompact = inst->hasInstOpt(InstOpt::NOCOMPACT);
+static size_t encodeInst(InstEncoder &enc, const EncoderOpts &opts,
+                         int ix, // instruction's index in the output array
+                         Instruction *inst, MInst *bits) {
+  bool mustCompact = inst->hasInstOpt(InstOpt::COMPACTED);
+  bool mustntCompact = inst->hasInstOpt(InstOpt::NOCOMPACT);
 
-    CompactionDebugInfo *cbdi = nullptr;
-    CompactionDebugInfo mustCompactDebugInfo;
-    if (mustCompact) {
-        // if {Compacted} is on we will raise a warning or error, we hope
-        // to give them good info on why this failed
-        cbdi = &mustCompactDebugInfo;
-    }
+  CompactionDebugInfo *cbdi = nullptr;
+  CompactionDebugInfo mustCompactDebugInfo;
+  if (mustCompact || (opts.autoCompact && !mustntCompact)) {
+    // if {Compacted} is on we will raise a warning or error, we hope
+    // to give them good info on why this failed
+    cbdi = &mustCompactDebugInfo;
+  }
 
-    // encode native
-    enc.encodeInstruction<P>(ix, *inst, bits);
+  // encode native
+  enc.encodeInstruction(ix, *inst, bits);
 
-    if (mustCompact || opts.autoCompact && !mustntCompact) {
-        // attempt compaction
-        InstCompactor ic(enc);
-        auto cr = ic.tryToCompact<P>(&inst->getOpSpec(), *bits, bits, cbdi);
-        switch (cr) {
-        case CompactionResult::CR_MISS:
-        case CompactionResult::CR_NO_FORMAT:
-        {
-            std::stringstream ss;
-            ss << "unable to compact instruction with {Compact} option: ";
-            if (cr == CompactionResult::CR_NO_FORMAT) {
-                ss << "not a compactable format";
-            } else {
-                // "foo, bar, and baz all miss"
-                // "foo and bar miss"
-                size_t len = cbdi->fieldMisses.size();
-                for (size_t i = 0; i < len; i++) {
-                    const CompactedField *cIx = cbdi->fieldMisses[i];
-                    if (i > 0) {
-                        ss << ",";
-                    }
-                    if (i == len - 1 && len >= 3) {
-                        ss << " and ";
-                    } else {
-                        ss << " ";
-                    }
-                    uint64_t mappedValue = cbdi->fieldMapping[i];
-                    ss << "for index " << cIx->index.name << " required entry "
-                      "0x" << std::hex << mappedValue << ": ";
-                    // convert the field mapping value to separated form
-                    // e.g. 00`0110`...
-                    int bIx = (int)cIx->countNumBitsMapped();
-                    for (int fIx = (int)cIx->numMappings - 1;
-                        fIx >= 0;
-                        --fIx)
-                    {
-                        const Field *f = cIx->mappings[fIx];
-                        auto mVal = getBits(
-                            mappedValue, bIx - f->length, f->length);
-                        fmtBinaryDigits(ss, mVal, f->length);
-                        if (fIx > 0) {
-                            ss << "`";
-                        }
-                    }
-                    if (cIx->format) {
-                        ss << " " <<
-                            cIx->format(inst->getOp(), cbdi->fieldMapping[i]);
-                    }
-                }
-                if (len > 3) {
-                    ss << " all";
-                }
-                ss << (len == 1 ? " misses" : "miss");
-                // TODO: save the mappings and look for the closest entries
-                //   - save the uint64_t
-                //   - save a pointer to the table and table length
-                // e.g. encoded word 1011011
-                //      ====================
-                //      closest are  1011110    "r<8;8,1>"
-                //                       ^ ^
-                //              and  0011010    "r<4;4,1>"
-                //                   ^     ^
-            }
-            if (opts.explicitCompactMissIsWarning) {
-                enc.warningAt(inst->getLoc(), ss.str().c_str());
-            } else {
-                enc.errorAt(inst->getLoc(), ss.str().c_str());
-            }
-            break;
+  if (mustCompact || (opts.autoCompact && !mustntCompact)) {
+    // attempt compaction
+    InstCompactor ic(enc, enc.getModel());
+    MathFC mfc = inst->is(Op::MATH) ? inst->getMathFc() : MathFC::INVALID;
+
+    auto cr = ic.tryToCompact(&inst->getOpSpec(), mfc, *bits, bits, cbdi);
+    switch (cr) {
+    case CompactionResult::CR_MISS:
+    case CompactionResult::CR_NO_FORMAT: {
+      std::stringstream ss;
+      ss << "unable to compact instruction with {Compact} option: ";
+      if (cr == CompactionResult::CR_NO_FORMAT) {
+        ss << "not a compactable format";
+      } else {
+        // "foo, bar, and baz all miss"
+        // "foo and bar miss"
+        size_t len = cbdi->fieldMisses.size();
+        for (size_t i = 0; i < len; i++) {
+          const CompactionMapping *cIx = cbdi->fieldMisses[i];
+          if (i > 0) {
+            ss << ",";
+          }
+          if (i == len - 1 && len >= 3) {
+            ss << " and ";
+          } else {
+            ss << " ";
+          }
+          uint64_t mappedValue = cbdi->fieldMapping[i];
+          ss << "for index " << cIx->index.name << " lacks";
+          if (cIx->format) {
+            ss << " (";
+            ss << cIx->format(inst->getOp(), cbdi->fieldMapping[i]);
+            ss << "): ";
+          }
+          ss << "0x" << std::hex << mappedValue << ": ";
+          // convert the field mapping value to separated form
+          // e.g. 00`0110`...
+          // mapped fields are from high bits to low bits
+          cIx->emitBinary(ss, mappedValue);
         }
-        default: break; // CR_SUCCESS or CR_NO_COMPACT
-        }
-    } // not trying to compact
-
-    if (bits->isCompact()) {
-        return 8;
-    } else {
-        return 16;
+        // TODO: could emit the closest mappings if there's only
+        // a couple with a low enough hamming distance
+        // (see -Xdcmp for that logic)
+      }
+      if (opts.explicitCompactMissIsWarning) {
+        enc.warningAtT(inst->getLoc(), ss.str());
+      } else {
+        enc.errorAtT(inst->getLoc(), ss.str());
+      }
+      break;
     }
+    default:
+      break; // CR_SUCCESS or CR_NO_COMPACT
+    }
+  } // not trying to compact
+
+  if (bits->isCompact()) {
+    return 8;
+  } else {
+    return 16;
+  }
 }
 
-template <Platform P>
-struct SerialEncoder : BitProcessor
-{
-    const EncoderOpts     &opts;
-    uint8_t              *instBufBase = nullptr;
-    int                   instBufTotalBytes = 0; // valid number of bytes in the buffer to be returned
+struct SerialEncoder : BitProcessor {
+  const EncoderOpts &opts;
+  const Model &model;
+  uint8_t *instBufBase = nullptr;
+  int instBufTotalBytes =
+      0; // valid number of bytes in the buffer to be returned
 
-    InstEncoder           instEncoder;
-    std::vector<MInst*>   encodedInsts; // pointers into where each instruction starts
+  InstEncoder instEncoder;
+  std::vector<MInst *>
+      encodedInsts; // pointers into where each instruction starts
 
-    SerialEncoder(
-        ErrorHandler &errHandler,
-        const EncoderOpts &_opts)
-        : BitProcessor(errHandler), opts(_opts)
-        , instEncoder(_opts, *this)
-    {
+  SerialEncoder(ErrorHandler &errHandler, const EncoderOpts &_opts,
+                const Model &_model)
+      : BitProcessor(errHandler), opts(_opts), model(_model),
+        instEncoder(_opts, *this, _model) {}
+
+  void resolveBackpatches() {
+    // resolve backpatches
+    for (auto &bp : instEncoder.getBackpatches()) {
+      instEncoder.resolveBackpatch(bp, encodedInsts[bp.state.instIndex]);
     }
+  }
 
-    void resolveBackpatches()
-    {
-        // resolve backpatches
-        for (auto &bp : instEncoder.getBackpatches()) {
-            instEncoder.resolveBackpatch(bp, encodedInsts[bp.state.instIndex]);
-        }
-    }
-
-    void encodeKernel(Kernel &k)
-    {
-#ifndef DISABLE_ENCODER_EXCEPTIONS
-        try {
+  void encodeKernel(Kernel &k) {
+#ifndef IGA_DISABLE_ENCODER_EXCEPTIONS
+    try {
 #endif
-            instEncoder.getBackpatches().clear();
-            encodedInsts.clear();
-            encodedInsts.reserve(k.getInstructionCount());
+      instEncoder.getBackpatches().clear();
+      encodedInsts.clear();
+      encodedInsts.reserve(k.getInstructionCount());
 
-            // preallocate buffer to return
-            size_t allocLen = k.getInstructionCount() * UNCOMPACTED_SIZE;
-            if (allocLen == 0) // for empty kernel case, allocate something
-                allocLen = sizeof(MInst);
-            instBufBase = (uint8_t *)k.getMemManager().alloc(allocLen);
-            if (!instBufBase) {
-                fatalAt(0, "failed to allocate memory for kernel binary");
-                return;
-            }
+      // preallocate buffer to return
+      size_t allocLen = k.getInstructionCount() * UNCOMPACTED_SIZE;
+      if (allocLen == 0) // for empty kernel case, allocate something
+        allocLen = sizeof(MInst);
+      instBufBase = (uint8_t *)k.getMemManager().alloc(allocLen);
+      if (!instBufBase) {
+        fatalAtT(0, "failed to allocate memory for kernel binary");
+        return;
+      }
 
-            // walk through the instructions encoding each one at a time
-            uint8_t *instBufCurr = instBufBase;
-            int instIx = 0;
-            for (auto blk : k.getBlockList()) {
-                blk->setPC((PC)(instBufCurr - instBufBase));
-                for (auto i : blk->getInstList()) {
-                    encodedInsts.push_back((MInst *)instBufCurr);
-                    i->setPC((PC)(instBufCurr - instBufBase));
-                    size_t iLen = encodeInst<P>(
-                        instEncoder,
-                        opts,
-                        instIx++,
-                        i,
-                        (MInst *)instBufCurr);
-                    instBufCurr += iLen;
-                }
-            }
-            instBufTotalBytes = (int)(instBufCurr - instBufBase);
-
-            resolveBackpatches();
-#ifndef DISABLE_ENCODER_EXCEPTIONS
-        } catch (const iga::FatalError&) {
-            // error is already reported
+      // walk through the instructions encoding each one at a time
+      uint8_t *instBufCurr = instBufBase;
+      int instIx = 0;
+      for (auto blk : k.getBlockList()) {
+        blk->setPC((PC)(instBufCurr - instBufBase));
+        for (auto i : blk->getInstList()) {
+          encodedInsts.push_back((MInst *)instBufCurr);
+          i->setPC((PC)(instBufCurr - instBufBase));
+          size_t iLen =
+              encodeInst(instEncoder, opts, instIx++, i, (MInst *)instBufCurr);
+          instBufCurr += iLen;
         }
-#endif
+      }
+      instBufTotalBytes = (int)(instBufCurr - instBufBase);
+
+      resolveBackpatches();
+#ifndef IGA_DISABLE_ENCODER_EXCEPTIONS
+    } catch (const iga::FatalError &) {
+      // error is already reported
     }
+#endif
+  }
 };
 
-
-template <Platform P>
-static void EncodeSerial(
-    const EncoderOpts &opts,
-    ErrorHandler &eh,
-    Kernel &k,
-    void *&bits,
-    size_t &bitsLen)
-{
-    SerialEncoder<P> se(eh, opts);
-    se.encodeKernel(k);
-    if (!eh.hasErrors()) {
-        bits = se.instBufBase;
-        bitsLen = (size_t)se.instBufTotalBytes;
-    } else {
-        bits = nullptr;
-        bitsLen = 0;
-    }
+static void EncodeSerial(const Model &model, const EncoderOpts &opts,
+                         ErrorHandler &eh, Kernel &k, void *&bits,
+                         size_t &bitsLen) {
+  SerialEncoder se(eh, opts, model);
+  se.encodeKernel(k);
+  if (!eh.hasErrors()) {
+    bits = se.instBufBase;
+    bitsLen = (size_t)se.instBufTotalBytes;
+  } else {
+    bits = nullptr;
+    bitsLen = 0;
+  }
 }
 
 #if 0
@@ -344,7 +290,7 @@ static void EncodeParallel(
     volatile bool fatalError;
 
     EncoderWorker worker(model, opts, instQueue, fatalError);
-#ifndef DISABLE_ENCODER_EXCEPTIONS
+#ifndef IGA_DISABLE_ENCODER_EXCEPTIONS
     try {
 #endif
         // would start the threads here
@@ -353,7 +299,7 @@ static void EncodeParallel(
                 instQueue.emplace_back(i);
             }
         }
-#ifndef DISABLE_ENCODER_EXCEPTIONS
+#ifndef IGA_DISABLE_ENCODER_EXCEPTIONS
     } catch (const iga::FatalError&) {
         // error is already reported
     }
@@ -361,139 +307,87 @@ static void EncodeParallel(
 #endif
 }
 #endif
-bool iga::native::IsEncodeSupported(
-    const Model &m,
-    const EncoderOpts &opts)
-{
-    switch (m.platform)
-    {
-    case Platform::GEN10:
-    default:
-        break;
-    }
-    return false;
+bool iga::native::IsEncodeSupported(const Model &m, const EncoderOpts &) {
+  switch (m.platform) {
+  case Platform::FUTURE:
+  default:
+    break;
+  }
+  return false;
 }
 
-void iga::native::Encode(
-    const Model &model,
-    const EncoderOpts &opts,
-    ErrorHandler &eh,
-    Kernel &k,
-    void *&bits,
-    size_t &bitsLen)
-{
-    switch (model.platform)
-    {
-    case Platform::GEN10:
-    default:
-        IGA_ASSERT_FALSE("platform not supported; "
-            "caller should have checked via iga::native::IsEncodeSupported");
-    }
+void iga::native::Encode(const Model &model, const EncoderOpts &opts,
+                         ErrorHandler &eh, Kernel &k, void *&bits,
+                         size_t &bitsLen) {
+  IGA_ASSERT(IsEncodeSupported(model, opts),
+             "platform not supported; "
+             "caller should have checked via iga::native::IsEncodeSupported");
+  //
+  // EncodeParallel(model, opts, eh, k, bits, bitsLen);
+  EncodeSerial(model, opts, eh, k, bits, bitsLen);
 }
 
-
-
-bool iga::native::IsDecodeSupported(
-    const Model &m,
-    const DecoderOpts &opts)
-{
-    switch (m.platform)
-    {
-    case Platform::GEN10: break;
-    default: break;
-    }
-    return false;
+///////////////////////////////////////////////////////////////////////////////
+// decoding interfaces
+bool iga::native::IsDecodeSupported(const Model &m, const DecoderOpts &) {
+  switch (m.platform) {
+  case Platform::FUTURE:
+    break;
+  default:
+    break;
+  }
+  return false;
 }
 
-Kernel *iga::native::Decode(
-    const Model &m,
-    const DecoderOpts &dopts,
-    ErrorHandler &eh,
-    const void *bits,
-    size_t bitsLen)
-{
-    Kernel *k = nullptr;
-    switch (m.platform)
-    {
-    case Platform::GEN10:
-    default:
-        IGA_ASSERT_FALSE("invalid platform for decode; "
-            "caller should have checked via iga::native::IsDecodeSupported");
-    }
-
-/*
-    // if valid, the kernel k contains all the instructions in a single block
-    // if we are asked for symbolic labels, we do that here
-    if (k && !dopts.useNumericLabels) {
-        const BlockList &bl = k->getBlockList();
-        if (bl.empty()) {
-            return k; // empty kernel
-        }
-        IGA_ASSERT(bl.size() == 1, "expected only one block");
-
-        auto blockStarts = Block::inferBlocks(
-            eh,
-            bitsLen,
-            k->getMemManager(),
-            insts);
-        for (auto bitr : blockStarts) {
-            k->appendBlock(bitr.second);
-        }
-
-        delete k;
-        k = copy;
-    }
-*/
-
-    return k;
+Kernel *iga::native::Decode(const Model &m, const DecoderOpts &dopts,
+                            ErrorHandler &eh, const void *bits,
+                            size_t bitsLen) {
+  IGA_ASSERT(IsDecodeSupported(m, dopts),
+             "invalid platform for decode; "
+             "caller should have checked via iga::native::IsDecodeSupported");
+  eh.reportError(Loc(0), "feature unavailable");
+  return nullptr;
 }
 
-
-void iga::native::DecodeFields(
-    Loc loc,
-    const Model &m,
-    const void *bits,
-    FieldList &fields,
-    ErrorHandler &eh)
-{
-    switch (m.platform)
-    {
-    case Platform::GEN10:
-    default:
-        IGA_ASSERT_FALSE("invalid platform for decode; "
-            "caller should have checked via iga::native::IsDecodeSupported");
-    }
+void iga::native::DecodeFields(Loc loc, const Model &m, const void *bits,
+                               FragmentList &fields, ErrorHandler &eh) {
+  DecoderOpts dopts;
+  IGA_ASSERT(IsDecodeSupported(m, dopts),
+             "invalid platform for decode; "
+             "caller should have checked via iga::native::IsDecodeSupported");
+  //
+  eh.reportError(loc, "feature unavailable");
 }
 
-CompactionResult iga::native::DebugCompaction(
-    const Model &m,
-    const void *inputBits,
-    void *compactedOutput, // optional
-    CompactionDebugInfo &info)
-{
-    MInst *mi = (MInst *)inputBits;
-    if (mi->isCompact()) {
-        // already compact, no need to try and compact it
-        // do copy it out though
-        if (compactedOutput) {
-            memcpy(compactedOutput, inputBits, 8);
-        }
-        return CompactionResult::CR_SUCCESS;
-    }
+CompactionResult iga::native::DebugCompaction(const Model &m,
+                                              const void *inputBits,
+                                              void *compactedOutput, // optional
+                                              CompactionDebugInfo &info) {
+  DecoderOpts dopts;
+  IGA_ASSERT(IsDecodeSupported(m, dopts),
+             "invalid platform for decode; "
+             "caller should have checked via iga::native::IsDecodeSupported");
 
-    OpSpecMissInfo missInfo;
-    const OpSpec &os = m.lookupOpSpecFromBits(inputBits, missInfo);
-    if (!os.isValid()) {
-        return CompactionResult::CR_NO_FORMAT;
+  MInst *mi = (MInst *)inputBits;
+  if (mi->isCompact()) {
+    // already compact, no need to try and compact it
+    // do copy it out though
+    if (compactedOutput) {
+      memcpy(compactedOutput, inputBits, 8);
     }
+    return CompactionResult::CR_SUCCESS;
+  }
 
-    switch (m.platform)
-    {
-    case Platform::GEN10:
-    default:
-        IGA_ASSERT_FALSE("invalid platform for decode; "
-            "caller should have checked via iga::native::IsDecodeSupported");
-    }
+  OpSpecMissInfo missInfo;
+  const OpSpec &os = m.lookupOpSpecFromBits(inputBits, missInfo);
+  if (!os.isValid()) {
     return CompactionResult::CR_NO_FORMAT;
+  }
+  ErrorHandler eh;
+  BitProcessor bp(eh);
+  InstCompactor ic(bp, m);
+  MInst dummyOutput;
+  MInst *outputBits =
+      compactedOutput == nullptr ? &dummyOutput : (MInst *)compactedOutput;
+  return ic.tryToCompact(&os, *mi, outputBits, &info);
 }
-

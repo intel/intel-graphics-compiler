@@ -1,4 +1,14 @@
-cmake_minimum_required(VERSION 3.2.0 FATAL_ERROR)
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2019-2021 Intel Corporation
+#
+# SPDX-License-Identifier: MIT
+#
+#============================ end_copyright_notice =============================
+
+cmake_minimum_required(VERSION 3.25.1 FATAL_ERROR)
+
+project(IGC)
 
 add_subdirectory(IGC)
 

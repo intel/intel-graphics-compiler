@@ -1,261 +1,155 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2025 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
-
-#include "visa_igc_common_header.h"
 #include "common.h"
 #include "G4_Opcode.h"
+#include "IGC/common/StringMacros.hpp"
+#include "PlatformInfo.h"
+#include "visa_igc_common_header.h"
 #include <cctype>
+#include <vector>
 
-//for exception handling
-//FIXME: potentially not thread safe, but should be ok since it's debugging code
-std::stringstream errorMsgs;
+using namespace vISA;
+const PlatformInfo PlatformInfo::ALL_PLATFORMS[] = {
+    PlatformInfo(GENX_BDW, PlatformGen::GEN8, 3, 32, "BDW", "GEN8"),
+    PlatformInfo(GENX_CHV, PlatformGen::GEN8, 4, 32, "CHV", "GEN8LP"),
+    PlatformInfo(GENX_ICLLP, PlatformGen::GEN11, 10, 32, "ICLLP", "ICL",
+                 "GEN11", "GEN11LP"),
+    PlatformInfo(GENX_TGLLP, PlatformGen::XE, 12, 32, "TGLLP", "DG1", "GEN12LP",
+                 "ADL"),
+    PlatformInfo(Xe_XeHPSDV, PlatformGen::XE, 11, 32, "XeHP_SDV"),
+    PlatformInfo(Xe_DG2, PlatformGen::XE, 13, 32, "DG2"),
+    PlatformInfo(Xe_MTL, PlatformGen::XE, 13, 32, "MTL"),
+    PlatformInfo(Xe_ARL, PlatformGen::XE, 13, 32, "ARL"),
+    PlatformInfo(Xe_PVC, PlatformGen::XE, 14, 64, "PVC"),
+    PlatformInfo(Xe_PVCXT, PlatformGen::XE, 15, 64, "PVCXT"),
+    PlatformInfo(Xe2, PlatformGen::XE2, 18, 64, "XE2",
+                 "LNL"),
+    PlatformInfo(Xe3, PlatformGen::XE3, 19, 64, "XE3", "PTL"),
+    PlatformInfo(Xe3P_CRI, PlatformGen::XE3, 21, 64, "XE3P_CRI", "CRI"),
+    PlatformInfo(Xe3P_Graphics, PlatformGen::XE3, 22, 64,
+                 "NVL"),
+}; // ALL_PLATFORMS
 
-static _THREAD TARGET_PLATFORM visaPlatform;
-
-// This is initialized in createBuilder and set once in SetStepping
-static _THREAD Stepping stepping;
-
-// We do not have a string for NONE
-const char* platformString[ALL] =
-{
-    "BDW",
-    "CHV",
-    "SKL",
-    "BXT",
-    "CNL",
-    "ICL",
-    "ICLLP",
-};
-
-#define CM_SUCCESS                                  0
-#define CM_FAILURE                                  -1
-
-int SetPlatform( const char * str ) {
-
-    std::string platform(str);
-
-    int retVal = CM_FAILURE;
-    if (platform == "BDW" || platform == "gen8")
-    {
-        visaPlatform = GENX_BDW;
-        retVal = CM_SUCCESS;
-    }
-    else if (platform == "CHV" || platform == "gen8lp")
-    {
-        visaPlatform = GENX_CHV;
-        retVal = CM_SUCCESS;
-    }
-    else if (platform == "SKL" || platform == "gen9")
-    {
-        visaPlatform = GENX_SKL;
-        retVal = CM_SUCCESS;
-    }
-    else if (platform == "BXT" || platform == "gen9lp")
-    {
-        visaPlatform = GENX_BXT;
-        retVal = CM_SUCCESS;
-    }
-    else if (platform == "CNL" || platform == "gen10")
-    {
-        visaPlatform = GENX_CNL;
-        retVal = CM_SUCCESS;
-    }
-    else if (platform == "ICL" || platform == "gen11")
-    {
-        visaPlatform = GENX_ICL;
-        retVal = CM_SUCCESS;
-    }
-    else if (platform == "ICLLP" || platform == "gen11lp")
-    {
-        visaPlatform = GENX_ICLLP;
-        retVal = CM_SUCCESS;
-    }
-    else if (platform == "TGLLP" || platform == "gen12lp")
-    {
-        visaPlatform = GENX_TGLLP;
-        retVal = CM_SUCCESS;
-    }
-
-    return retVal;
+const PlatformInfo *PlatformInfo::LookupPlatformInfo(TARGET_PLATFORM p) {
+  for (const auto &pi : ALL_PLATFORMS) {
+    if (pi.platform == p)
+      return &pi;
+  }
+  return nullptr;
 }
 
-// same as previous version, except that we already have the enum value
-int SetVisaPlatform( TARGET_PLATFORM vPlatform ) {
+TARGET_PLATFORM PlatformInfo::getVisaPlatformFromStr(const char *str) {
+  auto toUpperStr = [](const char *str) {
+    std::string upper;
+    while (*str)
+      upper += (char)toupper(*str++);
+    return upper;
+  };
 
-    assert(vPlatform >= GENX_BDW && "unsupported platform");
-    visaPlatform = vPlatform;
-
-    return CM_SUCCESS;
-}
-
-TARGET_PLATFORM getGenxPlatform( void )
-{
-    return visaPlatform;
-}
-
-PlatformGen getPlatformGeneration(TARGET_PLATFORM platform)
-{
-    switch (platform)
-    {
-    case GENX_BDW:
-    case GENX_CHV:
-        return PlatformGen::GEN8;
-    case GENX_SKL:
-    case GENX_BXT:
-        return PlatformGen::GEN9;
-    case GENX_CNL:
-        return PlatformGen::GEN10;
-    case GENX_ICL:
-    case GENX_ICLLP:
-        return PlatformGen::GEN11;
-    case GENX_TGLLP:
-        return PlatformGen::GEN12;
-    default:
-        assert(false && "unsupported platform");
-        return PlatformGen::GEN_UNKNOWN;
+  std::string upperStr = toUpperStr(str);
+  auto platform = GENX_NONE;
+  for (const auto &pi : ALL_PLATFORMS) {
+    const char *const *syms = &pi.symbols[0];
+    while (*syms) {
+      if (upperStr == toUpperStr(*syms)) {
+        platform = pi.platform;
+        break;
+      }
+      syms++;
     }
+    if (platform != GENX_NONE)
+      break;
+  }
+  return platform;
 }
 
-unsigned char getGRFSize()
-{
-    unsigned int size = 32;
-
-
-    return size;
+PlatformGen PlatformInfo::getPlatformGeneration(TARGET_PLATFORM platform) {
+  if (const auto *pi = LookupPlatformInfo(platform)) {
+    return pi->family;
+  } else {
+    vISA_ASSERT_UNREACHABLE("invalid platform");
+    return PlatformGen::GEN_UNKNOWN;
+  }
 }
 
-// The encoding of gen platform defined in vISA spec:
-// 3 BDW
-// 4 CHV
-// 5 SKL
-// 6 BXT
-// 7 CNL
-// 8 ICL
-// 10 ICLLP
+const char *PlatformInfo::kUnknownPlatformStr = "???";
+
+const char *PlatformInfo::getGenxPlatformString() const {
+  return symbols[0] ? symbols[0] : kUnknownPlatformStr;
+}
+
+const char *PlatformInfo::getGenxPlatformString(TARGET_PLATFORM platform) {
+  if (const auto *pi = LookupPlatformInfo(platform)) {
+    return pi->getGenxPlatformString();
+  } else {
+    return kUnknownPlatformStr;
+  }
+}
+
+// returns an array of all supported platforms
+const TARGET_PLATFORM *PlatformInfo::getGenxAllPlatforms(int *num) {
+  const static int N_PLATFORMS =
+      sizeof(ALL_PLATFORMS) / sizeof(ALL_PLATFORMS[0]);
+  static TARGET_PLATFORM s_platforms[N_PLATFORMS];
+  int i = 0;
+  for (const auto &pi : ALL_PLATFORMS) {
+    s_platforms[i++] = pi.platform;
+  }
+  *num = N_PLATFORMS;
+  return s_platforms;
+}
+
+// returns nullptr terminated string for a platform
+const char *const *PlatformInfo::getGenxPlatformStrings(TARGET_PLATFORM p) {
+  if (const auto *pi = LookupPlatformInfo(p)) {
+    return pi->symbols;
+  } else {
+    vISA_ASSERT_UNREACHABLE("invalid platform");
+    return nullptr;
+  }
+}
+
+// The encoding of gen platform defined in vISA spec
 // Note that encoding is not linearized.
-int getGenxPlatformEncoding()
-{
-    switch (getGenxPlatform())
-    {
-    case GENX_BDW:
-        return 3;
-    case GENX_CHV:
-        return 4;
-    case GENX_SKL:
-        return 5;
-    case GENX_BXT:
-        return 6;
-    case GENX_CNL:
-        return 7;
-    case GENX_ICL:
-        return 8;
-    case GENX_ICLLP:
-        return 10;
-    case GENX_TGLLP:
-        return 12;
-    default:
-        assert(false && "unsupported platform");
-        return -1;
-    }
+int PlatformInfo::getGenxPlatformEncoding(TARGET_PLATFORM platform) {
+  if (const auto *pi = LookupPlatformInfo(platform)) {
+    return pi->encoding;
+  } else {
+    vISA_ASSERT_UNREACHABLE("invalid platform");
+    return -1;
+  }
 }
 
-void InitStepping()
-{
-    stepping = Step_none;
+#if !defined(NDEBUG) && !defined(DLL_MODE)
+namespace vISA {
+bool DebugFlag = false;
+bool DebugAllFlag = false;
+
+// This should set by each pass via setCurrentDebugPass()
+static const char *CurrentDebugPass = nullptr;
+// This is set when processing the vISA "-debug-only" option.
+static std::vector<std::string> PassesToDebug;
+
+void setCurrentDebugPass(const char *Name) { CurrentDebugPass = Name; }
+
+void addPassToDebug(std::string Name) { PassesToDebug.push_back(Name); }
+
+bool isCurrentDebugPass() {
+  if (DebugAllFlag)
+    return true;
+  if (!CurrentDebugPass)
+    return false;
+  for (auto &pass : PassesToDebug) {
+    if (pass.compare(CurrentDebugPass) == 0)
+      return true;
+  }
+  return false;
 }
-
-int SetStepping( const char * str ) {
-
-    int retVal = CM_SUCCESS;
-    char upperchar = (char)std::toupper(*str);
-
-    switch( upperchar )
-    {
-    case 'A':
-        stepping = Step_A;
-        break;
-    case 'B':
-        stepping = Step_B;
-        break;
-    case 'C':
-        stepping = Step_C;
-        break;
-    case 'D':
-        stepping = Step_D;
-        break;
-    case 'E':
-        stepping = Step_E;
-        break;
-    case 'F':
-        stepping = Step_F;
-        break;
-    default:
-        // err msg?
-        break;
-    }
-    return retVal;
-}
-
-Stepping GetStepping( void )
-{
-    return stepping;
-}
-
-const char * GetSteppingString(void)
-{
-    static const char* steppingName[Step_none + 1] =
-    {
-        "A",
-        "B",
-        "C",
-        "D",
-        "E",
-        "F",
-        "none"
-    };
-
-    return steppingName[stepping];
-}
-G4_Type_Info G4_Type_Table[Type_UNDEF+1] = {
-    {Type_UD, 32, 4, 0xF, "ud"},
-    {Type_D, 32, 4, 0xF, "d"},
-    {Type_UW, 16, 2, 0x3, "uw"},
-    {Type_W, 16, 2, 0x3, "w"},
-    {Type_UB, 8, 1, 0x1, "ub"},
-    {Type_B, 8, 1, 0x1, "b"},
-    {Type_F, 32, 4, 0xF, "f"},
-    {Type_VF, 32, 4, 0xF, "vf"}, //handle as F?
-    {Type_V, 32, 4, 0xF, "v"},  //handle as D?
-    {Type_DF, 64, 8, 0xFF, "df"},
-    {Type_BOOL, 1, 2, 0x1, "bool"}, // TODO: how to decide 1 bit here?
-    {Type_UV, 32, 4, 0xF, "uv"},
-    {Type_Q, 64, 8, 0xFF, "q"},
-    {Type_UQ, 64, 8, 0xFF, "uq"},
-    {Type_HF, 16, 2, 0x3, "hf"},
-    {Type_NF, 64, 8, 0xFF, "nf"},
-    {Type_UNDEF, 0, 0, 0x0, "none"}
-};
-
+} // namespace vISA
+#endif // NDEBUG

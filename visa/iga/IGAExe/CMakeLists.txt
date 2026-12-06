@@ -1,3 +1,11 @@
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2019-2021 Intel Corporation
+#
+# SPDX-License-Identifier: MIT
+#
+#============================ end_copyright_notice =============================
+
 project(IGA_EXE)
 
 if (LINK_AS_STATIC_LIB)
@@ -13,15 +21,13 @@ set(IGA_EXE_CPP
   ${CMAKE_CURRENT_SOURCE_DIR}/decode_message.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/iga_main.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/list_ops.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/main.cpp
-)
+  ${CMAKE_CURRENT_SOURCE_DIR}/main.cpp)
 
 set(IGA_EXE_HPP
   ${CMAKE_CURRENT_SOURCE_DIR}/fatal.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/iga_main.hpp
   ${CMAKE_CURRENT_SOURCE_DIR}/io.hpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/opts.hpp
-)
+  ${CMAKE_CURRENT_SOURCE_DIR}/opts.hpp)
 
 source_group("HeaderFiles" FILES ${IGA_EXE_HPP})
 source_group("SourceFiles" FILES ${IGA_EXE_CPP})
@@ -30,6 +36,19 @@ set(IGA_EXE_DEFINITIONS _CONSOLE _LIB ${GED_BRANCH})
 
 if(MSVC)
   add_compile_options(/EHsc)
+
+  # unhandled enum case not handled in switch (from comp/igc I believe)
+  add_compile_options(/w14062)
+  # add_compile_options(/w14100) # unreferenced parameter. Enable caused Release build failure
+  add_compile_options(/w14189) # unreachable code
+  add_compile_options(/w14244) # implicit narrowing
+  add_compile_options(/w14245) # signed/unsigned conversion
+  add_compile_options(/w14389) # signed/unsigned compare
+  # add_compile_options(/w14456) # var name shadows outer scope var
+  # add_compile_options(/w14458) # var name shadows field
+  add_compile_options(/w14505) # unreferenced local function (static)
+
+  add_compile_options(/WX)
 else(MSVC)
   add_compile_options(-fexceptions)
 endif(MSVC)
@@ -88,26 +107,12 @@ if(IGC_BUILD)
     bs_set_wdk(IGA_EXE)
     add_custom_command( TARGET IGA_EXE
                         POST_BUILD
+                        COMMAND "${CMAKE_COMMAND}" -E make_directory $<TARGET_FILE_DIR:IGA_DLL>
                         COMMAND "${CMAKE_COMMAND}" -E copy $<TARGET_FILE:IGA_EXE> $<TARGET_FILE_DIR:IGA_DLL>
                         COMMAND "${CMAKE_COMMAND}" -E copy $<TARGET_PDB_FILE:IGA_EXE> $<TARGET_FILE_DIR:IGA_DLL>
     )
-    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "")
-    set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "")
-
-    if(CMAKE_SIZEOF_VOID_P EQUAL 8) # Only copy 64 build
-        install(TARGETS IGA_EXE RUNTIME
-                DESTINATION ../Test_Tools/Release/x64/Standalones          CONFIGURATIONS Release)
-        install(TARGETS IGA_EXE RUNTIME
-                DESTINATION ../Test_Tools/Release-Internal/x64/Standalones CONFIGURATIONS ReleaseInternal)
-        install(TARGETS IGA_EXE RUNTIME
-                DESTINATION ../Test_Tools/Debug/x64/Standalones            CONFIGURATIONS Debug)
-        # Only copy pdb for Debug mode
-        install(FILES $<TARGET_PDB_FILE:IGA_EXE>
-                DESTINATION ../Test_Tools/Debug/x64/Standalones            CONFIGURATIONS Debug)
-    endif(CMAKE_SIZEOF_VOID_P EQUAL 8)
-
   elseif (UNIX)
-    install(TARGETS IGA_EXE RUNTIME DESTINATION ${CMAKE_INSTALL_FULL_BINDIR} COMPONENT igc-media)
+    install(TARGETS IGA_EXE RUNTIME DESTINATION ${CMAKE_INSTALL_FULL_BINDIR} COMPONENT igc-core-devel)
   endif (MSVC)
 else()
     INSTALL(TARGETS IGA_EXE
@@ -118,18 +123,23 @@ else()
 endif(IGC_BUILD)
 
 # Set release build specific defines
-set_target_properties( IGA_EXE PROPERTIES
+set_target_properties(IGA_EXE PROPERTIES
     OUTPUT_NAME                                "iga${TARGET_MODIFIER}"
     COMPILE_DEFINITIONS                        "${IGA_EXE_DEFINITIONS}"
-    PDB_NAME                                   "iga_exe"
+    PDB_NAME                                   "iga${TARGET_MODIFIER}_exe"
     LINK_FLAGS                                 "${IGA_EXE_LINK_FLAGS}"
+    FOLDER                                     "Tools/IGAProjs"
   )
 
-include_directories("../IGALibrary")
+target_include_directories(IGA_EXE PUBLIC "../IGALibrary" "../include")
 
 if(NOT WIN32)
   set_target_properties(IGA_EXE PROPERTIES PREFIX "")
-  target_link_libraries(IGA_EXE PUBLIC IGA_SLIB "-lrt")
+  target_link_libraries(IGA_EXE PUBLIC IGA_SLIB)
+  if(NOT ANDROID)
+    target_link_libraries(IGA_EXE PUBLIC "-lrt")
+  endif()
 else()
   target_link_libraries(IGA_EXE PUBLIC IGA_SLIB)
 endif()
+

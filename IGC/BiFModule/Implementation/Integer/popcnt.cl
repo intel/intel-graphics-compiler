@@ -1,40 +1,20 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
-
-#include "../include/BiF_Definitions.cl"
+#include "../include/BiF_Definitions.h"
 #include "../../Headers/spirv.h"
 
-
-INLINE ulong __builtin_spirv_OpenCL_popcount_i64( ulong x )
-{
-    uint2 v = as_uint2( x );
-    return __builtin_spirv_OpenCL_popcount_i32( v.x ) + __builtin_spirv_OpenCL_popcount_i32( v.y );
+INLINE long __attribute__((overloadable)) __spirv_ocl_popcount(long x) {
+  int2 v = as_int2(x);
+  return __spirv_ocl_popcount(v.x) + __spirv_ocl_popcount(v.y);
 }
 
-GENERATE_VECTOR_FUNCTIONS_1ARG( __builtin_spirv_OpenCL_popcount, uchar, uchar, i8 )
-GENERATE_VECTOR_FUNCTIONS_1ARG( __builtin_spirv_OpenCL_popcount, ushort, ushort, i16 )
-GENERATE_VECTOR_FUNCTIONS_1ARG( __builtin_spirv_OpenCL_popcount, uint, uint, i32 )
-GENERATE_VECTOR_FUNCTIONS_1ARG( __builtin_spirv_OpenCL_popcount, ulong, ulong, i64 )
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1ARGS(popcount, char, char, i8)
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1ARGS(popcount, short, short, i16)
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1ARGS(popcount, int, int, i32)
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1ARGS(popcount, long, long, i64)

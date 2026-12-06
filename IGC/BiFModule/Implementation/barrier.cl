@@ -1,193 +1,237 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+#include "../Languages/OpenCL/IBiF_SPIRV_Utils.h"
+#include "include/atomic_work_item_fence.h"
 
 // Barrier Instructions
 
-static void __intel_atomic_work_item_fence( Scope_t Memory, uint Semantics )
-{
-    bool fence = Semantics & ( Acquire | Release | AcquireRelease | SequentiallyConsistent );
+void __intel_workgroup_barrier(int Memory, int Semantics) {
+  __intel_atomic_work_item_fence(Memory, Semantics);
+  __builtin_IB_thread_group_barrier();
+}
 
-    bool invalidateL1 = Semantics & ( Acquire | AcquireRelease | SequentiallyConsistent );
+void __attribute__((overloadable)) __spirv_ControlBarrier(int Execution, int Memory, int Semantics) {
+  if (Execution == Device) {
+    global_barrier();
+  } else if (Execution == Subgroup) {
+    // nothing will be emited but we need to prevent optimization splitting control flow
+    __builtin_IB_sub_group_barrier();
+  } else if (Execution == Region) {
+    region_barrier(0);
+  } else if (Execution <= Workgroup) {
+    __intel_workgroup_barrier(Memory, Semantics);
+  }
+}
 
-    // We always need to 'fence' image memory (aka, flush caches, drain pipelines)
-    fence |= ( Semantics & ImageMemory );
+__global volatile uchar *__builtin_IB_get_sync_buffer();
 
-    if( fence )
-    {
-        if( Semantics & ImageMemory )
-        {
-            // An image fence requires a fence with R/W invalidate (L3 flush) + a flush
-            // of the sampler cache,
-            // ImageMemory | WorkgroupMemory should count as global!
-            __builtin_IB_memfence(true, true, false, false, false, true, invalidateL1);
-            __builtin_IB_flush_sampler_cache();
-        }
-        else if( Semantics & ( CrossWorkgroupMemory | WorkgroupMemory ) )
-        {
-            // A global/local opencl fence requires a hardware fence,
-            // but no L3 flush needed.
-            // We let the code generation decide whether we can elide local fences or not,
-            // so we need to pass the CLK_GLOBAL flag forward
-            __builtin_IB_memfence(true, false, false, false, false, Semantics & CrossWorkgroupMemory, invalidateL1);
-        }
+bool __attribute__((overloadable)) __attribute__((const)) __spirv_BuiltInDeviceBarrierValidINTEL() {
+  // The sync buffer is set to null if the device barrier isn't valid.
+  return __builtin_IB_get_sync_buffer();
+}
+
+void __attribute__((overloadable)) __spirv_SubRegionControlBarrierINTEL(int SubRegionSize, int Memory, int Semantics) {
+  region_barrier(SubRegionSize);
+}
+
+void __attribute__((overloadable)) __spirv_ControlBarrierArriveINTEL(int Execution, int Memory, int Semantics) {
+  if (Execution == Workgroup) {
+    __intel_atomic_work_item_fence(Memory, Semantics);
+    __builtin_IB_thread_group_barrier_signal();
+  }
+}
+
+void __attribute__((overloadable)) __spirv_ControlBarrierWaitINTEL(int Execution, int Memory, int Semantics) {
+  if (Execution == Workgroup) {
+    __intel_atomic_work_item_fence(Memory, Semantics);
+    __builtin_IB_thread_group_barrier_wait();
+  }
+}
+
+bool __intel_is_first_work_group_item(void);
+uint __intel_get_local_linear_id(void);
+uint __intel_get_global_linear_id(void);
+uint __intel_get_local_size(void);
+
+// Poll syncVar bypassing L1 to observe arrivals without invalidating L1 each spin.
+// _se_ prevents hoisting; surrounding workgroup barriers provide memory ordering.
+static INLINE void __global_barrier_wait(const __global uint *syncVar) {
+  if (BIF_FLAG_CTRL_GET(RenderFamily) >= IGFX_XE3P_CORE) {
+    // On Xe3P, L1UC_L3C is L2-cached; continuous L2-cached polling can starve another
+    // group's entry fence. Bypass L2 periodically to break the stall without paying it every spin.
+    const uint L2BypassPollInterval = 1024;
+    for (uint Spins = 1; __builtin_IB_lsc_load_se_global_uint(syncVar, 0, LSC_LDCC_L1UC_L3C) != 0; ++Spins) {
+      if (Spins % L2BypassPollInterval == 0 &&
+          __builtin_IB_lsc_load_se_global_uint(syncVar, 0, LSC_LDCC_L1UC_L2UC_L3C) == 0) {
+        break;
+      }
     }
+    return;
+  }
+
+  while (__builtin_IB_lsc_load_se_global_uint(syncVar, 0, LSC_LDCC_L1UC_L3C) != 0) {
+  }
 }
 
-void __builtin_spirv_OpControlBarrier_i32_i32_i32(Scope_t Execution, Scope_t Memory, uint Semantics)
-{
-    __intel_atomic_work_item_fence( Memory, Semantics );
+// Implementation of global_barrier using atomic instructions.
+// First two integers in the sync buffer are used for global synchronization, they are used interchangeably:
+// first call to global_barrier() will use syncBuffer + 0, second call will use syncBuffer + 1, third call will use
+// syncBuffer + 0 again, etc. This is to prevent a race condition, where one of the workgroups returned from the barrier
+// and some other still wait for the value of the synchronization variable.
+void __global_barrier_atomic() {
+  __intel_workgroup_barrier(Device, AcquireRelease | CrossWorkgroupMemory);
 
-    if( Execution <= Workgroup )
-    {
-        __builtin_IB_thread_group_barrier();
-    }
-    else  if( Execution == Subgroup )
-    {
-        // nothing will be emited but we need to prevent optimization spliting control flow
-        __builtin_IB_sub_group_barrier();
-    }
-}
+  bool firstThreadPerWg = (__builtin_IB_get_local_id_x() == 0) && (__builtin_IB_get_local_id_y() == 0) &&
+                          (__builtin_IB_get_local_id_z() == 0);
+  size_t numGroups = __builtin_IB_get_num_groups(0) * __builtin_IB_get_num_groups(1) * __builtin_IB_get_num_groups(2);
 
-void __builtin_spirv_OpMemoryBarrier_i32_i32(Scope_t Memory, uint Semantics)
-{
-    __intel_atomic_work_item_fence( Memory, Semantics );
-}
+  __global volatile int *syncBuffer = (__global volatile int *)__builtin_IB_get_sync_buffer();
+  __global volatile int *offsetVar = syncBuffer + 2;
 
+  if (firstThreadPerWg) {
+    int offset = atomic_or(offsetVar, 0);
+    __global volatile int *syncVar = syncBuffer + offset;
 
-// Named Barrier
-
-void __intel_getInitializedNamedBarrierArray(local uint* id)
-{
-    *id = 0;
-    __builtin_spirv_OpControlBarrier_i32_i32_i32( Workgroup, 0, SequentiallyConsistent | WorkgroupMemory );
-}
-
-bool __intel_is_first_work_group_item( void );
-
-local __namedBarrier* __builtin_spirv_OpNamedBarrierInitialize_i32_p3__namedBarrier_p3i32(int SubGroupCount, local __namedBarrier* nb_array, local uint* id)
-{
-    local __namedBarrier* NB = &nb_array[*id];
-    NB->count = SubGroupCount;
-    NB->orig_count = SubGroupCount;
-    NB->inc = 0;
-    __builtin_spirv_OpControlBarrier_i32_i32_i32( Workgroup, 0, SequentiallyConsistent | WorkgroupMemory );
-    if (__intel_is_first_work_group_item())
-    {
-        (*id)++;
-    }
-    __builtin_spirv_OpControlBarrier_i32_i32_i32( Workgroup, 0, SequentiallyConsistent | WorkgroupMemory );
-    return NB;
-}
-
-
-static INLINE OVERLOADABLE
-uint AtomicCompareExchange(local uint *Pointer, uint Scope, uint Equal, uint Unequal, uint Value, uint Comparator)
-{
-    return __builtin_spirv_OpAtomicCompareExchange_p3i32_i32_i32_i32_i32_i32((volatile local uint*)Pointer, Scope, Equal, Unequal, Value, Comparator);
-}
-
-static INLINE
-uint SubgroupLocalId()
-{
-    return __builtin_spirv_BuiltInSubgroupLocalInvocationId();
-}
-
-static INLINE OVERLOADABLE
-uint AtomicLoad(local uint *Pointer, uint Scope, uint Semantics)
-{
-    return __builtin_spirv_OpAtomicLoad_p3i32_i32_i32((volatile local uint*)Pointer, Scope, Semantics);
-}
-
-static INLINE OVERLOADABLE
-void AtomicStore(local uint *Pointer, uint Scope, uint Semantics, uint Value)
-{
-    __builtin_spirv_OpAtomicStore_p3i32_i32_i32_i32((volatile local uint*)Pointer, Scope, Semantics, Value);
-}
-
-static INLINE OVERLOADABLE
-uint AtomicInc(local uint *Pointer, uint Scope, uint Semantics)
-{
-    return __builtin_spirv_OpAtomicIIncrement_p3i32_i32_i32((volatile local uint*)Pointer, Scope, Semantics);
-}
-
-static INLINE
-uint Broadcast(uint Execution, uint Value, uint3 LocalId)
-{
-    return __builtin_spirv_OpGroupBroadcast_i32_i32_v3i32(Execution, Value, LocalId);
-}
-
-static INLINE OVERLOADABLE
-uint SubgroupAtomicCompareExchange(local uint *Pointer, uint Scope, uint Equal, uint Unequal, uint Value, uint Comparator)
-{
-    uint result = 0;
-    if (SubgroupLocalId() == 0)
-        result = AtomicCompareExchange((volatile local uint*)Pointer, Scope, Equal, Unequal, Value, Comparator);
-    result = Broadcast(Subgroup, result, (uint3)0);
-    return result;
-}
-
-static INLINE OVERLOADABLE
-uint SubgroupAtomicInc(local uint *Pointer, uint Scope, uint Semantics)
-{
-    uint result = 0;
-    if (SubgroupLocalId() == 0)
-        result = AtomicInc((volatile local uint*)Pointer, Scope, Semantics);
-    result = Broadcast(Subgroup, result, (uint3)0);
-    return result;
-}
-
-static void MemoryBarrier(Scope_t Memory, uint Semantics)
-{
-    __builtin_spirv_OpMemoryBarrier_i32_i32(Memory, Semantics);
-}
-
-void __builtin_spirv_OpMemoryNamedBarrier_p3__namedBarrier_i32_i32(local __namedBarrier* NB,Scope_t Memory, uint Semantics)
-{
-    const uint AtomSema = SequentiallyConsistent | WorkgroupMemory;
-    while (1)
-    {
-        const uint cnt = AtomicLoad(&NB->count, Workgroup, AtomSema);
-        if (cnt > 0)
-        {
-            uint before = SubgroupAtomicCompareExchange(&NB->count, Workgroup, AtomSema, AtomSema, cnt - 1, cnt);
-            if (before == cnt)
-            {
-                break;
-            }
-        }
+    if (__intel_get_global_linear_id() == 0) {
+      atomic_sub(syncVar, numGroups - 1);
+    } else {
+      atomic_inc(syncVar);
     }
 
-    while(AtomicLoad(&NB->count, Workgroup, AtomSema) > 0);
-    MemoryBarrier(Memory, Semantics);
-    uint inc = SubgroupAtomicInc(&NB->inc, Workgroup, AtomSema);
-    if(inc == ((NB->orig_count) - 1))
-    {
-        AtomicStore(&NB->inc, Workgroup, AtomSema, 0);
-        AtomicStore(&NB->count, Workgroup, AtomSema, NB->orig_count);
+    __global_barrier_wait((const __global uint *)syncVar);
+
+    if (offset) {
+      atomic_and(offsetVar, 0);
+    } else {
+      atomic_or(offsetVar, 1);
     }
+  }
+
+  __intel_workgroup_barrier(Device, AcquireRelease | CrossWorkgroupMemory);
 }
 
+// Implementation of global_barrier without using atomic instructions except for fences.
+void __global_barrier_nonatomic() {
+  // Make sure each WKG item hit the barrier.
+  __intel_workgroup_barrier(Device, AcquireRelease | CrossWorkgroupMemory);
 
+  __global volatile uchar *syncBuffer = __builtin_IB_get_sync_buffer();
+  bool firstThreadPerWg = __intel_is_first_work_group_item();
+  uint groupLinearId =
+      (__builtin_IB_get_group_id(2) * __builtin_IB_get_num_groups(1) * __builtin_IB_get_num_groups(0)) +
+      (__builtin_IB_get_group_id(1) * __builtin_IB_get_num_groups(0)) + __builtin_IB_get_group_id(0);
+
+  // Now first thread of each wkg writes to designated place in syncBuffer
+  if (firstThreadPerWg) {
+    syncBuffer[groupLinearId] = 1;
+    atomic_work_item_fence(CLK_GLOBAL_MEM_FENCE, memory_order_release,
+                           memory_scope_device); // == write_mem_fence(CLK_GLOBAL_MEM_FENCE);
+  }
+
+  uint numGroups = __builtin_IB_get_num_groups(0) * __builtin_IB_get_num_groups(1) * __builtin_IB_get_num_groups(2);
+  // Higher wkg ids tend to not have work to do in all cases, therefore I choose last wkg to wait for the others, as it
+  // is most likely it will hit this code sooner.
+  if (groupLinearId == (numGroups - 1)) {
+    uint localSize = __intel_get_local_size();
+    // 24 -48 case
+    volatile uchar Value;
+    do {
+      atomic_work_item_fence(CLK_GLOBAL_MEM_FENCE, memory_order_acquire,
+                             memory_scope_device); // == read_mem_fence(CLK_GLOBAL_MEM_FENCE);
+      Value = 1;
+      for (uint i = __intel_get_local_linear_id(); i < numGroups; i += localSize) {
+        Value = Value & syncBuffer[i];
+      }
+
+    } while (Value == 0);
+    __intel_workgroup_barrier(Device, AcquireRelease | CrossWorkgroupMemory);
+
+    for (uint i = __intel_get_local_linear_id(); i < numGroups; i += localSize) {
+      syncBuffer[i] = 0;
+    }
+    atomic_work_item_fence(CLK_GLOBAL_MEM_FENCE, memory_order_release,
+                           memory_scope_device); // == write_mem_fence(CLK_GLOBAL_MEM_FENCE);
+  }
+
+  if (firstThreadPerWg) {
+    while (syncBuffer[groupLinearId] != 0) {
+      atomic_work_item_fence(CLK_GLOBAL_MEM_FENCE, memory_order_acquire,
+                             memory_scope_device); // == read_mem_fence(CLK_GLOBAL_MEM_FENCE);
+    };
+  }
+  __intel_workgroup_barrier(Device, AcquireRelease | CrossWorkgroupMemory);
+}
+
+void global_barrier() {
+  if (BIF_FLAG_CTRL_GET(PlatformType) >= IGFX_NVL) {
+    __global_barrier_atomic();
+    return;
+  }
+  __global_barrier_nonatomic();
+}
+
+void region_barrier(uint SubRegionSize) {
+  uint regionSize = __builtin_IB_get_region_group_wg_count();
+  if (SubRegionSize == 0) {
+    SubRegionSize = regionSize;
+  }
+  uint barrierOffset = 0;
+
+  uint workgroupX = __builtin_IB_get_group_id(0) % __builtin_IB_get_region_group_size(0);
+  uint workgroupY = __builtin_IB_get_group_id(1) % __builtin_IB_get_region_group_size(1);
+  uint workgroupZ = __builtin_IB_get_group_id(2) % __builtin_IB_get_region_group_size(2);
+  uint numWorkgroupsX = __builtin_IB_get_region_group_size(0);
+  uint numWorkgroupsY = __builtin_IB_get_region_group_size(1);
+  uint workgroupIDinRegion = numWorkgroupsX * numWorkgroupsY * workgroupZ + numWorkgroupsX * workgroupY + workgroupX;
+  if (SubRegionSize < regionSize) {
+    uint subRegionID = workgroupIDinRegion / SubRegionSize;
+    barrierOffset += 1 + subRegionID * SubRegionSize;
+  }
+  uint regionX = __builtin_IB_get_group_id(0) / __builtin_IB_get_region_group_size(0);
+  uint regionY = __builtin_IB_get_group_id(1) / __builtin_IB_get_region_group_size(1);
+  uint regionZ = __builtin_IB_get_group_id(2) / __builtin_IB_get_region_group_size(2);
+  uint numRegionsX = __builtin_IB_get_num_groups(0) / __builtin_IB_get_region_group_size(0);
+  uint numRegionsY = __builtin_IB_get_num_groups(1) / __builtin_IB_get_region_group_size(1);
+  uint regionID = numRegionsX * numRegionsY * regionZ + numRegionsX * regionY + regionX;
+
+  // regionSize + 1 sync elements per region (1 for region barrier and regionSize for subregion barriers)
+  // 2 values per sync element
+  __global volatile int *syncBuffer = (__global volatile int *)__builtin_IB_get_region_group_barrier_buffer();
+  __global volatile int *mySync = &syncBuffer[2 * (regionID * (regionSize + 1) + barrierOffset)];
+  const uint ctr = 0, signal = 1;
+  __intel_workgroup_barrier(Region, AcquireRelease | CrossWorkgroupMemory);
+  if (__intel_is_first_work_group_item()) {
+    if (workgroupIDinRegion % SubRegionSize == 0) {
+      while (mySync[ctr] != SubRegionSize - 1) {
+        __intel_atomic_work_item_fence(Region, Acquire | CrossWorkgroupMemory);
+      }
+      mySync[signal] = 1;
+      __intel_atomic_work_item_fence(Region, Release | CrossWorkgroupMemory);
+
+      while (mySync[ctr] != 0) {
+        __intel_atomic_work_item_fence(Region, Acquire | CrossWorkgroupMemory);
+      }
+      mySync[signal] = 0;
+    } else {
+      __builtin_IB_atomic_inc_global_i32(&mySync[ctr]);
+      __intel_atomic_work_item_fence(Region, Release | CrossWorkgroupMemory);
+      while (mySync[signal] != 1) {
+        __intel_atomic_work_item_fence(Region, Acquire | CrossWorkgroupMemory);
+      }
+      __builtin_IB_atomic_dec_global_i32(&mySync[ctr]);
+      __intel_atomic_work_item_fence(Region, Release | CrossWorkgroupMemory);
+      while (mySync[signal] != 0) {
+        __intel_atomic_work_item_fence(Region, Acquire | CrossWorkgroupMemory);
+      }
+    }
+  }
+  __intel_workgroup_barrier(Region, AcquireRelease | CrossWorkgroupMemory);
+}
+
+void system_memfence(char fence_typed_memory) { return __builtin_IB_system_memfence(fence_typed_memory); }

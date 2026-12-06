@@ -1,28 +1,11 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
 #pragma once
 
 #include "AdaptorCommon/ImplicitArgs.hpp"
@@ -31,80 +14,121 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/Pass.h>
 #include <llvm/IR/InstVisitor.h>
+#include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
 
-namespace IGC
-{
+namespace IGC {
 
-    class DeviceEnqueueFuncsAnalysis : public llvm::ModulePass, public llvm::InstVisitor<DeviceEnqueueFuncsAnalysis>
-    {
-    public:
-        static char ID;
+// Shared implementation. Holds the logic and is used by both the legacy and the
+// new-pass-manager wrappers below; it is not itself an llvm::Pass.
+class DeviceEnqueueFuncsAnalysis : public llvm::InstVisitor<DeviceEnqueueFuncsAnalysis> {
+public:
+  DeviceEnqueueFuncsAnalysis() {}
+  ~DeviceEnqueueFuncsAnalysis() {}
 
-        DeviceEnqueueFuncsAnalysis();
+  static llvm::StringRef getPassName() { return "DeviceEnqueueFuncsAnalysis"; }
 
-        ~DeviceEnqueueFuncsAnalysis() {}
+  bool run(llvm::Module &M, IGCMD::MetaDataUtils *pMdUtils, IGC::ModuleMetaData *pModMD);
 
-        virtual llvm::StringRef getPassName() const override
-        {
-            return "DeviceEnqueueFuncsAnalysis";
-        }
+  bool runOnFunction(llvm::Function &F);
 
-        virtual void getAnalysisUsage(llvm::AnalysisUsage& AU) const override
-        {
-            AU.setPreservesCFG();
-            AU.addRequired<MetaDataUtilsWrapper>();
-            AU.addRequired<CodeGenContextWrapper>();
-        }
+  void visitCallInst(llvm::CallInst &CI);
 
+private:
+  bool m_hasDeviceEnqueue = false;
+  llvm::SmallVector<ImplicitArg::ArgType, ImplicitArg::NUM_IMPLICIT_ARGS> m_newImplicitArgs;
+  ImplicitArg::ArgMap m_newNumberedImplicitArgs;
+  IGCMD::MetaDataUtils *m_pMDUtils = nullptr;
+  IGC::ModuleMetaData *m_modMD = nullptr;
+};
 
-        virtual bool runOnModule(llvm::Module& M) override;
+// Legacy Pass Manager wrapper.
+class DeviceEnqueueFuncsAnalysisLPM : public llvm::ModulePass {
+public:
+  static char ID;
 
+  DeviceEnqueueFuncsAnalysisLPM();
+  ~DeviceEnqueueFuncsAnalysisLPM() {}
 
-        bool runOnFunction(llvm::Function& F);
+  virtual llvm::StringRef getPassName() const override { return DeviceEnqueueFuncsAnalysis::getPassName(); }
 
+  virtual void getAnalysisUsage(llvm::AnalysisUsage &AU) const override {
+    AU.setPreservesCFG();
+    AU.addRequired<MetaDataUtilsWrapper>();
+    AU.addRequired<CodeGenContextWrapper>();
+  }
 
-        virtual void visitCallInst(llvm::CallInst& CI);
+  virtual bool runOnModule(llvm::Module &M) override {
+    return DeviceEnqueueFuncsAnalysis().run(M, getAnalysis<MetaDataUtilsWrapper>().getMetaDataUtils(),
+                                            getAnalysis<MetaDataUtilsWrapper>().getModuleMetaData());
+  }
+};
 
+#if LLVM_VERSION_MAJOR >= 16
+// New Pass Manager wrapper. name() returns the legacy pass argument so that
+// PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
+class DeviceEnqueueFuncsAnalysisNPM : public llvm::PassInfoMixin<DeviceEnqueueFuncsAnalysisNPM> {
+public:
+  llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
+  static llvm::StringRef name() { return "igc-device-enqueue-func-analysis"; }
+  static bool isRequired() { return true; }
+};
+#endif // LLVM_VERSION_MAJOR >= 16
 
-    private:
-        bool m_hasDeviceEnqueue;
-        llvm::SmallVector< ImplicitArg::ArgType, ImplicitArg::NUM_IMPLICIT_ARGS > m_newImplicitArgs;
-        ImplicitArg::ArgMap m_newNumberedImplicitArgs;
-    };
+// Shared implementation. Holds the logic and is used by both the legacy and the
+// new-pass-manager wrappers below; it is not itself an llvm::Pass.
+class DeviceEnqueueFuncsResolution : public llvm::InstVisitor<DeviceEnqueueFuncsResolution> {
+public:
+  DeviceEnqueueFuncsResolution() {}
+  ~DeviceEnqueueFuncsResolution() {}
 
+  static llvm::StringRef getPassName() { return "DeviceEnqueueFuncsResolution"; }
 
+  bool runOnFunction(llvm::Function &F, IGCMD::MetaDataUtils *pMdUtils, IGC::ModuleMetaData *pModMD);
 
+  void visitCallInst(llvm::CallInst &CI);
 
-    class DeviceEnqueueFuncsResolution : public llvm::FunctionPass, public llvm::InstVisitor<DeviceEnqueueFuncsResolution>
-    {
-    public:
-        static char ID;
+private:
+  bool m_Changed = false;
+  ImplicitArgs m_implicitArgs;
+};
 
-        DeviceEnqueueFuncsResolution();
+// Legacy Pass Manager wrapper.
+class DeviceEnqueueFuncsResolutionLPM : public llvm::FunctionPass {
+public:
+  static char ID;
 
-        ~DeviceEnqueueFuncsResolution() {}
+  DeviceEnqueueFuncsResolutionLPM();
+  ~DeviceEnqueueFuncsResolutionLPM() {}
 
-        virtual llvm::StringRef getPassName() const override
-        {
-            return "DeviceEnqueueFuncsResolution";
-        }
+  virtual llvm::StringRef getPassName() const override { return DeviceEnqueueFuncsResolution::getPassName(); }
 
-        virtual void getAnalysisUsage(llvm::AnalysisUsage& AU) const override
-        {
-            AU.setPreservesCFG();
-            AU.addRequired<MetaDataUtilsWrapper>();
-            AU.addRequired<CodeGenContextWrapper>();
-        }
+  virtual void getAnalysisUsage(llvm::AnalysisUsage &AU) const override {
+    AU.setPreservesCFG();
+    AU.addRequired<MetaDataUtilsWrapper>();
+    AU.addRequired<CodeGenContextWrapper>();
+  }
 
-        virtual bool runOnFunction(llvm::Function& F) override;
+  virtual bool runOnFunction(llvm::Function &F) override {
+    return m_impl.runOnFunction(F, getAnalysis<MetaDataUtilsWrapper>().getMetaDataUtils(),
+                                getAnalysis<MetaDataUtilsWrapper>().getModuleMetaData());
+  }
 
-        virtual void visitCallInst(llvm::CallInst& CI);
+private:
+  DeviceEnqueueFuncsResolution m_impl;
+};
 
-    private:
-        bool        m_Changed;
-        ImplicitArgs m_implicitArgs;
-    };
+#if LLVM_VERSION_MAJOR >= 16
+// New Pass Manager wrapper. Modeled as a module pass that loops over the defined
+// functions (the seeded MetaDataUtilsAnalysis is module-level; IGC passes never use
+// skipFunction). name() returns the legacy pass argument so PrintBefore/PrintAfter
+// matches under the new pass manager.
+class DeviceEnqueueFuncsResolutionNPM : public llvm::PassInfoMixin<DeviceEnqueueFuncsResolutionNPM> {
+public:
+  llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
+  static llvm::StringRef name() { return "igc-device-enqueue-func-resolution"; }
+  static bool isRequired() { return true; }
+};
+#endif // LLVM_VERSION_MAJOR >= 16
 
-}
-
+} // namespace IGC

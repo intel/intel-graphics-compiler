@@ -1,47 +1,42 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
-
-#include "../include/BiF_Definitions.cl"
+#include "../include/BiF_Definitions.h"
 #include "../../Headers/spirv.h"
 
-GENERATE_VECTOR_FUNCTIONS_2ARGS( __builtin_spirv_OpenCL_native_powr, float, float, f32 )
+INLINE
+float __attribute__((overloadable)) __spirv_ocl_native_powr(float x, float y) {
+  return __builtin_IB_native_powrf(x, y);
+}
+
+#ifdef cl_khr_fp16
+INLINE
+half __attribute__((overloadable)) __spirv_ocl_native_powr(half x, half y) {
+  return (half)__builtin_IB_native_powrf((float)x, (float)y);
+}
+#endif
+
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_2ARGS(native_powr, float, float, f32)
 
 #if defined(cl_khr_fp64)
 
-INLINE double __builtin_spirv_OpenCL_native_powr_f64_f64( double x, double y )
-{
-    return __builtin_spirv_OpenCL_native_powr_f32_f32((float)x, (float)y);
+INLINE double __attribute__((overloadable)) __spirv_ocl_native_powr(double x, double y) {
+  return __spirv_ocl_native_powr((float)x, (float)y);
 }
 
-GENERATE_VECTOR_FUNCTIONS_2ARGS( __builtin_spirv_OpenCL_native_powr, double, double, f64 )
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_2ARGS(native_powr, double, double, f64)
 
 #endif // defined(cl_khr_fp64)
 
 #if defined(cl_khr_fp16)
 
-GENERATE_VECTOR_FUNCTIONS_2ARGS( __builtin_spirv_OpenCL_native_powr, half, half, f16 )
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_2ARGS(native_powr, half, half, f16)
 
 #endif // defined(cl_khr_fp16)
+
+// TODO: do we support pow natively?

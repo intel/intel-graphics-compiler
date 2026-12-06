@@ -1,10 +1,17 @@
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2017 Intel Corporation
+#
+# SPDX-License-Identifier: MIT
+#
+#============================ end_copyright_notice =============================
+
 # GED_external/Source/common
 set(GED_common_cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/ged_basic_types.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/ged_compact_mapping_table.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/ged_enum_types_internal.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/ged_ins_decoding_table.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/ged_ins_disassembly_table.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/ged_ins_encoding_masks.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/ged_ins_position_fragment.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/ged_ins_restrictions.cpp
@@ -14,7 +21,6 @@ set(GED_common_cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/ged_string_utils.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/ged_types_internal.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/ged_validation_utils.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/version.cpp
   PARENT_SCOPE
 )
 # GED_external/Source/common
@@ -25,7 +31,6 @@ set(GED_common_h
   ${CMAKE_CURRENT_SOURCE_DIR}/ged_enum_types.h
   ${CMAKE_CURRENT_SOURCE_DIR}/ged_enum_types_internal.h
   ${CMAKE_CURRENT_SOURCE_DIR}/ged_ins_decoding_table.h
-  ${CMAKE_CURRENT_SOURCE_DIR}/ged_ins_disassembly_table.h
   ${CMAKE_CURRENT_SOURCE_DIR}/ged_ins_encoding_masks.h
   ${CMAKE_CURRENT_SOURCE_DIR}/ged_ins_position_fragment.h
   ${CMAKE_CURRENT_SOURCE_DIR}/ged_ins_restrictions.h

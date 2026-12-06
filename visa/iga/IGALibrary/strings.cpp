@@ -1,177 +1,149 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+============================= end_copyright_notice ===========================*/
 
 #include "bits.hpp"
 #include "strings.hpp"
+#include "common/secure_mem.h"
+#include "common/secure_string.h"
 
 #include <algorithm>
 #include <cstring>
-#include <sstream>
 #include <iomanip>
-
-#include "common/secure_string.h"
-
-#ifndef _MSC_VER
-#define _vscprintf(PAT, VA) \
-    _vsnprintf_s(NULL, 0, 0, PAT, VA)
-#define vsprintf_s(B,BLEN,...) \
-    sprintf_s(B,BLEN,__VA_ARGS__)
+#include <sstream>
+#if _WIN32
+#include <string_view>
 #endif
 
 using namespace iga;
 
 #ifdef _WIN32
-#include <Windows.h>
-#include <malloc.h> /* for alloca */
+#ifndef NOMINMAX
+#define NOMINMAX // omit min()/max() macros (favor std::min/std::max)
+#endif // NOMINMAX
+#endif // _WIN32
+
+
+void iga::copyOutString(
+  char *dst, size_t dstLen, size_t *nWritten, const char *src)
+{
+    size_t srcLen = iga::stringLength(src) + 1;
+    size_t cpLen = dstLen < srcLen ? dstLen : srcLen;
+    if (dst != nullptr) {
+      memcpy_s(dst, cpLen, src, cpLen);
+      dst[cpLen - 1] = 0;
+    }
+    if (nWritten)
+      *nWritten = cpLen;
+}
+
+
+size_t iga::stringLength(const char *s)
+{
+#if _WIN32
+  return std::string_view(s).size();
 #else
-#include <alloca.h> /* for alloca */
+  return ::strlen(s);
 #endif
-
-std::string iga::format(const char *pat, ...)
-{
-    va_list va;
-    va_start(va, pat);
-    std::string s = formatv(pat, va);
-    va_end(va);
-    return s;
 }
 
-
-std::string iga::formatv(const char *pat, va_list &va)
-{
-    va_list copy;
-    va_copy(copy, va);
-
-    int ebuflen = _vscprintf(pat, copy) + 1;
-    va_end(copy);
-
-    char *buf = (char *)alloca(ebuflen);
-    vsprintf_s(buf, ebuflen, pat, va);
-    buf[ebuflen - 1] = 0;
-
-    return buf;
+std::ostream &operator<<(std::ostream &os, hex h) {
+  os << fmtHexDigits(h.value, h.cols);
+  return os;
 }
 
-
-size_t iga::formatTo(std::ostream &out, const char *pat, ...)
-{
-    va_list va;
-    va_start(va, pat);
-    size_t s = formatvTo(out, pat, va);
-    va_end(va);
-    return s;
+std::string iga::trimTrailingWs(const std::string &s) {
+  int i = (int)s.size() - 1;
+  while (i >= 0) {
+    if (!isspace(s[i]))
+      break;
+    i--;
+  }
+  return s.substr(0, (size_t)i + 1);
 }
 
+std::vector<std::string> iga::toLines(const std::string &s) {
+  std::vector<std::string> ls;
+  std::stringstream ss(s);
+  std::string to;
 
-size_t iga::formatvTo(std::ostream &out, const char *pat, va_list &va)
-{
-    va_list copy;
-    va_copy(copy, va);
-    int ebuflen = _vscprintf(pat, copy) + 1;
-    va_end(copy);
+  while (std::getline(ss, to, '\n'))
+    ls.emplace_back(to);
 
-    char *buf = (char *)alloca(ebuflen);
-    vsprintf_s(buf, ebuflen, pat, va);
-    buf[ebuflen - 1] = 0;
-
-    size_t initOff = (size_t)out.tellp();
-    out << buf;
-    return (size_t)out.tellp() - initOff;
+  return ls;
 }
 
-
-size_t iga::formatTo(char *buf, size_t bufLen, const char *pat, ...)
-{
-    std::stringstream ss;
-    va_list va;
-    va_start(va, pat);
-    formatvTo(ss, pat, va);
-    va_end(va);
-    return copyOut(buf, bufLen, ss);
+size_t iga::copyOut(char *buf, size_t bufCap, std::iostream &ios) {
+  size_t sslen = (size_t)ios.tellp();
+  if (!buf || bufCap == 0)
+    return sslen + 1;
+  ios.read(buf, bufCap);
+  size_t eos = bufCap - 1 < sslen ? bufCap - 1 : sslen;
+  buf[eos] = '\0';
+  return sslen + 1;
 }
 
+void iga::fmtBinaryDigits(std::ostream &os, uint64_t val, int w) {
+  if (w == 0) {
+    // STL really needs this
+    // gcc has __builtin_clzll, but let's ignore the #ifdef nonsense
+    w = std::max<int>(1, findLeadingOne(val) + 1);
+  }
 
-size_t iga::formatvTo(char *buf, size_t bufLen, const char *pat, va_list &va)
-{
-    return vsprintf_s(buf, bufLen, pat, va);
-}
-
-
-size_t iga::copyOut(char *buf, size_t bufCap, std::iostream &ios)
-{
-    size_t sslen = (size_t)ios.tellp();
-    if (!buf || bufCap == 0)
-        return sslen;
-    ios.read(buf, bufCap);
-    size_t eot = bufCap - 1 < sslen ? bufCap - 1 : sslen;
-    buf[eot] = '\0';
-    return sslen;
-}
-
-void iga::fmtBinaryDigits(std::ostream &os, uint64_t val, int w)
-{
-    if (w == 0) {
-        // STL really needs this
-        // gcc has __builtin_clzll, but let's ignore the #ifdef nonsense
-        w = std::max<int>(1,findLeadingOne(val) + 1);
-    }
-
-    for (int i = w - 1; i >= 0; i--) {
-        if (val & (1ull<<(uint64_t)i)) {
-            os << '1';
-        } else {
-            os << '0';
-        }
-    }
-}
-void iga::fmtBinary(std::ostream &os, uint64_t val, int w)
-{
-    os << "0b";
-    fmtBinaryDigits(os, val, w);
-}
-
-void iga::fmtHexDigits(std::ostream &os, uint64_t val, int w)
-{
-    std::stringstream ss;
-    if (w > 0) {
-        ss << std::setw(w) << std::setfill('0') <<
-            std::hex << std::uppercase << val;
+  for (int i = w - 1; i >= 0; i--) {
+    if (val & (1ull << (uint64_t)i)) {
+      os << '1';
     } else {
-        ss << std::hex << std::uppercase << val;
+      os << '0';
     }
-    os << ss.str();
+  }
 }
-void iga::fmtHex(std::ostream &os, uint64_t val, int w)
-{
-    os << "0x";
-    fmtHexDigits(os, val, w);
+void iga::fmtBinary(std::ostream &os, uint64_t val, int w) {
+  os << "0b";
+  fmtBinaryDigits(os, val, w);
 }
-std::string iga::fmtHex(uint64_t val, int w)
-{
-    std::stringstream ss;
-    fmtHex(ss, val, w);
-    return ss.str();
+
+void iga::fmtHexDigits(std::ostream &os, uint64_t val, int w) {
+  std::stringstream ss;
+  if (w > 0) {
+    ss << std::setw(w) << std::setfill('0') << std::hex << std::uppercase
+       << val;
+  } else {
+    ss << std::hex << std::uppercase << val;
+  }
+  os << ss.str();
+}
+std::string iga::fmtHexDigits(uint64_t val, int w) {
+  std::stringstream ss;
+  fmtHexDigits(ss, val, w);
+  return ss.str();
+}
+
+void iga::fmtHex(std::ostream &os, uint64_t val, int w) {
+  os << "0x";
+  fmtHexDigits(os, val, w);
+}
+std::string iga::fmtHex(uint64_t val, int w) {
+  std::stringstream ss;
+  fmtHex(ss, val, w);
+  return ss.str();
+}
+
+std::string iga::fmtHexSigned(int64_t val, int w) {
+  std::stringstream ss;
+  fmtHexSigned(ss, val, w);
+  return ss.str();
+}
+
+void iga::fmtHexSigned(std::ostream &os, int64_t val, int w) {
+  if (val < 0) {
+    os << "-";
+    fmtHex(os, -val);
+  } else {
+    fmtHex(os, val);
+  }
 }

@@ -1,58 +1,31 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
-
-#include "../include/BiF_Definitions.cl"
+#include "../include/BiF_Definitions.h"
 #include "spirv.h"
 
 #if defined(cl_khr_fp16)
 
 INLINE
-half OVERLOADABLE sqrt_cr( half a )
-{
-    return __builtin_spirv_OpenCL_sqrt_cr_f16( a );
-}
+half OVERLOADABLE sqrt_cr(half a) { return __spirv_ocl_sqrt_cr(a); }
 
-GENERATE_VECTOR_FUNCTIONS_1ARG( sqrt_cr, half, half )
+GENERATE_VECTOR_FUNCTIONS_1ARG(sqrt_cr, half, half)
 
 #endif // define(cl_khr_fp16)
 
-float OVERLOADABLE sqrt_cr( float a )
-{
-    return __builtin_spirv_OpenCL_sqrt_cr_f32( a );
-}
+float OVERLOADABLE sqrt_cr(float a) { return __spirv_ocl_sqrt_cr(a); }
 
 #ifdef cl_fp64_basic_ops
 
-INLINE double OVERLOADABLE sqrt_cr( double x )
-{
-    return __builtin_spirv_OpenCL_sqrt_cr_f64( x );
-}
+INLINE double OVERLOADABLE sqrt_cr(double x) { return __spirv_ocl_sqrt_cr(x); }
 
-GENERATE_VECTOR_FUNCTIONS_1ARG( sqrt_cr, double, double )
+GENERATE_VECTOR_FUNCTIONS_1ARG(sqrt_cr, double, double)
 
 #endif // cl_fp64_basic_ops
 
-GENERATE_VECTOR_FUNCTIONS_1ARG( sqrt_cr, float, float )
+GENERATE_VECTOR_FUNCTIONS_1ARG(sqrt_cr, float, float)

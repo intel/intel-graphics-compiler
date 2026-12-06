@@ -1,54 +1,94 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
-
-#include "../include/BiF_Definitions.cl"
+#include "../include/BiF_Definitions.h"
 #include "../../Headers/spirv.h"
 
-GENERATE_VECTOR_FUNCTIONS_1ARG( __builtin_spirv_OpenCL_acos, float, float, f32 )
+INLINE
+float __attribute__((overloadable)) __spirv_ocl_acos(float x) {
+  // The LA acos implementation (IMF/FP32/acos_s_la.cl)
+  // seems to be slower on Mandelbulb algorithm..
+  float temp1 = 0.0f;
+  float temp2 = 0.0f;
+  float temp4 = 0.0f;
 
-#if defined(cl_khr_fp64)
+  float destTemp = 0.0f;
 
-    #include "../ExternalLibraries/libclc/doubles.cl"
+  bool flag = false;
 
-#endif // defined(cl_khr_fp64)
+  temp1 = -__spirv_ocl_fabs(x) + 1.0f;
 
+  temp1 = temp1 * 0.5f;
 
-#if defined(cl_khr_fp64)
+  flag = __spirv_ocl_fabs(x) > 0.575f;
 
-INLINE double __builtin_spirv_OpenCL_acos_f64( double x )
-{
-        return libclc_acos_f64(x);
+  if (flag) {
+    temp1 = __spirv_ocl_sqrt(temp1);
+  } else {
+    temp1 = __spirv_ocl_fabs(x);
+  }
+
+  temp2 = temp1 * temp1;
+
+  destTemp = temp2 * -0.5011622905731201f;
+
+  temp4 = temp2 + -5.478654384613037f;
+
+  destTemp = destTemp + 0.9152014851570129f;
+
+  temp4 = temp2 * temp4;
+
+  destTemp = temp2 * destTemp;
+
+  temp4 = temp4 + 5.491230487823486f;
+
+  destTemp = temp1 * destTemp;
+
+  temp4 = __spirv_ocl_native_recip(temp4);
+
+  destTemp = temp4 * destTemp;
+
+  destTemp = temp1 + destTemp;
+
+  if (flag) {
+    destTemp = destTemp * 2.0f;
+  } else {
+    destTemp = -destTemp + 1.5707963705062866f;
+  }
+
+  if (x <= 0.0) {
+    destTemp = -destTemp + 3.1415927410125732f;
+  }
+
+  return destTemp;
 }
 
-GENERATE_VECTOR_FUNCTIONS_1ARG( __builtin_spirv_OpenCL_acos, double, double, f64 )
+#ifdef cl_khr_fp16
+INLINE
+half __attribute__((overloadable)) __spirv_ocl_acos(half x) { return (half)__spirv_ocl_acos((float)x); }
+#endif
+
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1ARGS(acos, float, float, f32)
+
+#if defined(cl_khr_fp64)
+#include "../IMF/FP64/acos_d_la.h"
+#endif // defined(cl_khr_fp64)
+
+#if defined(cl_khr_fp64)
+
+INLINE double __attribute__((overloadable)) __spirv_ocl_acos(double x) { return __ocl_svml_acos(x); }
+
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1ARGS(acos, double, double, f64)
 
 #endif // defined(cl_khr_fp64)
 
 #if defined(cl_khr_fp16)
 
-GENERATE_VECTOR_FUNCTIONS_1ARG( __builtin_spirv_OpenCL_acos, half, half, f16 )
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1ARGS(acos, half, half, f16)
 
 #endif // defined(cl_khr_fp16)

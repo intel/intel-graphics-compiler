@@ -1,57 +1,63 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2019-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+============================= end_copyright_notice ===========================*/
 
 #ifndef IGCLLVM_IR_MODULE_H
 #define IGCLLVM_IR_MODULE_H
 
-#include <llvm/IR/Module.h>
-#include "Attributes.h"
+#include "IGC/common/LLVMWarningsPush.hpp"
+#include "llvm/Config/llvm-config.h"
+#include "llvm/IR/Module.h"
+#include "llvm/IR/Attributes.h"
+#include "llvm/IR/DerivedTypes.h"
+#include "llvm/ADT/StringRef.h"
+#include "IGC/common/LLVMWarningsPop.hpp"
 
-namespace IGCLLVM
-{
-#if LLVM_VERSION_MAJOR <= 8
-	using llvm::Module;
+namespace IGCLLVM {
+// TODO: Clean up obsolete uses at call sites
+class Module : public llvm::Module {
+public:
+  Module(llvm::StringRef ModuleID, llvm::LLVMContext &C) : llvm::Module(ModuleID, C) {}
+
+  // TODO: Delete getOrInsertFunction wrappers
+  inline llvm::Value *getOrInsertFunction(llvm::StringRef Name, llvm::FunctionType *Ty) {
+    return llvm::Module::getOrInsertFunction(Name, Ty).getCallee();
+  }
+  inline llvm::Value *getOrInsertFunction(llvm::StringRef Name, llvm::FunctionType *Ty,
+                                          llvm::AttributeList attributeList) {
+    return llvm::Module::getOrInsertFunction(Name, Ty, attributeList).getCallee();
+  }
+
+  // TODO: Refactor to use the LLVM 12+ signature at call sites
+  inline llvm::StructType *getTypeByName(llvm::StringRef Name) {
+    return llvm::StructType::getTypeByName(llvm::Module::getContext(), Name);
+  }
+};
+
+// TODO: Refactor to use the LLVM 12+ signature at call sites
+inline llvm::StructType *getTypeByName(llvm::Module &M, llvm::StringRef Name) {
+  return llvm::StructType::getTypeByName(M.getContext(), Name);
+}
+
+inline std::string getTargetTriple(const llvm::Module &M) {
+#if LLVM_VERSION_MAJOR >= 22
+  return M.getTargetTriple().str();
 #else
-	class Module : public llvm::Module
-	{
-    public:
-        Module(llvm::StringRef ModuleID, llvm::LLVMContext& C)
-            : llvm::Module(ModuleID, C)
-        { }
-
-		inline llvm::Value* getOrInsertFunction(llvm::StringRef Name, llvm::FunctionType *Ty)
-		{
-            return llvm::Module::getOrInsertFunction(Name, Ty).getCallee();
-		}
-        inline llvm::Value* getOrInsertFunction(llvm::StringRef Name, llvm::FunctionType *Ty, IGCLLVM::AttributeSet AttributeList)
-        {
-            return llvm::Module::getOrInsertFunction(Name, Ty, AttributeList).getCallee();
-        }
-    };
+  return M.getTargetTriple();
 #endif
 }
+
+inline void setTargetTriple(llvm::Module &M, const std::string &TripleStr) {
+#if LLVM_VERSION_MAJOR >= 22
+  M.setTargetTriple(llvm::Triple(TripleStr));
+#else
+  M.setTargetTriple(TripleStr);
+#endif
+}
+} // namespace IGCLLVM
 
 #endif

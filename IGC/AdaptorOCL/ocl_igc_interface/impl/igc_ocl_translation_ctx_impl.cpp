@@ -1,77 +1,85 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+============================= end_copyright_notice ===========================*/
 
 #include "ocl_igc_interface/igc_ocl_translation_ctx.h"
 #include "ocl_igc_interface/impl/igc_ocl_translation_ctx_impl.h"
+
+#ifndef WIN32
+jmp_buf sig_jmp_buf;
+#endif
 
 #include "cif/macros/enable.h"
 
 namespace IGC {
 
 OclTranslationOutputBase *CIF_GET_INTERFACE_CLASS(IgcOclTranslationCtx, 1)::TranslateImpl(
-                                                 CIF::Version_t outVersion,
-                                                 CIF::Builtins::BufferSimple *src,
-                                                 CIF::Builtins::BufferSimple *options,
-                                                 CIF::Builtins::BufferSimple *internalOptions,
-                                                 CIF::Builtins::BufferSimple *tracingOptions,
-                                                 uint32_t tracingOptionsCount) {
-    return CIF_GET_PIMPL()->Translate(outVersion, src, nullptr, nullptr, options, internalOptions, tracingOptions, tracingOptionsCount, nullptr);
+    CIF::Version_t outVersion, CIF::Builtins::BufferSimple *src, CIF::Builtins::BufferSimple *options,
+    CIF::Builtins::BufferSimple *internalOptions, CIF::Builtins::BufferSimple *tracingOptions,
+    uint32_t tracingOptionsCount) {
+  OclTranslationOutputBase *res;
+  EX_GUARD_BEGIN
+  res = CIF_GET_PIMPL()->Translate(outVersion, src, nullptr, nullptr, options, internalOptions, tracingOptions,
+                                   tracingOptionsCount, nullptr, 0);
+  EX_GUARD_END
+  return res;
 }
 
 OclTranslationOutputBase *CIF_GET_INTERFACE_CLASS(IgcOclTranslationCtx, 2)::TranslateImpl(
-                                                 CIF::Version_t outVersion,
-                                                 CIF::Builtins::BufferSimple *src,
-                                                 CIF::Builtins::BufferSimple *options,
-                                                 CIF::Builtins::BufferSimple *internalOptions,
-                                                 CIF::Builtins::BufferSimple *tracingOptions,
-                                                 uint32_t tracingOptionsCount,
-                                                 void *gtPinInput) {
-    return CIF_GET_PIMPL()->Translate(outVersion, src, nullptr, nullptr, options, internalOptions, tracingOptions, tracingOptionsCount, gtPinInput);
+    CIF::Version_t outVersion, CIF::Builtins::BufferSimple *src, CIF::Builtins::BufferSimple *options,
+    CIF::Builtins::BufferSimple *internalOptions, CIF::Builtins::BufferSimple *tracingOptions,
+    uint32_t tracingOptionsCount, void *gtPinInput) {
+  OclTranslationOutputBase *res;
+  EX_GUARD_BEGIN
+  res = CIF_GET_PIMPL()->Translate(outVersion, src, nullptr, nullptr, options, internalOptions, tracingOptions,
+                                   tracingOptionsCount, gtPinInput, 0);
+  EX_GUARD_END
+  return res;
 }
 
-bool CIF_GET_INTERFACE_CLASS(IgcOclTranslationCtx, 3)::GetSpecConstantsInfoImpl(
-                            CIF::Builtins::BufferSimple *src,
-                            CIF::Builtins::BufferSimple *outSpecConstantsIds,
-                            CIF::Builtins::BufferSimple *outSpecConstantsSizes) {
-    return CIF_GET_PIMPL()->GetSpecConstantsInfo(src, outSpecConstantsIds, outSpecConstantsSizes);
+bool CIF_GET_INTERFACE_CLASS(IgcOclTranslationCtx,
+                             3)::GetSpecConstantsInfoImpl(CIF::Builtins::BufferSimple *src,
+                                                          CIF::Builtins::BufferSimple *outSpecConstantsIds,
+                                                          CIF::Builtins::BufferSimple *outSpecConstantsSizes) {
+  return CIF_GET_PIMPL()->GetSpecConstantsInfo(src, outSpecConstantsIds, outSpecConstantsSizes);
 }
 
 OclTranslationOutputBase *CIF_GET_INTERFACE_CLASS(IgcOclTranslationCtx, 3)::TranslateImpl(
-                                                 CIF::Version_t outVersion,
-                                                 CIF::Builtins::BufferSimple *src,
-                                                 CIF::Builtins::BufferSimple *specConstantsIds,
-                                                 CIF::Builtins::BufferSimple *specConstantsValues,
-                                                 CIF::Builtins::BufferSimple *options,
-                                                 CIF::Builtins::BufferSimple *internalOptions,
-                                                 CIF::Builtins::BufferSimple *tracingOptions,
-                                                 uint32_t tracingOptionsCount,
-                                                 void *gtPinInput) {
-    return CIF_GET_PIMPL()->Translate(outVersion, src, specConstantsIds, specConstantsValues, options, internalOptions, tracingOptions, tracingOptionsCount, gtPinInput);
+    CIF::Version_t outVersion, CIF::Builtins::BufferSimple *src, CIF::Builtins::BufferSimple *specConstantsIds,
+    CIF::Builtins::BufferSimple *specConstantsValues, CIF::Builtins::BufferSimple *options,
+    CIF::Builtins::BufferSimple *internalOptions, CIF::Builtins::BufferSimple *tracingOptions,
+    uint32_t tracingOptionsCount, void *gtPinInput) {
+  OclTranslationOutputBase *res;
+  EX_GUARD_BEGIN
+  res = CIF_GET_PIMPL()->Translate(outVersion, src, specConstantsIds, specConstantsValues, options, internalOptions,
+                                   tracingOptions, tracingOptionsCount, gtPinInput, 0);
+  EX_GUARD_END
+  return res;
 }
 
+OclTranslationOutputBase *CIF_GET_INTERFACE_CLASS(IgcOclTranslationCtx, 4)::TranslateImpl(
+    CIF::Version_t outVersion, CIF::Builtins::BufferSimple *src, CIF::Builtins::BufferSimple *specConstantsIds,
+    CIF::Builtins::BufferSimple *specConstantsValues, CIF::Builtins::BufferSimple *options,
+    CIF::Builtins::BufferSimple *internalOptions, CIF::Builtins::BufferSimple *tracingOptions,
+    uint32_t tracingOptionsCount, void *gtPinInput, uint64_t srcHash) {
+  OclTranslationOutputBase *res;
+  EX_GUARD_BEGIN
+  res = CIF_GET_PIMPL()->Translate(outVersion, src, specConstantsIds, specConstantsValues, options, internalOptions,
+                                   tracingOptions, tracingOptionsCount, gtPinInput, srcHash);
+  EX_GUARD_END
+  return res;
 }
+
+} // namespace IGC
 
 #include "cif/macros/disable.h"
+
+#if defined(WIN32)
+int ex_filter(unsigned int code, struct _EXCEPTION_POINTERS *ep) { return EXCEPTION_EXECUTE_HANDLER; }
+#else
+void signalHandler(int sig, siginfo_t *info, void *ucontext) { longjmp(sig_jmp_buf, sig); }
+#endif

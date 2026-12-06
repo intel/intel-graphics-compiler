@@ -1,34 +1,14 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+============================= end_copyright_notice ===========================*/
 
 #include <cstring>
 #include <iomanip>
-# if GED_VALIDATION_API
-# include <algorithm>
-# endif
+#include <algorithm>
 #include "common/ged_string_utils.h"
 #include "xcoder/ged_ins.h"
 
@@ -47,11 +27,24 @@ using std::left;
 using std::stringstream;
 #endif
 
-#ifdef _WIN32
-# define MEMCPY(D,S,N) memcpy_s(D,N,S,N)
-#else
-using std::memcpy;
-# define MEMCPY(D,S,N) memcpy(D,S,N)
+#if ((!defined _WIN32) && ( !defined __STDC_LIB_EXT1__ ))
+#include <errno.h>
+#include <string.h>
+#include <stdio.h>
+typedef int errno_t;
+inline errno_t memcpy_s( void *dst, size_t numberOfElements, const void *src, size_t count )
+{
+    if( ( dst == NULL ) || ( src == NULL ) )
+    {
+        return EINVAL;
+    }
+    if( numberOfElements < count )
+    {
+        return ERANGE;
+    }
+    memcpy( dst, src, count );
+    return 0;
+}
 #endif
 
 
@@ -242,7 +235,7 @@ GED_RETURN_VALUE GEDIns::Encode(const GED_INS_TYPE insType, unsigned char* rawBy
         GEDASSERT(IsCompactValid());
         if (NULL != rawBytes)
         {
-            MEMCPY(rawBytes, _compactBytes, GED_COMPACT_INS_SIZE); // copy the compact instruction bytes
+            memcpy_s(rawBytes, GED_COMPACT_INS_SIZE, _compactBytes, GED_COMPACT_INS_SIZE); // copy the compact instruction bytes
         }
     }
     else // retrieve the native instruction bytes
@@ -261,7 +254,7 @@ GED_RETURN_VALUE GEDIns::Encode(const GED_INS_TYPE insType, unsigned char* rawBy
         GEDASSERT(IsNativeValid());
         if (NULL != rawBytes)
         {
-            MEMCPY(rawBytes, _nativeBytes, GED_NATIVE_INS_SIZE); // copy the native instruction bytes
+            memcpy_s(rawBytes, GED_NATIVE_INS_SIZE, _nativeBytes, GED_NATIVE_INS_SIZE); // copy the native instruction bytes
         }
     }
     return ret;
@@ -400,6 +393,48 @@ GED_RETURN_VALUE GEDIns::PrintFieldBitLocation(const /* GED_INS_FIELD */ uint32_
 }
 #endif //GED_VALIDATION_API
 
+GED_RETURN_VALUE GEDIns::QueryFieldBitLocation(const /* GED_INS_FIELD */ uint32_t field, uint32_t *fragments, uint32_t *length) const
+{
+    GEDASSERT(field < GetCurrentModelData().numberOfInstructionFields);
+    GEDASSERT((fragments != NULL) || (length != NULL));
+    GED_RETURN_VALUE status = GED_RETURN_VALUE_INVALID_FIELD;
+    ged_ins_decoding_table_t table = _decodingTable;
+
+    if (length != NULL)
+    {
+        *length = 0;
+    }
+    const ged_ins_field_entry_t* dataEntry = GetInstructionDataEntry(table, field);
+    if (NULL == dataEntry)
+    {
+        return status;
+    }
+
+    vector<ged_ins_field_mapping_fragment_t> mappingFragments;
+    RecordPosition(mappingFragments, dataEntry);
+    sort(mappingFragments.begin(), mappingFragments.end());
+    MergeFragments(mappingFragments);
+
+    uint32_t index = 0;
+    for (const auto& it : mappingFragments)
+    {
+        if (it._fixed)
+            ;
+        else
+        {
+            if (fragments != NULL)
+            {
+                uint32_t len = it._from._highBit - it._from._lowBit + 1;
+                fragments[index++] = (len << 16) | it._to._lowBit;
+            }
+            if (length != NULL)
+            {
+                (*length)++;
+            }
+        }
+    }
+    return GED_RETURN_VALUE_SUCCESS;
+}
 
 uint32_t GEDIns::GetFieldSize(const /* GED_INS_FIELD */ uint32_t field) const
 {
@@ -473,7 +508,7 @@ GED_RETURN_VALUE GEDIns::SetRawBits(const uint8_t lowBit, const uint8_t highBit,
     GEDASSERT(IsNativeValid());
     const uint8_t lowDword = lowBit / GED_DWORD_BITS;
     const uint8_t highDword = highBit / GED_DWORD_BITS;
-    const unsigned int numberOfDwords = highDword - lowDword;
+    //const unsigned int numberOfDwords = highDword - lowDword;
     ged_ins_field_position_fragment_t pos;
     if (lowDword == highDword)
     {
@@ -530,7 +565,7 @@ void GEDIns::SetInstructionBytes(unsigned char* dst, const unsigned char* src, u
     {
         size = maxSize; // given buffer is too large, ignore the rest of the bytes.
     }
-    MEMCPY(dst, src, size);
+    memcpy_s(dst, size, src, size);
 }
 
 
@@ -556,6 +591,8 @@ uint32_t GEDIns::GetMappedField(const /* GED_INS_FIELD */ uint32_t field, const 
     case GED_TABLE_ENTRY_TYPE_FRAGMENTED:
         if (0 != ExtractFragmentedEntryValue<uint32_t>(validBits, dataEntry)) break;
         return ExtractFragmentedEntryValue<uint32_t>(_nativeBytes, dataEntry);
+    case GED_TABLE_ENTRY_TYPE_FIXED_VALUE:
+        return dataEntry->_fixed._value;
     default:
         GEDASSERT(0);
     }
@@ -1102,7 +1139,7 @@ bool GEDIns::BuildAllCompactedFormats(unsigned char* compactBytesArray, const un
     return true;
 
     // Set an arbitrary valid encoding into the instruction's compact bytes.
-    MEMCPY(_compactBytes, compactBytesArray, GED_COMPACT_INS_SIZE);
+    memcpy_s(_compactBytes, GED_COMPACT_INS_SIZE, compactBytesArray, GED_COMPACT_INS_SIZE);
     SetCompactValid();
     return true;
 }
@@ -1627,7 +1664,7 @@ bool GEDIns::RecordPadding(vector<ged_ins_field_mapping_fragment_t> &mappingFrag
             // Record the padding fragment.
             const uint8_t lowBit = i - sequenceLength;
             const uint8_t mask = (1 << (sequenceLength + 1)) - 1; // starting from LSB
-            ged_ins_field_mapping_fragment_t fixedFragment;
+            ged_ins_field_mapping_fragment_t fixedFragment = {};
             fixedFragment._fixed = true;
             fixedFragment._from._lowBit = lowBit;
             fixedFragment._from._highBit = i - 1;
@@ -1638,7 +1675,7 @@ bool GEDIns::RecordPadding(vector<ged_ins_field_mapping_fragment_t> &mappingFrag
     }
     return false;
 }
-
+#endif // GED_VALIDATION_API
 
 bool GEDIns::RecordPosition(vector<ged_ins_field_mapping_fragment_t> &mappingFragments, const ged_ins_field_entry_t* dataEntry) const
 {
@@ -1671,7 +1708,7 @@ bool GEDIns::RecordPosition(vector<ged_ins_field_mapping_fragment_t> &mappingFra
     case GED_TABLE_ENTRY_TYPE_FIXED_VALUE:
     {
         GEDASSERT(dataEntry->_bitSize <= GED_DWORD_BITS);
-        ged_ins_field_mapping_fragment_t fixedFragment;
+        ged_ins_field_mapping_fragment_t fixedFragment = {};
         fixedFragment._fixed = true;
         fixedFragment._from._lowBit = 0;
         fixedFragment._from._highBit = dataEntry->_bitSize - 1;
@@ -1692,7 +1729,7 @@ void GEDIns::RecordSingleFragment(vector<ged_ins_field_mapping_fragment_t> &mapp
                                   const ged_ins_field_position_fragment_t &position) const
 {
     const uint8_t normalizedLowBit = position._lowBit - position._dwordIndex * GED_DWORD_BITS - position._shift;
-    ged_ins_field_mapping_fragment_t fragment;
+    ged_ins_field_mapping_fragment_t fragment = {};
     fragment._fixed = false;
     fragment._from._lowBit = normalizedLowBit;
     fragment._from._highBit = normalizedLowBit + position._highBit - position._lowBit;
@@ -1720,4 +1757,3 @@ void GEDIns::MergeFragments(vector<ged_ins_field_mapping_fragment_t> &mappingFra
     }
 }
 
-#endif // GED_VALIDATION_API

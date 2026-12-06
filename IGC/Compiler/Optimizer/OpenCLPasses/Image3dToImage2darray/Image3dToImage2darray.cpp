@@ -1,28 +1,10 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2023 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+============================= end_copyright_notice ===========================*/
 
 #include "Compiler/Optimizer/OpenCLPasses/Image3dToImage2darray/Image3dToImage2darray.hpp"
 #include "Compiler/IGCPassSupport.h"
@@ -42,142 +24,142 @@ using namespace IGC::IGCMD;
 #define PASS_DESCRIPTION "Converts 3d images access to 2d array image accesses where possible"
 #define PASS_CFG_ONLY false
 #define PASS_ANALYSIS false
-IGC_INITIALIZE_PASS_BEGIN(Image3dToImage2darray, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
+IGC_INITIALIZE_PASS_BEGIN(Image3dToImage2darrayLPM, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
 IGC_INITIALIZE_PASS_DEPENDENCY(MetaDataUtilsWrapper)
-IGC_INITIALIZE_PASS_END(Image3dToImage2darray, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
+IGC_INITIALIZE_PASS_END(Image3dToImage2darrayLPM, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
 
-char Image3dToImage2darray::ID = 0;
+char Image3dToImage2darrayLPM::ID = 0;
 
-Image3dToImage2darray::Image3dToImage2darray() :
-    FunctionPass(ID), m_Changed(false), m_MetadataUtils(nullptr), m_modMD(nullptr)
-{
-    initializeImage3dToImage2darrayPass(*PassRegistry::getPassRegistry());
+Image3dToImage2darrayLPM::Image3dToImage2darrayLPM() : FunctionPass(ID) {
+  initializeImage3dToImage2darrayLPMPass(*PassRegistry::getPassRegistry());
 }
 
-bool Image3dToImage2darray::createImageAnnotations(
-    GenIntrinsicInst* pCall,
-    unsigned imageIdx,
-    const MetaDataUtils* pMdUtils,
-    const ModuleMetaData* modMD,
-    const Value* pCoord)
-{
-    uint argNum = 0;
-    auto* pFunc = pCall->getParent()->getParent();
-    FunctionInfoMetaDataHandle funcInfoMD = pMdUtils->getFunctionsInfoItem(pFunc);
-    auto* pImgOp = pCall->getArgOperand(imageIdx);
+bool Image3dToImage2darray::createImageAnnotations(GenIntrinsicInst *pCall, unsigned imageIdx,
+                                                   const MetaDataUtils *pMdUtils, ModuleMetaData *modMD,
+                                                   const Value *pCoord) {
+  uint argNum = 0;
+  auto *pFunc = pCall->getParent()->getParent();
+  auto *pImgOp = pCall->getArgOperand(imageIdx);
 
-    // Find the arg number of the image so we can look up its ArgInfoList metadata.
-    if (pImgOp->getType()->isPointerTy())
-    {
-        auto* pImg = CImagesBI::CImagesUtils::traceImageOrSamplerArgument(pCall, imageIdx, pMdUtils, modMD);
-        if (pImg == nullptr)
-            return false;
+  // Find the arg number of the image so we can look up its ArgInfoList metadata.
+  if (pImgOp->getType()->isPointerTy()) {
+    auto *pImg = ValueTracker::track(pCall, imageIdx, pMdUtils, modMD);
+    if (pImg == nullptr)
+      return false;
 
-        auto* pImgArg = cast<Argument>(pImg);
+    auto *pImgArg = cast<Argument>(pImg);
 
-        argNum = pImgArg->getArgNo();
+    argNum = pImgArg->getArgNo();
+  } else if (auto *Idx = dyn_cast<ConstantInt>(pImgOp)) {
+    uint64_t IdxVal = Idx->getZExtValue();
+    auto *arg = CImagesBI::CImagesUtils::findImageFromBufferPtr(*pMdUtils, pFunc, RESOURCE, IdxVal, modMD);
+
+    if (!arg)
+      return false;
+
+    argNum = arg->getArgNo();
+  } else {
+    return false;
+  }
+
+  auto &argInfoList = modMD->FuncMD[pFunc].argInfoList;
+  ArgInfoMD *argHandle = nullptr;
+  for (auto &arg : argInfoList) {
+    if (arg.explicitArgNum == (int)argNum) {
+      argHandle = &arg;
+      break;
     }
-    else if (auto * Idx = dyn_cast<ConstantInt>(pImgOp))
-    {
-        uint64_t IdxVal = Idx->getZExtValue();
-        auto* arg = CImagesBI::CImagesUtils::findImageFromBufferPtr(*pMdUtils, pFunc, RESOURCE, IdxVal, modMD);
+  }
 
-        if (!arg)
-            return false;
+  if (!argHandle) {
+    ArgInfoMD newArg;
+    newArg.explicitArgNum = (int)argNum;
+    argInfoList.push_back(newArg);
+    argHandle = &argInfoList.back();
+  }
 
-        argNum = arg->getArgNo();
-    }
-    else
-    {
-        return false;
-    }
+  // -1 = unset; preserve the old "default to false if unset" behavior
+  if (argHandle->imgAccessFloatCoords == -1)
+    argHandle->imgAccessFloatCoords = 0;
 
-    ArgInfoMetaDataHandle argHandle;
-    bool  found = false;
-    if (funcInfoMD->isArgInfoListHasValue())
-    {
-        for (auto AI = funcInfoMD->begin_ArgInfoList(), AE = funcInfoMD->end_ArgInfoList(); AI != AE; ++AI)
-        {
-            ArgInfoMetaDataHandle arg = *AI;
-            if (arg->getExplicitArgNum() == argNum)
-            {
-                argHandle = arg;
-                found = true;
-                break;
-            }
-        }
-    }
+  if (argHandle->imgAccessIntCoords == -1)
+    argHandle->imgAccessIntCoords = 0;
 
-    if (!found)
-    {
-        argHandle = ArgInfoMetaDataHandle(ArgInfoMetaData::get());
-        argHandle->setExplicitArgNum(argNum);
-        funcInfoMD->addArgInfoListItem(argHandle);
-    }
+  // We check here to see if the third coord (or for 2darray, the image layer)
+  // has an integer origin.  For samplers of:
+  // UNNORMALIZED COORDS, NEAREST FILTERTING, CLAMP_TO_EDGE ADDRESSING
+  // In OCL:
+  // 3D Images 3rd component: k = clamp((int)floor(w), 0, size-1)
+  // 2D Image arrays: layer = clamp((int)rint(w), 0, size-1)
+  // The two will match when floor(w) == rint(w)
+  bool intCoords = CImagesBI::derivedFromInt(pCoord);
 
-    if (!argHandle->isImgAccessFloatCoordsHasValue())
-        argHandle->setImgAccessFloatCoords(false);
+  if (intCoords)
+    argHandle->imgAccessIntCoords = 1;
+  else
+    argHandle->imgAccessFloatCoords = 1;
 
-    if (!argHandle->isImgAccessIntCoordsHasValue())
-        argHandle->setImgAccessIntCoords(false);
-
-    // We check here to see if the third coord (or for 2darray, the image layer)
-    // has an integer origin.  For samplers of:
-    // UNNORMALIZED COORDS, NEAREST FILTERTING, CLAMP_TO_EDGE ADDRESSING
-    // In OCL:
-    // 3D Images 3rd component: k = clamp((int)floor(w), 0, size-1)
-    // 2D Image arrays: layer = clamp((int)rint(w), 0, size-1)
-    // The two will match when floor(w) == rint(w)
-    bool intCoords = CImagesBI::derivedFromInt(pCoord);
-
-    if (intCoords)
-        argHandle->setImgAccessIntCoords(true);
-    else
-        argHandle->setImgAccessFloatCoords(true);
-
-    return true;
+  return true;
 }
 
-void Image3dToImage2darray::visitCallInst(CallInst& CI)
-{
-    GenIntrinsicInst* pCall = nullptr;
-    if ((pCall = dyn_cast<GenIntrinsicInst>(&CI)) == nullptr)
-        return;
+void Image3dToImage2darray::visitCallInst(CallInst &CI) {
+  GenIntrinsicInst *pCall = nullptr;
+  if ((pCall = dyn_cast<GenIntrinsicInst>(&CI)) == nullptr)
+    return;
 
-    switch (pCall->getIntrinsicID())
-    {
-    case GenISAIntrinsic::GenISA_ldptr:
-    {
-        auto* pLoad = cast<SamplerLoadIntrinsic>(pCall);
-        auto* pCoord = pCall->getArgOperand(3);
-        m_Changed |= createImageAnnotations(pCall, pLoad->getTextureIndex(), m_MetadataUtils, m_modMD, pCoord);
-        break;
-    }
-    case GenISAIntrinsic::GenISA_sampleLptr:
-    {
-        auto* pSample = cast<SampleIntrinsic>(pCall);
-        auto* pCoord = pCall->getArgOperand(3);
-        m_Changed |= createImageAnnotations(pCall, pSample->getTextureIndex(), m_MetadataUtils, m_modMD, pCoord);
-        break;
-    }
-    default:
-        return;
-    }
+  switch (pCall->getIntrinsicID()) {
+  case GenISAIntrinsic::GenISA_ldptr: {
+    auto *pLoad = cast<SamplerLoadIntrinsic>(pCall);
+    auto *pCoord = pCall->getArgOperand(3);
+    m_Changed |= createImageAnnotations(pCall, pLoad->getTextureIndex(), m_MetadataUtils, m_modMD, pCoord);
+    break;
+  }
+  case GenISAIntrinsic::GenISA_sampleLptr: {
+    auto *pSample = cast<SampleIntrinsic>(pCall);
+    auto *pCoord = pCall->getArgOperand(3);
+    m_Changed |= createImageAnnotations(pCall, pSample->getTextureIndex(), m_MetadataUtils, m_modMD, pCoord);
+    break;
+  }
+  default:
+    return;
+  }
 }
 
-bool Image3dToImage2darray::runOnFunction(Function& F)
-{
-    m_MetadataUtils = getAnalysis<MetaDataUtilsWrapper>().getMetaDataUtils();
-    m_modMD = getAnalysis<MetaDataUtilsWrapper>().getModuleMetaData();
+bool Image3dToImage2darray::runOnFunction(Function &F, IGCMD::MetaDataUtils *pMdUtils, IGC::ModuleMetaData *pModMD) {
+  m_MetadataUtils = pMdUtils;
+  m_modMD = pModMD;
 
-    if (m_MetadataUtils->findFunctionsInfoItem(&F) == m_MetadataUtils->end_FunctionsInfo())
-    {
-        return false;
-    }
+  // This pass is not compatible with the SPV_INTEL_bindless_images extension.
+  // The incompatibility arises because this pass requires images to be trackable
+  // at compile time, a condition that bindless images from the SPV_INTEL_bindless_images
+  // extension do not satisfy.
+  if (m_modMD->extensions.spvINTELBindlessImages) {
+    return false;
+  }
 
-    visit(F);
+  if (m_MetadataUtils->findFunctionsInfoItem(&F) == m_MetadataUtils->end_FunctionsInfo()) {
+    return false;
+  }
 
+  visit(F);
+
+  if (m_Changed) {
     m_MetadataUtils->save(F.getContext());
+  }
 
-    return m_Changed;
+  return m_Changed;
 }
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses Image3dToImage2darrayNPM::run(Module &M, ModuleAnalysisManager &AM) {
+  auto &MDU = AM.getResult<MetaDataUtilsAnalysis>(M);
+  Image3dToImage2darray impl;
+  bool changed = false;
+  for (Function &F : M) {
+    if (F.isDeclaration())
+      continue;
+    changed |= impl.runOnFunction(F, MDU.MdUtils, MDU.ModMD);
+  }
+  return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+}
+#endif // LLVM_VERSION_MAJOR >= 16

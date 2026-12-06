@@ -1,423 +1,240 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
-
-#include <iostream>
 #include <fstream>
+#include <iostream>
+#include <string>
 
-#include "BuildIR.h"
-#include "visa_igc_common_header.h"
-#include "Common_ISA_framework.h"
-#include "VISAKernel.h"
-#include "BuildCISAIR.h"
-#include "FlowGraph.h"
-#include "Optimizer.h"
-#include "Option.h"
-#include "GTGPU_RT_ASM_Interface.h"
+#include "Assertions.h"
 #include "Common_ISA.h"
-#include "BinaryCISAEmission.h"
+#include "Common_ISA_framework.h"
+#include "DebugInfo.h"
+#include "G4_Kernel.hpp"
+#include "Option.h"
+#include "PlatformInfo.h"
 #include "Timer.h"
-#include "BinaryEncoding.h"
-#include "JitterDataStruct.h"
-#ifndef DLL_MODE
-#include "EnumFiles.hpp"
-#endif
+#include "VISADefines.h"
+#include "VISAKernel.h"
+#include "visa_igc_common_header.h"
 
-using namespace std;
+
+#include "common/LLVMWarningsPush.hpp"
+#include <llvm/ADT/SmallString.h>
+#include <llvm/ADT/StringRef.h>
+#include <llvm/Support/Path.h>
+#include "common/LLVMWarningsPop.hpp"
 
 ///
 /// Reads byte code and calls the builder API as it does so.
 ///
 extern bool readIsaBinaryNG(const char *buf, CISA_IR_Builder *builder,
-                            vector<VISAKernel *> &kernels,
+                            std::vector<VISAKernel *> &kernels,
                             const char *kernelName, unsigned int majorVersion,
                             unsigned int minorVersion);
 
 #ifndef DLL_MODE
-void parseWrapper(const char *fileName, int argc, const char *argv[], Options &opt);
+int parseText(llvm::StringRef fileName, int argc, const char *argv[],
+              Options &opt);
 #endif
 
-// default size of the physical reg pool mem manager in bytes
-#define PHY_REG_MEM_SIZE   (16*1024)
+#define JIT_SUCCESS 0
+#define JIT_INVALID_INPUT 1
+#define JIT_CISA_ERROR 3
+#define JIT_INVALID_PLATFORM 5
 
-// default size of the kernel mem manager in bytes
-#define KERNEL_MEM_SIZE    (4*1024*1024)
+#define COMMON_ISA_MAX_KERNEL_NAME_LEN 255
 
-#define JIT_SUCCESS                     0
-#define JIT_INVALID_INPUT               1
-#define JIT_CISA_ERROR                  3
-#define JIT_INVALID_PLATFORM            5
+int JITCompileAllOptions(const char *kernelName, const void *kernelIsa,
+                         unsigned int kernelIsaSize, void *&genBinary,
+                         unsigned int &genBinarySize, const char *platformStr,
+                         int majorVersion, int minorVersion, int numArgs,
+                         const char *args[], char *errorMsg,
+                         vISA::FINALIZER_INFO *jitInfo, void *gtpin_init) {
+  // This function becomes the new entry point even for JITCompile clients.
+  if (kernelName == NULL || kernelIsa == NULL ||
+      std::string_view(kernelName).size() > COMMON_ISA_MAX_KERNEL_NAME_LEN) {
+    return JIT_INVALID_INPUT;
+  }
+  // This must be done before processing the options,
+  // as some options depend on the platform
+  TARGET_PLATFORM platform =
+      vISA::PlatformInfo::getVisaPlatformFromStr(platformStr);
+  if (platform == GENX_NONE) {
+    return JIT_INVALID_PLATFORM;
+  }
 
-// create a parser interface for lex and yacc.
-// Note that for thread safety this should only be used in CISA.y
-_THREAD CISA_IR_Builder * pCisaBuilder = NULL;
+  genBinary = NULL;
+  genBinarySize = 0;
 
-#ifndef DLL_MODE
-void parse(const char *fileName, std::string testName, int argc, const char *argv[], Options &opt)
-{
-    vISA::Mem_Manager phyRegMem(PHY_REG_MEM_SIZE);
-    vISA::PhyRegPool phyRegPool(phyRegMem, opt.getuInt32Option(vISA_TotalGRFNum));
+  char *isafilebuf = (char *)kernelIsa;
+  CISA_IR_Builder *cisa_builder = NULL;
 
-    // read in common isa binary file
-    int c;
-    char *buf;
-    FILE *commonISAInput = NULL;
-    long file_size;
-    unsigned byte_pos = 0;
-    common_isa_header commonISAHeader;
-    vISA::Mem_Manager globalMem(KERNEL_MEM_SIZE);
-
-    // open common isa file
-    if ((commonISAInput = fopen(fileName, "rb")) == NULL)
-    {
-        fprintf(stderr, "Cannot open file %s\n", fileName);
-        exit(1);
-    }
-
-    fseek(commonISAInput, 0, SEEK_END);
-    file_size = ftell(commonISAInput);
-    fseek(commonISAInput, 0, SEEK_SET);
-
-    buf = (char*)globalMem.alloc(file_size + 1);
-    char *buf_ptr = buf;
-    while ((c = fgetc(commonISAInput)) != EOF) {
-        *buf_ptr = c;
-        buf_ptr++;
-    }
-
-    processCommonISAHeader(commonISAHeader, byte_pos, buf, &globalMem);
-    fclose(commonISAInput);
-    vISA::Mem_Manager mem(4096);
-
-    /// Try opening the file.
-    FILE* isafile = fopen(fileName, "rb");
-    if (!isafile) {
-        cerr << "Failure, unable to be opened." << endl;
-        exit(EXIT_FAILURE);
-    }
-
-    /// Calculate file size.
-    fseek(isafile, 0, SEEK_END);
-    long isafilesize = ftell(isafile);
-    rewind(isafile);
-
-    /// Reading file into buffer.
-    char* isafilebuf = (char*)mem.alloc(isafilesize);
-    if (isafilesize != fread(isafilebuf, 1, isafilesize, isafile))
-    {
-        cerr << "Unable to read entire file into buffer." << endl;
-        exit(EXIT_FAILURE);
-    }
-    fclose(isafile);
-
-    TARGET_PLATFORM platform = getGenxPlatform();
-    CM_VISA_BUILDER_OPTION builderOption =
-        (platform == GENX_NONE) ? CM_CISA_BUILDER_CISA : CM_CISA_BUILDER_BOTH;
-    CISA_IR_Builder* cisa_builder = NULL;
-    VISA_WA_TABLE visaWaTable;
-
-    CISA_IR_Builder::CreateBuilder(cisa_builder, vISA_MEDIA, builderOption, platform, argc, argv, &visaWaTable, true);
-    MUST_BE_TRUE(cisa_builder, "cisa_builder is NULL.");
-
-    vector<VISAKernel*> kernels;
-    readIsaBinaryNG(isafilebuf, cisa_builder, kernels, NULL, COMMON_ISA_MAJOR_VER, COMMON_ISA_MINOR_VER);
-    std::string binFileName;
-
-    if (cisa_builder->m_options.getOption(vISA_OutputvISABinaryName))
-    {
-        const char* cisaBinaryName = NULL;
-        cisa_builder->m_options.getOption(vISA_GetvISABinaryName, cisaBinaryName);
-        binFileName = cisaBinaryName;
-    }
-
-    // Pass testname to CISA IR Builder instance so that
-    // it can use it to create filename for FC patch
-    cisa_builder->setTestName(testName);
-
-    int result = cisa_builder->Compile((char*)binFileName.c_str());
-    CISA_IR_Builder::DestroyBuilder(cisa_builder);
-    if (result != CM_SUCCESS)
-    {
-        exit(1);
-    }
-}
+  // HW mode: default: GEN path; if dump/verify/debug: Both path
+  VISA_BUILDER_OPTION builderOption = VISA_BUILDER_GEN;
+#if defined(_DEBUG)
+  builderOption = VISA_BUILDER_BOTH;
 #endif
 
-int JITCompileAllOptions(const char* kernelName,
-    const void* kernelIsa,
-    unsigned int kernelIsaSize,
-    void* &genBinary,
-    unsigned int& genBinarySize,
-    const char* platform,
-    int majorVersion,
-    int minorVersion,
-    int numArgs,
-    const char* args[],
-    char* errorMsg,
-    FINALIZER_INFO* jitInfo,
-    void* gtpin_init)
-{
-    // This function becomes the new entry point even for JITCompile clients.
-    if (kernelName == NULL || kernelIsa == NULL || strlen(kernelName) > COMMON_ISA_MAX_KERNEL_NAME_LEN)
-    {
-        return JIT_INVALID_INPUT;
-    }
-    // This must be done before processing the options,
-    // as some options depend on the platform
-    if (SetPlatform(platform) != 0)
-    {
-        return JIT_INVALID_PLATFORM;
-    }
+  CISA_IR_Builder::CreateBuilder(cisa_builder, vISA_DEFAULT, builderOption,
+                                 platform, numArgs, args);
+  if (!cisa_builder) {
+    return JIT_CISA_ERROR;
+  }
+  cisa_builder->setGtpinInit(gtpin_init);
 
-    genBinary = NULL;
-    genBinarySize = 0;
+  std::vector<VISAKernel *> kernels;
+  bool passed = readIsaBinaryNG(isafilebuf, cisa_builder, kernels, kernelName,
+                                majorVersion, minorVersion);
 
-    char* isafilebuf = (char*)kernelIsa;
-    CISA_IR_Builder* cisa_builder = NULL;
-    // HW mode: default: GEN path; if dump/verify: Both path
-    CM_VISA_BUILDER_OPTION builderOption = CM_CISA_BUILDER_GEN;
+  if (!passed) {
+    return JIT_CISA_ERROR;
+  }
 
-    VISA_WA_TABLE visaWaTable;
+  cisa_builder->Compile("");
 
-    CISA_IR_Builder::CreateBuilder(cisa_builder, vISA_MEDIA, builderOption, getGenxPlatform(), numArgs, args, &visaWaTable, true);
-    cisa_builder->setGtpinInit(gtpin_init);
+  VISAKernel *kernel = kernels[0];
+  vISA::FINALIZER_INFO *tempJitInfo = NULL;
+  void *genxBinary = NULL;
+  int size = 0;
+  kernel->GetJitInfo(tempJitInfo);
+  if (!tempJitInfo) {
+      return JIT_CISA_ERROR;
+  }
+  kernel->GetGenxDebugInfo(tempJitInfo->genDebugInfo,
+                           tempJitInfo->genDebugInfoSize);
 
-    if (!cisa_builder)
-    {
-        return JIT_CISA_ERROR;
-    }
+  if (gtpin_init) {
+    // Return free GRF info
+    kernel->GetGTPinBuffer(tempJitInfo->freeGRFInfo,
+                           tempJitInfo->freeGRFInfoSize, 0);
+  }
 
-    vector<VISAKernel*> kernels;
-    bool passed = readIsaBinaryNG(isafilebuf, cisa_builder, kernels, kernelName, majorVersion, minorVersion);
+  if (jitInfo != NULL)
+    *jitInfo = *tempJitInfo;
 
-    if (!passed)
-    {
-        return JIT_CISA_ERROR;
-    }
+  if (!(0 == kernel->GetGenxBinary(genxBinary, size) && genxBinary != NULL)) {
+    return JIT_INVALID_INPUT;
+  }
+  genBinary = genxBinary;
+  genBinarySize = size;
 
-    cisa_builder->Compile("");
-
-    VISAKernel* kernel = kernels[0];
-    FINALIZER_INFO* tempJitInfo = NULL;
-    void* genxBinary = NULL;
-    int size = 0;
-    kernel->GetJitInfo(tempJitInfo);
-    void* buf;
-    unsigned int bufSize;
-    kernel->GetGenxDebugInfo(tempJitInfo->genDebugInfo, tempJitInfo->genDebugInfoSize, buf, bufSize);
-
-    if (gtpin_init)
-    {
-        // Return free GRF info
-        kernel->GetGTPinBuffer(tempJitInfo->freeGRFInfo, tempJitInfo->freeGRFInfoSize);
-    }
-
-    if (jitInfo != NULL && tempJitInfo != NULL)
-        memcpy_s(jitInfo, sizeof(FINALIZER_INFO), tempJitInfo, sizeof(FINALIZER_INFO));
-
-    if (!(0 == kernel->GetGenxBinary(genxBinary, size) && genxBinary != NULL))
-    {
-        return JIT_INVALID_INPUT;
-    }
-    genBinary = genxBinary;
-    genBinarySize = size;
-
-    CISA_IR_Builder::DestroyBuilder(cisa_builder);
-    return JIT_SUCCESS;
+  CISA_IR_Builder::DestroyBuilder(cisa_builder);
+  return JIT_SUCCESS;
 }
 
 /**
-  * This is the main entry point for CM.
-  */
-DLL_EXPORT int JITCompile(const char* kernelName,
-                          const void* kernelIsa,
-                          unsigned int kernelIsaSize,
-                          void* &genBinary,
-                          unsigned int& genBinarySize,
-                          const char* platform,
-                          int majorVersion,
-                          int minorVersion,
-                          int numArgs,
-                          const char* args[],
-                          char* errorMsg,
-                          FINALIZER_INFO* jitInfo)
-{
-    // JITCompile will invoke the other JITCompile API that supports relocation.
-    // Via this path, relocs will be NULL. This way we can share a single
-    // implementation of JITCompile.
+ * This is the main entry point for CM.
+ */
+DLL_EXPORT int JITCompile(const char *kernelName, const void *kernelIsa,
+                          unsigned int kernelIsaSize, void *&genBinary,
+                          unsigned int &genBinarySize, const char *platform,
+                          int majorVersion, int minorVersion, int numArgs,
+                          const char *args[], char *errorMsg,
+                          vISA::FINALIZER_INFO *jitInfo) {
+  // JITCompile will invoke the other JITCompile API that supports relocation.
+  // Via this path, relocs will be NULL. This way we can share a single
+  // implementation of JITCompile.
 
-    return JITCompileAllOptions(kernelName, kernelIsa, kernelIsaSize, genBinary, genBinarySize,
-        platform, majorVersion, minorVersion, numArgs, args, errorMsg, jitInfo, nullptr);
+  return JITCompileAllOptions(
+      kernelName, kernelIsa, kernelIsaSize, genBinary, genBinarySize, platform,
+      majorVersion, minorVersion, numArgs, args, errorMsg, jitInfo, nullptr);
 }
 
-DLL_EXPORT int JITCompile_v2(const char* kernelName,
-    const void* kernelIsa,
-    unsigned int kernelIsaSize,
-    void* &genBinary,
-    unsigned int& genBinarySize,
-    const char* platform,
-    int majorVersion,
-    int minorVersion,
-    int numArgs,
-    const char* args[],
-    char* errorMsg,
-    FINALIZER_INFO* jitInfo,
-    void* gtpin_init)
-{
-    // JITCompile will invoke the other JITCompile API that supports relocation.
-    // Via this path, relocs will be NULL. This way we can share a single
-    // implementation of JITCompile.
-    return JITCompileAllOptions(kernelName, kernelIsa, kernelIsaSize, genBinary, genBinarySize,
-        platform, majorVersion, minorVersion, numArgs, args, errorMsg, jitInfo, gtpin_init);
+DLL_EXPORT int JITCompile_v2(const char *kernelName, const void *kernelIsa,
+                             unsigned int kernelIsaSize, void *&genBinary,
+                             unsigned int &genBinarySize, const char *platform,
+                             int majorVersion, int minorVersion, int numArgs,
+                             const char *args[], char *errorMsg,
+                             vISA::FINALIZER_INFO *jitInfo, void *gtpin_init) {
+  // JITCompile will invoke the other JITCompile API that supports relocation.
+  // Via this path, relocs will be NULL. This way we can share a single
+  // implementation of JITCompile.
+  return JITCompileAllOptions(
+      kernelName, kernelIsa, kernelIsaSize, genBinary, genBinarySize, platform,
+      majorVersion, minorVersion, numArgs, args, errorMsg, jitInfo, gtpin_init);
 }
 
-DLL_EXPORT void getJITVersion(unsigned int& majorV, unsigned int& minorV )
-{
-    majorV = COMMON_ISA_MAJOR_VER;
-    minorV = COMMON_ISA_MINOR_VER;
+DLL_EXPORT void getJITVersion(unsigned int &majorV, unsigned int &minorV) {
+  majorV = COMMON_ISA_MAJOR_VER;
+  minorV = COMMON_ISA_MINOR_VER;
 }
 
-#ifndef  DLL_MODE
+#ifndef DLL_MODE
 
-/// Returns true if a string ends with an expected suffix.
-static bool endsWith(const std::string &str, const std::string &suf)
-{
-    if (str.length() < suf.length())
-        return false;
-    return 0 == str.compare(str.length() - suf.length(), suf.length(), suf);
-}
-
-int main( int argc, const char *argv[] )
-{
-    char fileName[256];
-    std::string testName = "F5";
-    cout << argv[0];
-    for (int i = 1; i < argc; i++) cout << " " << argv[i];
-    cout << endl;
+int main(int argc, const char *argv[]) {
+  // Dump to cerr to avoid polluting cout as cout might be used for lit test.
+  std::cerr << argv[0];
+  for (int i = 1; i < argc; i++)
+    std::cerr << " " << argv[i];
+  std::cerr << "\n";
 
 #if 0
-    _CrtSetDbgFlag ( _CRTDBG_ALLOC_MEM_DF | _CRTDBG_LEAK_CHECK_DF );
+    _CrtSetDbgFlag(_CRTDBG_ALLOC_MEM_DF | _CRTDBG_LEAK_CHECK_DF);
     //_crtBreakAlloc = 4763;
 #endif
 
+  // here we let the tool quit instead of crashing
+  if (argc < 2) {
+    Options::showUsage(COUT_ERROR);
+    return EXIT_FAILURE;
+  }
 
-    // here we let the tool quit instead of crashing
-    if (argc < 2)
-    {
-        Options::showUsage(COUT_ERROR);
-        return 1;
-    }
+  // Skip program name and the input .visaasm or .isaasm.
+  int startPos = 1;
+  llvm::StringRef input = argv[1];
+  llvm::StringRef ext = llvm::sys::path::extension(input);
+  if (ext == ".visaasm" || ext == ".isaasm") {
+    startPos++;
+  }
 
-    int startPos = 1;
-    bool parserMode = false;
-    if (endsWith(argv[startPos], ".visaasm") || endsWith(argv[startPos], ".isaasm"))
-    {
-        startPos++;
-        parserMode = true;
-    }
-    else if (endsWith(argv[startPos], ".isa"))
-    {
-        startPos++;
-    }
+  // Note that we process options twice in offline mode (once here and once in
+  // createBuilder), since we have to get some essential options such as
+  // platform and stepping
+  Options opt;
+  if (!opt.parseOptions(argc - startPos, &argv[startPos])) {
+    return EXIT_FAILURE;
+  }
 
-    // Note that we process options twice in offline mode (once here and once in createBuilder),
-    // since we have to get some essential options such as platform and stepping
-    Options opt;
-    if (!opt.parseOptions(argc - startPos, &argv[startPos]))
-    {
-        return 1;
-    }
-    if (opt.getOptionCstr(vISA_DecodeDbg))
-    {
-        const char* dbgName;
-        opt.getOption(vISA_DecodeDbg, dbgName);
-        decodeAndDumpDebugInfo((char*)dbgName);
-        exit(0);
-    }
+  TARGET_PLATFORM platform =
+      static_cast<TARGET_PLATFORM>(opt.getuInt32Option(vISA_PlatformSet));
+  vASSERT(platform != GENX_NONE);
 
-    bool platformIsSet = false;
-    bool dumpCommonIsa = false;
-    bool generateBinary = false;
-    opt.getOption(vISA_PlatformIsSet, platformIsSet);
-    opt.getOption(vISA_GenerateISAASM, dumpCommonIsa);
+  if (const char *dbgName = opt.getOptionCstr(vISA_DecodeDbg)) {
+    decodeAndDumpDebugInfo((char *)dbgName, platform);
+    return EXIT_SUCCESS;
+  }
 
-    if (opt.getOption(vISA_isParseMode))
-        parserMode = true;
+  if (const char *gtpinName = opt.getOptionCstr(vISA_DecodeGTPin)) {
+    return decodeAndDumpGTPinInfo(gtpinName);
+  }
 
-    opt.getOption(vISA_GenerateBinary, generateBinary);
-    if (!platformIsSet && ((!dumpCommonIsa && !parserMode) || generateBinary))
-    {
-        std::cout << "USAGE: must specify platform" << std::endl;
-        Options::showUsage(COUT_ERROR);
-        return 1;
-    }
+  // TODO: Will need to adjust the platform from option for parseBinary() and
+  // parseText() if not specifying platform is allowed at this point.
 
-    //
-    // for debug print lex results to stdout (default)
-    // for release open "lex.out" and redirect lex results
-    //
-    std::list<std::string> filesList;
-    if (parserMode && opt.getOption(vISA_IsaasmNamesFileUsed))
-    {
-        const char* isaasmNamesFile;
-        opt.getOption(vISA_ISAASMNamesFile, isaasmNamesFile);
-        strcpy_s(fileName, 256, isaasmNamesFile);
-        filesList.push_back(fileName);
-    }
-    else
-    {
-        //
-        // allow input filename with any suffix or no suffix
-        //
-        std::string cmdLine = argv[1];
-        if (!PrepareInput(cmdLine, filesList)) {
-            std::cout << "ERROR: Unable to open input file(s)." << std::endl;
-            return 1;
-        }
-        std::string::size_type testNameEnd = cmdLine.find_last_of(".");
-        if (testNameEnd != std::string::npos)
-            testName = cmdLine.substr(0, testNameEnd);
-        else
-            testName = cmdLine;
+  //
+  // for debug print lex results to stdout (default)
+  // for release open "lex.out" and redirect lex results
+  //
 
-        std::string::size_type numChars = cmdLine.copy(fileName, std::string::npos);
-        fileName[numChars] = '\0';
-    }
+  // holds storage for the stem of input file.
+  std::string stem;
 
-    for (auto fName : filesList)
-    {
-        if (parserMode)
-        {
-            parseWrapper(fName.c_str(), argc - startPos, &argv[startPos], opt);
-        }
-        else
-        {
-            parse(fName.c_str(), testName, argc - startPos, &argv[startPos], opt);
-        }
-    }
+  // If the file name is not set by the user, then use the same
+  // file name (drop path)
+  // we do not include an extension as other logic suffixes that later
+  // depending on the desired
+  //   e.g. foo/bar.visaasm ==> ./bar
+  if (!opt.isOptionSetByUser(VISA_AsmFileName)) {
+    stem = llvm::sys::path::stem(input).str();
+    opt.setOptionInternally(VISA_AsmFileName, stem.c_str());
+  }
 
+  int err = parseText(input, argc - startPos, &argv[startPos], opt);
 
 #ifdef COLLECT_ALLOCATION_STATS
 #if 0
@@ -428,144 +245,110 @@ int main( int argc, const char *argv[] )
     cout << "# memory managers: " << numMemManagers << endl;
     cout << "Max Arena list length: " << maxArenaLength << endl;
 #else
-    cout << numAllocations << "\t" << (totalAllocSize / 1024) << "\t" <<
-        numMallocCalls << "\t" << (totalMallocSize / 1024) << "\t" << numMemManagers <<
-        "\t" << maxArenaLength << endl;
+  cout << numAllocations << "\t" << (totalAllocSize / 1024) << "\t"
+       << numMallocCalls << "\t" << (totalMallocSize / 1024) << "\t"
+       << numMemManagers << "\t" << maxArenaLength << endl;
 #endif
 #endif
-    return 0;
+  return err;
 }
 #endif
 
-DLL_EXPORT void freeBlock(void* ptr)
-{
-    if (ptr != NULL)
-    {
-        free(ptr);
-    }
-}
-
-void* allocCodeBlock(size_t sz)
-{
-    // allocate buffer for the Gen kernel binary.
-    // for now just use malloc, but eventually runtime should provide this function
-    return (char*) malloc(sz * sizeof(char));
+DLL_EXPORT void freeBlock(void *ptr) {
+  if (ptr != NULL) {
+    free(ptr);
+  }
 }
 
 #ifndef DLL_MODE
 
-extern int CISAparse();
+extern int CISAparse(CISA_IR_Builder *builder);
+extern void resetGlobalVariables();
 
-void parseWrapper(const char *fileName, int argc, const char *argv[], Options &opt)
-{
-    vISA::Mem_Manager cisaBinaryMem(4194304);
-    vISA::Mem_Manager phyRegMem(PHY_REG_MEM_SIZE);
-    vISA::PhyRegPool phyRegPool(phyRegMem, opt.getuInt32Option(vISA_TotalGRFNum));
-    int num_kernels = 0;
-    std::string testName;
+int parseText(llvm::StringRef fileName, int argc, const char *argv[],
+              Options &opt) {
+  TARGET_PLATFORM platform =
+      static_cast<TARGET_PLATFORM>(opt.getuInt32Option(vISA_PlatformSet));
+  CISA_IR_Builder *cisa_builder = nullptr;
+  auto err = CISA_IR_Builder::CreateBuilder(
+      cisa_builder, vISA_ASM_READER, VISA_BUILDER_BOTH, platform, argc, argv);
+  if (err)
+    return EXIT_FAILURE;
 
-    std::list<std::string> file_names;
-    bool isaasmNamesFileUsed =  false;
+  CISAin = fopen(fileName.data(), "r");
+  if (!CISAin) {
+    std::cerr << fileName.data() << ": cannot open vISA assembly file\n";
+    return EXIT_FAILURE;
+  }
 
-    opt.getOption(vISA_IsaasmNamesFileUsed, isaasmNamesFileUsed);
-    if (isaasmNamesFileUsed) {
-        std::ifstream os;
-        os.open(fileName, std::ios::in);
-        if (!os.is_open()) {
-            printf("Could not open an isaasm names input file.\n");
-            exit(1);
-        }
-
-        std::string line;
-        while (!os.eof()) {
-            std::getline(os, line);
-            if (line == "")
-                continue;
-            file_names.push_back(line);
-            num_kernels++;
-        }
-        os.close();
+  CISAdebug = 0;
+  int fail = CISAparse(cisa_builder);
+  resetGlobalVariables();
+  fclose(CISAin);
+  if (fail) {
+    if (cisa_builder->HasCriticalMsg()) {
+      std::cerr << cisa_builder->GetCriticalMsg();
+    } else {
+      std::cerr << "error during parsing: CISAparse() returned " << fail
+                << "\n";
     }
-    else {
-        num_kernels = 0;
-        file_names.push_back(fileName);
-        num_kernels++;
-    }
-
-    //used to ignore duplicate file names
-    std::map<std::string, bool> files_parsed;
-
-    // isaasm path is vISA path only; input: .isaasm, output: .isa
-    TARGET_PLATFORM platform = getGenxPlatform();
-    CM_VISA_BUILDER_OPTION builderOption =
-        (platform == GENX_NONE) ? CM_CISA_BUILDER_CISA : CM_CISA_BUILDER_BOTH;
-    CISA_IR_Builder *cisa_builder = NULL;
-    VISA_WA_TABLE visaWaTable;
-
-    CISA_IR_Builder::CreateBuilder(cisa_builder, vISA_PARSER, builderOption, getGenxPlatform(), argc, argv, &visaWaTable, true);
-
-    for(int i = 0; i < num_kernels; i++)
-    {
-
-        if(files_parsed.find(file_names.front()) != files_parsed.end())
-        {
-            file_names.pop_front();
-            continue;
-        }
-        else
-        {
-            files_parsed[file_names.front()] = true;
-        }
-        //
-        // parser takes pBuilder to create G4_INST inst list
-        //
-        if (!cisa_builder->openCISAParsingFile( file_names.front().c_str(),"r"))
-        {
-            printf("ERROR: Can not open file %s!\n", file_names.front().c_str());
-            exit(1);                        // make the tool quit in error case
-        }
-
-        std::string::size_type testNameEnd = file_names.front().find_last_of(".");
-        std::string::size_type testNameStart = file_names.front().find_last_of("\\");
-
-        if (testNameStart != std::string::npos)
-            testNameStart++;
-        else
-            testNameStart = 0;
-
-        if (testNameEnd != std::string::npos)
-            testName = file_names.front().substr(testNameStart, testNameEnd);
-        else
-            testName = file_names.front();
-
-        CISAdebug = 0;
-        int fail;
-        // remove new programming rule option
-
-        fail = CISAparse();
-        cisa_builder->closeCISAParsingFile();
-        if (fail)
-        {
-            printf("Error during parsing: CISAparse() exited with exit code %d\n", fail);
-            exit(1);
-        }
-
-        file_names.pop_front();
-    }
-
-    std::string binFileName = testName;
-    binFileName.append(".isa");
-
-    bool outputCISABinaryName = false;
-    opt.getOption(vISA_OutputvISABinaryName, outputCISABinaryName);
-    if(outputCISABinaryName)
-    {
-        char const *cisaBinaryName;
-        opt.getOption(vISA_GetvISABinaryName, cisaBinaryName);
-        binFileName = cisaBinaryName;
-    }
-
-    cisa_builder->Compile((char *)binFileName.c_str());
     CISA_IR_Builder::DestroyBuilder(cisa_builder);
+    return EXIT_FAILURE;
+  }
+
+  // If the input text lacks "OutputAsmPath" (and it should), then we can
+  // override it with the implied name here.
+  for (auto it = cisa_builder->kernel_begin(), ie = cisa_builder->kernel_end();
+       it != ie; ++it) {
+    auto k = *it;
+    if (k->getIsKernel() && k->getOutputAsmPath().empty()) {
+      const char *outputPrefix = opt.getOptionCstr(VISA_AsmFileName);
+      k->setOutputAsmPath(outputPrefix);
+      cisa_builder->getOptions()->setOptionInternally(VISA_AsmFileName,
+                                                      outputPrefix);
+    }
+  }
+
+  const bool gtpinEnabled = opt.getOption(vISA_GetFreeGRFInfo) ||
+                            opt.getuInt32Option(vISA_GTPinScratchAreaSize) > 0;
+  if (gtpinEnabled) {
+    for (auto it = cisa_builder->kernel_begin(),
+              ie = cisa_builder->kernel_end();
+         it != ie; ++it)
+      (*it)->SetGTPinInit(nullptr);
+  }
+
+  llvm::SmallString<64> isaasmFileName;
+  if (auto isaasmName = opt.getOptionCstr(vISA_OutputIsaasmName)) {
+    isaasmFileName = isaasmName;
+  } else {
+    // Use VISA_AsmFileName as the stem of the final isaasm.
+    isaasmFileName = opt.getOptionCstr(VISA_AsmFileName);
+    isaasmFileName += ".isaasm";
+  }
+
+  auto compErr = cisa_builder->Compile(isaasmFileName.c_str());
+
+  if (gtpinEnabled) {
+    for (auto it = cisa_builder->kernel_begin(),
+              ie = cisa_builder->kernel_end();
+         it != ie; ++it) {
+      void *gtpinBuffer = nullptr;
+      unsigned int gtpinBufferSize = 0;
+      vISA::FINALIZER_INFO *jitInfo = nullptr;
+      (*it)->GetJitInfo(jitInfo);
+      (*it)->GetGTPinBuffer(gtpinBuffer, gtpinBufferSize,
+                            jitInfo ? jitInfo->stats.spillMemUsed : 0);
+      free(gtpinBuffer);
+    }
+  }
+
+  if (compErr) {
+    std::cerr << cisa_builder->GetCriticalMsg() << "\n";
+    CISA_IR_Builder::DestroyBuilder(cisa_builder);
+    return EXIT_FAILURE;
+  }
+  auto dstbErr = CISA_IR_Builder::DestroyBuilder(cisa_builder);
+  return dstbErr ? EXIT_FAILURE : EXIT_SUCCESS;
 }
 #endif

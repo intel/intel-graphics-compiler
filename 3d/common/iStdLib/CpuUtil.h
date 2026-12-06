@@ -1,34 +1,20 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2019-2022 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
 #pragma once
 
 #include "types.h"
 #include "utility.h"
-#include "UFO/portable_cpuid.h"
 
+#if defined(_M_IX86) || defined(_M_AMD64) || \
+    defined(__i386__) || defined(__x86_64_)
+#include "UFO/portable_cpuid.h"
+#endif
 
 namespace iSTD
 {
@@ -53,7 +39,7 @@ Inline Function:
     GetCpuInstructionLevel
 
 Description:
-    Returns the highest level of IA32 intruction extensions supported by the CPU
+    Returns the highest level of IA32 instruction extensions supported by the CPU
     ( i.e. SSE, SSE2, SSE4, etc )
 
 Output:
@@ -67,7 +53,8 @@ inline CPU_INSTRUCTION_LEVEL GetCpuInstructionLevel( void )
 {
 #if defined(ANDROID) && defined(__SSE4_1__)
     return CPU_INSTRUCTION_LEVEL_SSE4_1;
-#else
+#elif defined(_M_IX86) || defined(_M_AMD64) || \
+      defined(__i386__) || defined(__x86_64_)
     int CPUInfo[4] = { 0, 0, 0, 0 };
 
     __cpuid(CPUInfo, 1);
@@ -95,6 +82,8 @@ inline CPU_INSTRUCTION_LEVEL GetCpuInstructionLevel( void )
     }
 
     return CpuInstructionLevel;
+#else
+    return CPU_INSTRUCTION_LEVEL_UNKNOWN;
 #endif
 }
 

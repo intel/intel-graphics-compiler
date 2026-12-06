@@ -1,41 +1,71 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2026 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+============================= end_copyright_notice ===========================*/
 
 #ifndef IGCLLVM_IR_ATTRIBUTES_H
 #define IGCLLVM_IR_ATTRIBUTES_H
 
-#include <llvm/IR/Attributes.h>
+#include "IGC/common/LLVMWarningsPush.hpp"
+#include "llvm/IR/Attributes.h"
+#include "llvm/IR/LLVMContext.h"
+#include "llvm/IR/Instructions.h"
+#include "IGC/common/LLVMWarningsPop.hpp"
 
-namespace IGCLLVM
-{
-#if LLVM_VERSION_MAJOR == 4
-using llvm::AttributeSet;
-#elif LLVM_VERSION_MAJOR >= 7
-using AttributeSet = llvm::AttributeList;
+#include "llvmWrapper/Support/ModRef.h"
+#include "Probe/Assertion.h"
+
+namespace IGCLLVM {
+
+inline llvm::AttributeList addCapture(llvm::AttributeList &list, llvm::LLVMContext &ctx, uint8_t index,
+                                      IGCLLVM::CaptureComponents capture) {
+#if LLVM_VERSION_MAJOR >= 22
+  return list.addParamAttribute(ctx, {index}, llvm::Attribute::getWithCaptureInfo(ctx, llvm::CaptureInfo(capture)));
+#else
+  IGC_ASSERT_EXIT_MESSAGE(
+      capture == IGCLLVM::CaptureComponents::None,
+      "We only support llvm::Attribute::NoCapture/llvm::CaptureComponents::None on LLVMs below 22.");
+  return list.addParamAttribute(ctx, {index}, llvm::Attribute::get(ctx, llvm::Attribute::NoCapture));
 #endif
 }
 
+inline void setNoCaptureAttributeAtArgIndex(llvm::Function *F, unsigned ArgNo) {
+  if (!F)
+    return;
+
+#if LLVM_VERSION_MAJOR >= 22
+  llvm::LLVMContext &ctx = F->getContext();
+  auto capture = llvm::Attribute::getWithCaptureInfo(ctx, llvm::CaptureInfo(IGCLLVM::CaptureComponents::None));
+  F->addParamAttr(ArgNo, capture);
+#else
+  F->addParamAttr(ArgNo, llvm::Attribute::NoCapture);
 #endif
+}
+
+inline void setNoCaptureAttributeAtArgIndex(llvm::CallInst *CI, unsigned ArgNo) {
+  if (!CI)
+    return;
+
+#if LLVM_VERSION_MAJOR >= 22
+  llvm::LLVMContext &ctx = CI->getContext();
+  auto capture = llvm::Attribute::getWithCaptureInfo(ctx, llvm::CaptureInfo(IGCLLVM::CaptureComponents::None));
+  CI->addParamAttr(ArgNo, capture);
+#else
+  CI->addParamAttr(ArgNo, llvm::Attribute::NoCapture);
+#endif
+}
+
+inline llvm::AttributeMask typeIncompatible(llvm::Type *Ty, llvm::AttributeSet AS = llvm::AttributeSet()) {
+#if LLVM_VERSION_MAJOR >= 22
+  return llvm::AttributeFuncs::typeIncompatible(Ty, AS);
+#else
+  return llvm::AttributeFuncs::typeIncompatible(Ty);
+#endif
+}
+
+} // namespace IGCLLVM
+
+#endif // IGCLLVM_IR_ATTRIBUTES_H

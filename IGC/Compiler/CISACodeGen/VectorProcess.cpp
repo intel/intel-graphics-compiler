@@ -1,45 +1,31 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+============================= end_copyright_notice ===========================*/
 
 #include "Compiler/CISACodeGen/VectorProcess.hpp"
 #include "Compiler/CISACodeGen/ShaderCodeGen.hpp"
 #include "Compiler/CISACodeGen/EmitVISAPass.hpp"
 #include "Compiler/IGCPassSupport.h"
 #include "common/IGCIRBuilder.h"
-
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/IR/DataLayout.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/InstIterator.h>
-#include <llvm/Support/MathExtras.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/Support/Alignment.h"
+#include "llvmWrapper/IR/DerivedTypes.h"
+#include "Probe/Assertion.h"
+#include <algorithm>
+#include <iterator>
 
 using namespace llvm;
 using namespace IGC;
+using IGCLLVM::FixedVectorType;
 
 //
 // Description of VectorProcess Pass
@@ -140,42 +126,34 @@ using namespace IGC;
 //
 //        Using A64, do nothing.
 //
-namespace
-{
-    class VectorProcess : public FunctionPass
-    {
-    public:
-        typedef SmallVector<Instruction*, 32> InstWorkVector;
+namespace {
+class VectorProcess : public FunctionPass {
+public:
+  typedef SmallVector<Instruction *, 32> InstWorkVector;
 
-        static char ID; // Pass identification, replacement for typeid
-        VectorProcess()
-            : FunctionPass(ID)
-            , m_DL(nullptr)
-            , m_C(nullptr)
-            , has_8Byte_A64_BS(true)
-            , m_WorkList()
-        {
-            initializeVectorProcessPass(*PassRegistry::getPassRegistry());
-        }
-        StringRef getPassName() const override { return "VectorProcess"; }
-        bool runOnFunction(Function& F) override;
-        void getAnalysisUsage(AnalysisUsage& AU) const override
-        {
-            AU.setPreservesCFG();
-            AU.addRequired<CodeGenContextWrapper>();
-        }
+  static char ID; // Pass identification, replacement for typeid
+  VectorProcess() : FunctionPass(ID), m_DL(nullptr), m_C(nullptr), has_QW_BTS_GS(false), m_WorkList() {
+    initializeVectorProcessPass(*PassRegistry::getPassRegistry());
+  }
+  StringRef getPassName() const override { return "VectorProcess"; }
+  bool runOnFunction(Function &F) override;
+  void getAnalysisUsage(AnalysisUsage &AU) const override {
+    AU.setPreservesCFG();
+    AU.addRequired<CodeGenContextWrapper>();
+  }
 
-    private:
-        bool reLayoutLoadStore(Instruction* Inst);
-        bool optimizeBitCast(BitCastInst* BC);
+private:
+  bool reLayoutLoadStore(Instruction *Inst);
+  bool optimizeBitCast(BitCastInst *BC);
+  Value *ProcessMergeValue(Instruction *Inst, Value *V, Type *NewTy, Type *NewIntETy, Type *NewIntTy) const;
 
-    private:
-        const DataLayout* m_DL;
-        LLVMContext* m_C;
-        bool has_8Byte_A64_BS; // true if 8-byte A64 Byte scattered is supported
-        InstWorkVector m_WorkList;
-    };
-}
+private:
+  const DataLayout *m_DL;
+  LLVMContext *m_C;
+  bool has_QW_BTS_GS;    // true if qword BTS Gather/Scatter is supported
+  InstWorkVector m_WorkList;
+};
+} // namespace
 
 // Register pass to igc-opt
 #define PASS_FLAG "igc-vectorprocess"
@@ -188,436 +166,463 @@ IGC_INITIALIZE_PASS_END(VectorProcess, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONL
 
 char VectorProcess::ID = 0;
 
-FunctionPass* IGC::createVectorProcessPass()
-{
-    return new VectorProcess();
+FunctionPass *IGC::createVectorProcessPass() { return new VectorProcess(); }
+
+bool VectorProcess::reLayoutLoadStore(Instruction *Inst) {
+  LoadInst *const LI = dyn_cast<LoadInst>(Inst);
+  StoreInst *const SI = dyn_cast<StoreInst>(Inst);
+  GenIntrinsicInst *const II = dyn_cast<GenIntrinsicInst>(Inst);
+
+  Value *Ptr = nullptr;
+  Type *Ty = nullptr;
+  if (nullptr != LI) {
+    Ptr = LI->getPointerOperand();
+    Ty = LI->getType();
+  } else if (nullptr != SI) {
+    IGC_ASSERT(0 < SI->getNumOperands());
+    IGC_ASSERT(nullptr != SI->getOperand(0));
+
+    Ptr = SI->getPointerOperand();
+    Ty = SI->getOperand(0)->getType();
+  } else {
+    IGC_ASSERT(nullptr != II);
+    IGC_ASSERT(0 < II->getNumOperands());
+    IGC_ASSERT(nullptr != II->getOperand(0));
+
+    Ptr = II->getOperand(0);
+
+    if (II->getIntrinsicID() == GenISAIntrinsic::GenISA_ldrawvector_indexed ||
+        II->getIntrinsicID() == GenISAIntrinsic::GenISA_ldraw_indexed ||
+        II->getIntrinsicID() == GenISAIntrinsic::GenISA_PredicatedLoad) {
+      Ty = II->getType();
+    } else if (II->getIntrinsicID() == GenISAIntrinsic::GenISA_storerawvector_indexed ||
+               II->getIntrinsicID() == GenISAIntrinsic::GenISA_storeraw_indexed) {
+      IGC_ASSERT(2 < IGCLLVM::getNumArgOperands(II));
+      IGC_ASSERT(nullptr != II->getArgOperand(2));
+
+      Ty = II->getArgOperand(2)->getType();
+    } else if (II->getIntrinsicID() == GenISAIntrinsic::GenISA_PredicatedStore) {
+      IGC_ASSERT(1 < IGCLLVM::getNumArgOperands(II));
+      IGC_ASSERT(nullptr != II->getArgOperand(1));
+
+      Ty = II->getArgOperand(1)->getType();
+    } else {
+      IGC_ASSERT_MESSAGE(0, "Internal Error: unknown intrinsic");
+    }
+  }
+
+  IGC_ASSERT(nullptr != Ptr);
+  IGC_ASSERT(nullptr != Ty);
+
+  IGCLLVM::FixedVectorType *const VTy = dyn_cast<IGCLLVM::FixedVectorType>(Ty);
+
+  // Treat a scalar as 1-element vector
+  uint32_t nelts = VTy ? int_cast<uint32_t>(VTy->getNumElements()) : 1;
+  Type *eTy = VTy ? VTy->getElementType() : Ty;
+  uint32_t eTyBits = int_cast<unsigned int>(m_DL->getTypeSizeInBits(eTy));
+
+  IGC_ASSERT_MESSAGE((eTyBits == 8 || eTyBits == 16 || eTyBits == 32 || eTyBits == 64),
+                     "the Size of Vector element must be 8/16/32/64 bits.");
+
+  uint32_t eTyBytes = (eTyBits >> 3);
+  uint32_t TBytes = nelts * eTyBytes; // Total size in bytes
+
+  //
+  // Assumption:
+  //    1. if the size of vector < 4 bytes, it must be 1 or 2 bytes (never 3);
+  //    2. if the size of vector >= 4 bytes, it must be multiple of DW
+  // Those 2 assumption are guaranteed by VectorPreProcess.
+  //
+  // So far, we are using A32 untyped and byte scattered messages,
+  // and A64 scattered messages and A64 untyped messages.
+  //
+  // A32: using DW as the new element type.
+  // A64: the new element type will be:
+  //        unaligned load/store: DW if no 8-byte A64 byte scattered message
+  //                              QW otherwise;
+  //        aligned vector of long type:  use QW
+  //        others: use DW.
+  // For vector whose size is smaller than 4 bytes, they must be converted
+  // to a 1-element vector (or scalar) so all elements are read/written with
+  // a single message.
+  //
+  Type *new_eTy;
+  uint32_t new_nelts;
+  PointerType *PtrTy = cast<PointerType>(Ptr->getType());
+
+  if (TBytes == 1) {
+    IGC_ASSERT_MESSAGE(nelts == 1, "Internal Error: something wrong");
+    return false;
+  } else if (TBytes == 2 || TBytes == 4) {
+    if (nelts == 1) {
+      // No conversion needed.
+      return false;
+    }
+    new_nelts = 1;
+    new_eTy = (TBytes == 2) ? Type::getInt16Ty(*m_C) : Type::getInt32Ty(*m_C);
+  } else {
+    // This handles all the other cases
+    CodeGenContext *cgCtx = nullptr;
+    cgCtx = getAnalysis<CodeGenContextWrapper>().getCodeGenContext();
+    bool useA64 = IGC::isA64Ptr(PtrTy, cgCtx);
+    bool useBSS = IGC::DecodeBufferType(PtrTy->getAddressSpace()) == IGC::BINDLESS;
+    alignment_t align;
+    if (LI) {
+      align = IGCLLVM::getAlignmentValue(LI);
+    } else if (SI) {
+      align = IGCLLVM::getAlignmentValue(SI);
+    } else if (II && II->getIntrinsicID() == GenISAIntrinsic::GenISA_PredicatedLoad) {
+      align = cast<ConstantInt>(II->getArgOperand(1))->getZExtValue();
+    } else if (II && II->getIntrinsicID() == GenISAIntrinsic::GenISA_PredicatedStore) {
+      align = cast<ConstantInt>(II->getArgOperand(2))->getZExtValue();
+    } else {
+      align = 1;
+    }
+
+    bool useQW = false;
+    if (useA64) {
+      useQW = (TBytes % 8 == 0) && (eTyBytes == 8U && align >= 8U);
+    } else if (useBSS) {
+      useQW = has_QW_BTS_GS && nelts == 1 && (eTyBytes == 8U && align >= 8U);
+    }
+
+    if (EmitPass::shouldGenerateLSCQuery(*cgCtx, Inst) == Tristate::True) {
+      // With LSC, want to use QW if element size is 8 bytes.
+      useQW = (eTyBytes == 8);
+    }
+
+    const uint32_t new_eTyBytes = useQW ? 8 : 4;
+    if (eTyBytes == new_eTyBytes && !eTy->isAggregateType()) {
+      // The original vector is already a good one. Skip.
+      return false;
+    }
+    new_eTy = useQW ? Type::getInt64Ty(*m_C) : Type::getInt32Ty(*m_C);
+    IGC_ASSERT(new_eTyBytes);
+    IGC_ASSERT_MESSAGE((TBytes % new_eTyBytes) == 0, "Wrong new vector size");
+    new_nelts = TBytes / new_eTyBytes;
+  }
+
+  IGCIRBuilder<> Builder(Inst);
+  Type *newVTy;
+  if (new_nelts == 1) {
+    newVTy = new_eTy;
+  } else {
+    newVTy = FixedVectorType::get(new_eTy, new_nelts);
+  }
+  Type *newPtrTy = IGCLLVM::PointerType::get(newVTy, PtrTy->getPointerAddressSpace());
+  Value *newPtr;
+  if (IntToPtrInst *i2p = dyn_cast<IntToPtrInst>(Ptr)) {
+    newPtr = Builder.CreateIntToPtr(i2p->getOperand(0), newPtrTy, "IntToPtr2");
+  } else {
+    newPtr = Builder.CreateBitCast(Ptr, newPtrTy, "vptrcast");
+  }
+
+  // These types are needed when we are dealing with pointers
+  // and using ptrtoint and inttoptr.
+  Type *int_eTy = Type::getIntNTy(*m_C, eTyBits);
+  Type *new_intTy = VTy ? FixedVectorType::get(int_eTy, nelts) : int_eTy;
+
+  if (LI || (II && II->getIntrinsicID() == GenISAIntrinsic::GenISA_PredicatedLoad)) {
+    Instruction *oldLoad = LI ? cast<Instruction>(LI) : cast<Instruction>(II);
+    Instruction *load;
+    if (LI) {
+      load = Builder.CreateAlignedLoad(newVTy, newPtr, IGCLLVM::getCorrectAlign(IGCLLVM::getAlignmentValue(LI)),
+                                       LI->isVolatile(), "vCastload");
+    } else {
+      Type *types[] = {newVTy, newPtrTy, newVTy};
+
+      Function *F = GenISAIntrinsic::getDeclaration(II->getParent()->getParent()->getParent(),
+                                                    GenISAIntrinsic::GenISA_PredicatedLoad, types);
+      load = Builder.CreateCall4(F, newPtr, II->getOperand(1), II->getOperand(2),
+                                 ProcessMergeValue(Inst, II->getOperand(3), newVTy, int_eTy, new_intTy));
+    }
+    load->copyMetadata(*oldLoad);
+
+    Value *V = load;
+
+    if (eTy->isPointerTy()) {
+      // cannot bitcast int to ptr; need to use intToptr.
+      // First, cast the loaded value to a vector type that is same to
+      //        the original vector type with ptr element type replaced
+      //        with int-element type.
+      // second, IntToPtr cast to the original vector type.
+      V = Builder.CreateBitCast(V, new_intTy);
+      if (VTy) {
+        // If we need a vector inttoptr, scalarize it here.
+        auto *BC = V;
+        V = UndefValue::get(Ty);
+        for (unsigned i = 0; i < nelts; i++) {
+          auto *EE = Builder.CreateExtractElement(BC, i);
+          auto *ITP = Builder.CreateIntToPtr(EE, eTy);
+          V = Builder.CreateInsertElement(V, ITP, i);
+        }
+      } else {
+        V = Builder.CreateIntToPtr(V, Ty);
+      }
+    } else {
+      // TODO: if Ty is Aggregate type then this bitCast conradicts to LLVM spec
+      V = Builder.CreateBitCast(V, Ty);
+    }
+    oldLoad->replaceAllUsesWith(V);
+    oldLoad->eraseFromParent();
+  } else if (SI || (II && II->getIntrinsicID() == GenISAIntrinsic::GenISA_PredicatedStore)) {
+    Instruction *oldStore = SI ? cast<Instruction>(SI) : cast<Instruction>(II);
+    Value *StoreVal = SI ? SI->getValueOperand() : II->getArgOperand(1);
+    Value *V;
+    if (eTy->isPointerTy()) {
+
+      // Similar to the load. First, PtrtoInt cast to a new vector,
+      // and then bitcast to the stored type.
+      Type *int_eTy = Type::getIntNTy(*m_C, eTyBits);
+      if (VTy) {
+        // If we need a vector inttoptr, scalarize it here.
+        V = UndefValue::get(FixedVectorType::get(int_eTy, nelts));
+        for (unsigned i = 0; i < nelts; i++) {
+          auto *EE = Builder.CreateExtractElement(StoreVal, i);
+          auto *ITP = Builder.CreatePtrToInt(EE, int_eTy);
+          V = Builder.CreateInsertElement(V, ITP, i);
+        }
+      } else if (isa<IntToPtrInst>(StoreVal) && cast<IntToPtrInst>(StoreVal)->getOperand(0)->getType() == int_eTy) {
+        // Detect case when creating PtrToInt and BitCast instructions
+        // is not needed. This is when store value is created from
+        // a vector with the same type as the target vector type.
+        //
+        // e.g. example from a Vulkan shader with variable pointers:
+        // Before:
+        //     %7 = bitcast <2 x i32> %assembled.vect7 to i64
+        //     %Temp-26.i.VP = inttoptr i64 %7 to i32 addrspace(1179648)*
+        //     store i32 addrspace(1179648)* %Temp-26.i.VP, i32 addrspace(1179648)** %6, align 8
+        // After:
+        //     store <2 x i32> %assembled.vect7, <2 x i32>* %vptrcast, align 8
+
+        V = cast<IntToPtrInst>(StoreVal)->getOperand(0);
+      } else {
+        V = Builder.CreatePtrToInt(StoreVal, int_eTy);
+      }
+
+      if (isa<BitCastInst>(V) && (cast<BitCastInst>(V)->getOperand(0)->getType() == newVTy)) {
+        V = cast<BitCastInst>(V)->getOperand(0);
+      } else {
+        V = Builder.CreateBitCast(V, newVTy);
+      }
+    } else {
+      V = Builder.CreateBitCast(StoreVal, newVTy);
+    }
+
+    Instruction *store = nullptr;
+    if (SI && IGCLLVM::getAlignmentValue(SI) == 0) {
+      store = Builder.CreateStore(V, newPtr, SI->isVolatile());
+    } else if (SI) {
+      store = Builder.CreateAlignedStore(V, newPtr, IGCLLVM::getAlign(*SI), SI->isVolatile());
+    } else {
+      Type *types[] = {newPtrTy, newVTy};
+
+      Function *F = GenISAIntrinsic::getDeclaration(II->getParent()->getParent()->getParent(),
+                                                    GenISAIntrinsic::GenISA_PredicatedStore, types);
+      store = Builder.CreateCall4(F, newPtr, V, II->getOperand(2), II->getOperand(3));
+    }
+    store->copyMetadata(*oldStore);
+    oldStore->eraseFromParent();
+  } else if (II->getIntrinsicID() == GenISAIntrinsic::GenISA_ldrawvector_indexed ||
+             II->getIntrinsicID() == GenISAIntrinsic::GenISA_ldraw_indexed) {
+    Type *types[] = {newVTy, newPtrTy};
+
+    Function *F = GenISAIntrinsic::getDeclaration(II->getParent()->getParent()->getParent(),
+                                                  newVTy->isVectorTy() ? GenISAIntrinsic::GenISA_ldrawvector_indexed
+                                                                       : GenISAIntrinsic::GenISA_ldraw_indexed,
+                                                  types);
+    Value *V = Builder.CreateCall4(F, newPtr, II->getOperand(1), II->getOperand(2), II->getOperand(3));
+
+    if (eTy->isPointerTy()) {
+      Type *intETy = Type::getIntNTy(*m_C, eTyBits);
+      Type *newIntTy = VTy ? IGCLLVM::FixedVectorType::get(intETy, nelts) : intETy;
+      V = Builder.CreateBitCast(V, newIntTy);
+      V = Builder.CreateIntToPtr(V, Ty);
+    } else {
+      V = Builder.CreateBitCast(V, Ty);
+    }
+
+    II->replaceAllUsesWith(V);
+    II->eraseFromParent();
+  } else {
+    IGC_ASSERT(II->getIntrinsicID() == GenISAIntrinsic::GenISA_storerawvector_indexed ||
+               II->getIntrinsicID() == GenISAIntrinsic::GenISA_storeraw_indexed);
+    Type *types[] = {newPtrTy, newVTy};
+
+    Function *F = GenISAIntrinsic::getDeclaration(II->getParent()->getParent()->getParent(),
+                                                  newVTy->isVectorTy() ? GenISAIntrinsic::GenISA_storerawvector_indexed
+                                                                       : GenISAIntrinsic::GenISA_storeraw_indexed,
+                                                  types);
+
+    Value *V;
+    if (eTy->isPointerTy()) {
+      Type *intETy = Type::getIntNTy(*m_C, eTyBits);
+      Type *newIntTy = VTy ? IGCLLVM::FixedVectorType::get(intETy, nelts) : intETy;
+      V = Builder.CreatePtrToInt(II->getOperand(2), newIntTy);
+      V = Builder.CreateBitCast(V, newVTy);
+    } else {
+      V = Builder.CreateBitCast(II->getOperand(2), newVTy);
+    }
+
+    Builder.CreateCall5(F, newPtr, II->getOperand(1), V, II->getOperand(3), II->getOperand(4));
+    II->eraseFromParent();
+  }
+  return true;
 }
 
-bool VectorProcess::reLayoutLoadStore(Instruction* Inst)
-{
-    LoadInst* LI = dyn_cast<LoadInst>(Inst);
-    StoreInst* SI = dyn_cast<StoreInst>(Inst);
-    GenIntrinsicInst* II = dyn_cast<GenIntrinsicInst>(Inst);
+bool VectorProcess::optimizeBitCast(BitCastInst *BC) {
+  bool change = false;
+  Value *Src = BC->getOperand(0);
+  Type *SrcTy = Src->getType();
+  Type *Ty = BC->getType();
 
-    assert(
-        (LI || SI ||
-        (II &&
-            (II->getIntrinsicID() == GenISAIntrinsic::GenISA_ldrawvector_indexed ||
-                II->getIntrinsicID() == GenISAIntrinsic::GenISA_storerawvector_indexed)))
-        && "Inst should be either load or store");
-
-    Value* Ptr = nullptr;
-    if (LI != nullptr)
-    {
-        Ptr = LI->getPointerOperand();
-    }
-    else
-        if (SI != nullptr)
-        {
-            Ptr = SI->getPointerOperand();
-        }
-        else
-        {
-            Ptr = II->getOperand(0);
-        }
-
-    Type* Ty;
-    if (LI)
-    {
-        Ty = LI->getType();
-    }
-    else if (SI)
-    {
-        Ty = SI->getOperand(0)->getType();
-    }
-    else if (II->getIntrinsicID() == GenISAIntrinsic::GenISA_ldrawvector_indexed)
-    {
-        Ty = II->getType();
-    }
-    else
-    {
-        Ty = II->getArgOperand(2)->getType();
-    }
-
-    VectorType* VTy = dyn_cast<VectorType>(Ty);
-
-    // Treat a scalar as 1-element vector
-    uint32_t nelts = VTy ? int_cast<uint32_t>(VTy->getNumElements()) : 1;
-    Type* eTy = VTy ? VTy->getElementType() : Ty;
-    uint32_t eTyBits = int_cast<unsigned int>(m_DL->getTypeSizeInBits(eTy));
-
-    assert((eTyBits == 8 || eTyBits == 16 || eTyBits == 32 || eTyBits == 64) &&
-        "the Size of Vector element must be 8/16/32/64 bits.");
-
-    uint32_t eTyBytes = (eTyBits >> 3);
-    uint32_t TBytes = nelts * eTyBytes;  // Total size in bytes
-
-    //
-    // Assumption:
-    //    1. if vector size < 4 bytes, it must be 1 or 2 bytes (never 3);
-    //    2. if vector size >= 4 bytes, it must be multiple of DW
-    // Those 2 assumption are guaranteed by VectorPreProcess.
-    //
-    // So far, we are using A32 untyped and byte scattered messages,
-    // and A64 scattered messages and A64 untyped messages.
-    //
-    // A32: using DW as the new element type.
-    // A64: the new element type will be:
-    //        unaligned load/store: DW if no 8-byte A64 byte scattered message
-    //                              QW otherwise;
-    //        aligned vector of long type:  use QW
-    //        others: use DW.
-    // For vector whose size is smaller than 4 bytes, they must be converted
-    // to a 1-element vector (or scalar) so all elements are read/written with
-    // a single message.
-    //
-    Type* new_eTy;
-    uint32_t new_nelts;
-    PointerType* PtrTy = cast<PointerType>(Ptr->getType());
-
-    if (TBytes == 1)
-    {
-        assert(nelts == 1 && "Internal Error: something wrong");
-        return false;
-    }
-    else if (TBytes == 2 || TBytes == 4)
-    {
-        if (nelts == 1)
-        {
-            // No conversion needed.
-            return false;
-        }
-        new_nelts = 1;
-        new_eTy = (TBytes == 2) ? Type::getInt16Ty(*m_C)
-            : Type::getInt32Ty(*m_C);
-    }
-    else
-    {
-        // This handles all the other cases
-        CodeGenContext* cgCtx = getAnalysis<CodeGenContextWrapper>().getCodeGenContext();
-        bool useA64 = IGC::isA64Ptr(PtrTy, cgCtx);
-        uint32_t align;
-        if (LI)
-        {
-            align = LI->getAlignment();
-        }
-        else
-            if (SI)
-            {
-                align = SI->getAlignment();
-            }
-            else
-            {
-                align = 1;
-            }
-
-        bool useQW = useA64 && ((TBytes % 8) == 0) &&
-            ((has_8Byte_A64_BS && align < 4) || (eTyBytes == 8U && align >= 8U));
-        const uint32_t new_eTyBytes = useQW ? 8 : 4;
-        if (eTyBytes == new_eTyBytes)
-        {
-            // The original vector is already a good one. Skip.
-            return false;
-        }
-        new_eTy = useQW ? Type::getInt64Ty(*m_C) : Type::getInt32Ty(*m_C);
-        assert((TBytes % new_eTyBytes) == 0 && "Wrong new vector size");
-        new_nelts = TBytes / new_eTyBytes;
-    }
-
-    IGCIRBuilder<> Builder(Inst);
-    Type* newVTy;
-    if (new_nelts == 1)
-    {
-        newVTy = new_eTy;
-    }
-    else
-    {
-        newVTy = VectorType::get(new_eTy, new_nelts);
-    }
-    Type* newPtrTy = PointerType::get(newVTy, PtrTy->getPointerAddressSpace());
-    Value* newPtr;
-    if (IntToPtrInst * i2p = dyn_cast<IntToPtrInst>(Ptr))
-    {
-        newPtr = Builder.CreateIntToPtr(i2p->getOperand(0), newPtrTy, "IntToPtr2");
-    }
-    else
-    {
-        newPtr = Builder.CreateBitCast(Ptr, newPtrTy, "vptrcast");
-    }
-
-    if (LI)
-    {
-        Value* V = Builder.CreateAlignedLoad(newPtr,
-            LI->getAlignment(),
-            LI->isVolatile(),
-            "vCastload");
-
-        if (eTy->isPointerTy())
-        {
-            // cannot bitcast int to ptr; need to use intToptr.
-            // First, cast the loaded value to a vector type that is same to
-            //        the original vector type with ptr element type replaced
-            //        with int-element type.
-            // second, IntToPtr cast to the original vector type.
-            Type* int_eTy = Type::getIntNTy(*m_C, eTyBits);
-            Type* new_intTy = VTy ? VectorType::get(int_eTy, nelts) : int_eTy;
-            V = Builder.CreateBitCast(V, new_intTy);
-            if (VTy)
-            {
-                // If we need a vector inttoptr, scalarize it here.
-                auto* BC = V;
-                V = UndefValue::get(Ty);
-                for (unsigned i = 0; i < nelts; i++)
-                {
-                    auto* EE = Builder.CreateExtractElement(BC, i);
-                    auto* ITP = Builder.CreateIntToPtr(EE, eTy);
-                    V = Builder.CreateInsertElement(V, ITP, i);
-                }
-            }
-            else
-            {
-                V = Builder.CreateIntToPtr(V, Ty);
-            }
-        }
-        else
-        {
-            V = Builder.CreateBitCast(V, Ty);
-        }
-        LI->replaceAllUsesWith(V);
-        LI->eraseFromParent();
-    }
-    else
-        if (SI)
-        {
-            Value* StoreVal = SI->getValueOperand();
-            Value* V;
-            if (eTy->isPointerTy())
-            {
-
-                // Similar to the load. First, PtrtoInt cast to a new vector,
-                // and then bitcast to the stored type.
-                Type* int_eTy = Type::getIntNTy(*m_C, eTyBits);
-                if (VTy)
-                {
-                    // If we need a vector inttoptr, scalarize it here.
-                    V = UndefValue::get(VectorType::get(int_eTy, nelts));
-                    for (unsigned i = 0; i < nelts; i++)
-                    {
-                        auto* EE = Builder.CreateExtractElement(StoreVal, i);
-                        auto* ITP = Builder.CreatePtrToInt(EE, int_eTy);
-                        V = Builder.CreateInsertElement(V, ITP, i);
-                    }
-                }
-                else if (isa<IntToPtrInst>(StoreVal) &&
-                    cast<IntToPtrInst>(StoreVal)->getOperand(0)->getType() == int_eTy)
-                {
-                    // Detect case when creating PtrToInt and BitCast instructions
-                    // is not needed. This is when store value is created from
-                    // a vector with the same type as the target vector type.
-                    //
-                    // e.g. example from a Vulkan shader with variable pointers:
-                    // Before:
-                    //     %7 = bitcast <2 x i32> %assembled.vect7 to i64
-                    //     %Temp-26.i.VP = inttoptr i64 %7 to i32 addrspace(1179648)*
-                    //     store i32 addrspace(1179648)* %Temp-26.i.VP, i32 addrspace(1179648)** %6, align 8
-                    // After:
-                    //     store <2 x i32> %assembled.vect7, <2 x i32>* %vptrcast, align 8
-
-                    V = cast<IntToPtrInst>(StoreVal)->getOperand(0);
-                }
-                else
-                {
-                    V = Builder.CreatePtrToInt(StoreVal, int_eTy);
-                }
-
-                if (isa<BitCastInst>(V) &&
-                    (cast<BitCastInst>(V)->getOperand(0)->getType() == newVTy))
-                {
-                    V = cast<BitCastInst>(V)->getOperand(0);
-                }
-                else
-                {
-                    V = Builder.CreateBitCast(V, newVTy);
-                }
-            }
-            else
-            {
-                V = Builder.CreateBitCast(StoreVal, newVTy);
-            }
-            (void)Builder.CreateAlignedStore(V, newPtr,
-                SI->getAlignment(),
-                SI->isVolatile());
-            SI->eraseFromParent();
-        }
-        else if (II->getIntrinsicID() == GenISAIntrinsic::GenISA_ldrawvector_indexed)
-        {
-            Type* types[] =
-            {
-                newVTy,
-                newPtrTy
-            };
-
-            Function* F = GenISAIntrinsic::getDeclaration(
-                II->getParent()->getParent()->getParent(),
-                GenISAIntrinsic::GenISA_ldrawvector_indexed,
-                types);
-            Value* V = Builder.CreateCall3(F, newPtr, II->getOperand(1), II->getOperand(2));
-            V = Builder.CreateBitCast(V, Ty);
-
-            II->replaceAllUsesWith(V);
-            II->eraseFromParent();
-        }
-        else
-        {
-            Type* types[] =
-            {
-                newPtrTy,
-                newVTy
-            };
-
-            Function* F = GenISAIntrinsic::getDeclaration(
-                II->getParent()->getParent()->getParent(),
-                GenISAIntrinsic::GenISA_storerawvector_indexed,
-                types);
-            Value* V = Builder.CreateBitCast(II->getOperand(2), newVTy);
-            Builder.CreateCall4(F, newPtr, II->getOperand(1), V, II->getOperand(3));
-            II->eraseFromParent();
-        }
+  if (Ty == SrcTy) {
+    BC->replaceAllUsesWith(Src);
     return true;
+  }
+
+  // Only handle non-pointer bitcast
+  if (isa<PointerType>(Ty) || isa<PointerType>(SrcTy)) {
+    return false;
+  }
+
+  for (Value::user_iterator UI = BC->user_begin(), UE = BC->user_end(); UI != UE; ++UI) {
+    if (BitCastInst *Inst = dyn_cast<BitCastInst>(*UI)) {
+      IRBuilder<> Builder(Inst);
+      Type *Ty1 = Inst->getType();
+      if (SrcTy == Ty1) {
+        Inst->replaceAllUsesWith(Src);
+      } else {
+        BitCastInst *nBC = (BitCastInst *)Builder.CreateBitCast(Src, Ty1);
+        Inst->replaceAllUsesWith(nBC);
+
+        // Add nBC so it will be processed again.
+        m_WorkList.push_back(nBC);
+      }
+      change = true;
+    }
+  }
+  return change;
 }
 
-bool VectorProcess::optimizeBitCast(BitCastInst* BC)
-{
-    bool change = false;
-    Value* Src = BC->getOperand(0);
-    Type* SrcTy = Src->getType();
-    Type* Ty = BC->getType();
+bool VectorProcess::runOnFunction(Function &F) {
+  CodeGenContext *cgCtx = nullptr;
+  cgCtx = getAnalysis<CodeGenContextWrapper>().getCodeGenContext();
+  bool changed = false;
+  m_DL = &F.getParent()->getDataLayout();
+  m_C = &F.getContext();
+  has_QW_BTS_GS = cgCtx->platform.hasQWGatherScatterBTSMessage();
 
-    if (Ty == SrcTy)
-    {
-        BC->replaceAllUsesWith(Src);
-        return true;
+  //  Adjust load/store layout by inserting bitcast.
+  //  Those bitcasts should not be optimized away.
+  for (inst_iterator I = inst_begin(F), E = inst_end(F); I != E; ++I) {
+    Instruction *inst = &*I;
+    if (isa<LoadInst, StoreInst>(inst)) {
+      m_WorkList.push_back(inst);
+    } else if (GenIntrinsicInst *intrin = dyn_cast<GenIntrinsicInst>(inst)) {
+      if (intrin->getIntrinsicID() == GenISAIntrinsic::GenISA_ldrawvector_indexed ||
+          intrin->getIntrinsicID() == GenISAIntrinsic::GenISA_ldraw_indexed ||
+          intrin->getIntrinsicID() == GenISAIntrinsic::GenISA_storerawvector_indexed ||
+          intrin->getIntrinsicID() == GenISAIntrinsic::GenISA_storeraw_indexed ||
+          intrin->getIntrinsicID() == GenISAIntrinsic::GenISA_PredicatedLoad ||
+          intrin->getIntrinsicID() == GenISAIntrinsic::GenISA_PredicatedStore) {
+        m_WorkList.push_back(inst);
+      }
+    }
+  }
+
+  for (unsigned i = 0; i < m_WorkList.size(); ++i) {
+    if (reLayoutLoadStore(m_WorkList[i])) {
+      changed = true;
+    }
+  }
+  m_WorkList.clear();
+
+  // To remove unnecessary bitcast
+  if (changed) {
+    for (inst_iterator I = inst_begin(F), E = inst_end(F); I != E; ++I) {
+      Instruction *inst = &*I;
+      if (isa<BitCastInst>(inst)) {
+        m_WorkList.push_back(inst);
+      }
     }
 
-    // Only handle non-pointer bitcast
-    if (isa<PointerType>(Ty) || isa<PointerType>(SrcTy))
-    {
-        return false;
-    }
-
-    for (Value::user_iterator UI = BC->user_begin(), UE = BC->user_end();
-        UI != UE; ++UI)
-    {
-        if (BitCastInst * Inst = dyn_cast<BitCastInst>(*UI))
-        {
-            IRBuilder<> Builder(Inst);
-            Type* Ty1 = Inst->getType();
-            if (SrcTy == Ty1)
-            {
-                Inst->replaceAllUsesWith(Src);
-            }
-            else
-            {
-                BitCastInst* nBC = (BitCastInst*)Builder.CreateBitCast(Src, Ty1);
-                Inst->replaceAllUsesWith(nBC);
-
-                // Add nBC so it will be processed again.
-                m_WorkList.push_back(nBC);
-            }
-            change = true;
+    bool doclean = false;
+    for (unsigned i = 0; i < m_WorkList.size(); ++i) {
+      if (BitCastInst *Inst = dyn_cast<BitCastInst>(m_WorkList[i])) {
+        if (optimizeBitCast(Inst)) {
+          doclean = true;
         }
+      }
     }
-    return change;
-}
 
-bool VectorProcess::runOnFunction(Function& F)
-{
-    CodeGenContext* cgCtx = getAnalysis<CodeGenContextWrapper>().getCodeGenContext();
-    bool changed = false;
-    m_DL = &F.getParent()->getDataLayout();
-    m_C = &F.getContext();
-    has_8Byte_A64_BS = cgCtx->platform.has8ByteA64ByteScatteredMessage();
-
-    //  Adjust load/store layout by inserting bitcast.
-    //  Those bitcasts should not be optimized away.
-    for (inst_iterator I = inst_begin(F), E = inst_end(F); I != E; ++I)
-    {
-        Instruction* inst = &*I;
-        if (isa<LoadInst>(inst) || isa<StoreInst>(inst))
-        {
-            m_WorkList.push_back(inst);
+    while (doclean) {
+      // Given  b2 = bitcast A,  T2
+      //        b1 = bitcast b2, T1
+      // we say b1's level is 1, b2's level is 2.
+      //
+      // This pass, in theory, can have two-level dead bitcasts.
+      // Therefore, we expect "while" will take three iterations at most. And
+      // WorkList is the set of bitcasts,  which isn't expected to be big.
+      doclean = false;
+      for (unsigned i = 0; i < m_WorkList.size(); ++i) {
+        if (m_WorkList[i] && m_WorkList[i]->use_empty()) {
+          m_WorkList[i]->eraseFromParent();
+          m_WorkList[i] = NULL;
+          doclean = true;
         }
-        else
-            if (GenIntrinsicInst * intrin = dyn_cast<GenIntrinsicInst>(inst))
-            {
-                if (intrin->getIntrinsicID() == GenISAIntrinsic::GenISA_ldrawvector_indexed ||
-                    intrin->getIntrinsicID() == GenISAIntrinsic::GenISA_storerawvector_indexed)
-                {
-                    m_WorkList.push_back(inst);
-                }
-            }
+      }
     }
 
-    for (unsigned i = 0; i < m_WorkList.size(); ++i)
-    {
-        if (reLayoutLoadStore(m_WorkList[i]))
-        {
-            changed = true;
-        }
-    }
     m_WorkList.clear();
-
-    // To remove unnecessary bitcast
-    if (changed)
-    {
-        for (inst_iterator I = inst_begin(F), E = inst_end(F); I != E; ++I)
-        {
-            Instruction* inst = &*I;
-            if (isa<BitCastInst>(inst))
-            {
-                m_WorkList.push_back(inst);
-            }
-        }
-
-        bool doclean = false;
-        for (unsigned i = 0; i < m_WorkList.size(); ++i)
-        {
-            if (BitCastInst * Inst = dyn_cast<BitCastInst>(m_WorkList[i]))
-            {
-                if (optimizeBitCast(Inst))
-                {
-                    doclean = true;
-                }
-            }
-        }
-
-        while (doclean)
-        {
-            // Given  b2 = bitcast A,  T2
-            //        b1 = bitcast b2, T1
-            // we say b1's level is 1, b2's level is 2.
-            //
-            // This pass, in theory, can have two-level dead bitcasts.
-            // Therefore, we expect "while" will take three iterations at most. And
-            // WorkList is the set of bitcasts,  which isn't expected to be big.
-            doclean = false;
-            for (unsigned i = 0; i < m_WorkList.size(); ++i)
-            {
-                if (m_WorkList[i] && m_WorkList[i]->use_empty())
-                {
-                    m_WorkList[i]->eraseFromParent();
-                    m_WorkList[i] = NULL;
-                    doclean = true;
-                }
-            }
-        }
-
-        m_WorkList.clear();
-    }
-    //DumpLLVMIR(cgCtx, "vectorprocess");
-    return changed;
+  }
+  // DumpOrOverrideLLVMIR(cgCtx, "vectorprocess");
+  return changed;
 }
 
+Value *VectorProcess::ProcessMergeValue(Instruction *Inst, Value *V, Type *NewTy, Type *NewIntEType,
+                                        Type *NewIntTy) const {
+  // if V is a zero initializer, undef or poison value, we just need to create
+  // corresponding value of NewTy.
+  if (isa<ConstantAggregateZero>(V)) {
+    if (IGCLLVM::FixedVectorType *NewVTy = dyn_cast<IGCLLVM::FixedVectorType>(NewTy))
+      return ConstantAggregateZero::get(NewVTy);
+    else
+      return Constant::getNullValue(NewTy);
+  }
+
+  if (isa<PoisonValue>(V))
+    return PoisonValue::get(NewTy);
+
+  if (isa<UndefValue>(V))
+    return UndefValue::get(NewTy);
+
+  IRBuilder<> Builder(Inst);
+
+  Type *Ty = V->getType();
+  IGCLLVM::FixedVectorType *const VTy = dyn_cast<IGCLLVM::FixedVectorType>(Ty);
+  uint32_t nelts = VTy ? int_cast<uint32_t>(VTy->getNumElements()) : 1;
+  Type *eTy = VTy ? VTy->getElementType() : Ty;
+
+  if (eTy->isPointerTy()) {
+    // cannot bitcast ptr to int; First, PtrToInt cast
+    // then bitcast int (scalar or vector) to the new type.
+    if (VTy) {
+      // need a vector ptrtoint, scalarize:
+      auto *oldV = V;
+      V = UndefValue::get(NewIntTy);
+      for (unsigned i = 0; i < nelts; ++i) {
+        auto *EE = Builder.CreateExtractElement(oldV, i);
+        auto *PTI = Builder.CreatePtrToInt(EE, NewIntEType);
+        V = Builder.CreateInsertElement(V, PTI, i);
+      }
+    } else {
+      V = Builder.CreatePtrToInt(V, NewIntTy);
+    }
+  }
+
+  return Builder.CreateBitCast(V, NewTy);
+}
 
 //
 // getInfo maps vector to the right messages. It assume that a vector
@@ -642,122 +647,194 @@ bool VectorProcess::runOnFunction(Function& F)
 // (Note that VectorMessage and VectorProcess must be in sync with regard
 //  to this agreetment.)
 //
-void VectorMessage::getInfo(Type* Ty, uint32_t Align, bool useA32,
-    bool forceByteScatteredRW)
-{
-    VectorType* VTy = dyn_cast<VectorType>(Ty);
-    Type* eTy = VTy ? VTy->getVectorElementType() : Ty;
-    unsigned eltSize = m_emitter->GetScalarTypeSizeInRegister(eTy);
-    unsigned nElts = VTy ? VTy->getVectorNumElements() : 1;
-    // total bytes
-    const unsigned TBytes = nElts * eltSize;
+void VectorMessage::getInfo(Type *Ty, uint64_t Align, bool useA32, bool forceByteScatteredRW) {
+  VectorType *VTy = dyn_cast<VectorType>(Ty);
+  Type *eTy = VTy ? cast<VectorType>(VTy)->getElementType() : Ty;
+  unsigned eltSize = Shader->GetScalarTypeSizeInRegister(eTy);
+  unsigned nElts = VTy ? (unsigned)cast<IGCLLVM::FixedVectorType>(VTy)->getNumElements() : 1;
+  // total bytes
+  const unsigned TBytes = nElts * eltSize;
 
-    // Per-channel Max Bytes (MB) that can be read/written by a single send inst
-    unsigned MB;
-    SIMDMode SM = m_emitter->m_currShader->m_SIMDSize;
-    bool has_8B_A64_BS =
-        m_emitter->m_currShader->m_Platform->has8ByteA64ByteScatteredMessage();
-    bool has_8DW_A64_SM =
-        m_emitter->m_currShader->m_Platform->has8DWA64ScatteredMessage();
+  // Per-channel Max Bytes (MB) that can be read/written by a single send inst
+  unsigned MB;
+  SIMDMode SM = Shader->m_SIMDSize;
+  bool has_8DW_A64_SM = Shader->m_Platform->has8DWA64ScatteredMessage();
 
-    //
-    // Set up default message and the data type of the message
-    //
-    MESSAGE_KIND defaultKind;
-    VISA_Type    defaultDataType;
-    if (Align < 4 || TBytes < 4 || forceByteScatteredRW)
-    {
-        if (forceByteScatteredRW)
-        {
-            assert(useA32);
-        }
-        defaultKind = useA32
-            ? MESSAGE_A32_BYTE_SCATTERED_RW
-            : MESSAGE_A64_SCATTERED_RW;
-        MB = useA32
-            ? A32_BYTE_SCATTERED_MAX_BYTES
-            : ((has_8B_A64_BS && eltSize == 8)
-                ? A64_BYTE_SCATTERED_MAX_BYTES_8B
-                : A64_BYTE_SCATTERED_MAX_BYTES);
-        defaultDataType = ISA_TYPE_UB;
-
-        // To make sure that vector and message match.
-        assert((MB == eltSize || (MB > eltSize && nElts == 1)) &&
-            "Internal Error: mismatch layout for vector");
+  //
+  // Set up default message and the data type of the message
+  //
+  MESSAGE_KIND defaultKind;
+  VISA_Type defaultDataType;
+  if (Align < 4 || TBytes < 4 || forceByteScatteredRW) {
+    if (forceByteScatteredRW) {
+      IGC_ASSERT(useA32);
     }
-    else
-    {
-        defaultKind = useA32
-            ? MESSAGE_A32_UNTYPED_SURFACE_RW
-            : MESSAGE_A64_SCATTERED_RW;
+    defaultKind = useA32 ? MESSAGE_A32_BYTE_SCATTERED_RW : MESSAGE_A64_SCATTERED_RW;
+    MB = useA32 ? A32_BYTE_SCATTERED_MAX_BYTES : A64_BYTE_SCATTERED_MAX_BYTES;
+    defaultDataType = ISA_TYPE_UB;
 
-        MB = useA32
-            ? A32_UNTYPED_MAX_BYTES
-            : ((has_8DW_A64_SM && SM == SIMDMode::SIMD8)
-                ? A64_SCATTERED_MAX_BYTES_8DW_SIMD8
-                : A64_SCATTERED_MAX_BYTES_4DW);
+    // To make sure that vector and message match.
+    IGC_ASSERT_MESSAGE((MB == eltSize || (MB > eltSize && nElts == 1)), "Internal Error: mismatch layout for vector");
+  } else {
+    defaultKind = useA32 ? MESSAGE_A32_UNTYPED_SURFACE_RW : MESSAGE_A64_SCATTERED_RW;
 
-        bool allowQWMessage = !useA32 && eltSize == 8 && Align >= 8U;
+    MB = useA32 ? A32_UNTYPED_MAX_BYTES
+                : ((has_8DW_A64_SM && SM == SIMDMode::SIMD8) ? A64_SCATTERED_MAX_BYTES_8DW_SIMD8
+                                                             : A64_SCATTERED_MAX_BYTES_4DW);
 
-        defaultDataType = (eltSize == 8) ? ISA_TYPE_UQ : ISA_TYPE_UD;
-        //To make sure that send returns the correct layout for vector.
-        assert((eltSize == 4 ||                              // common
-            allowQWMessage) && // A64, QW
-            "Internal Error: mismatch layout for vector");
+    [[maybe_unused]] bool allowQWMessage = !useA32 && eltSize == 8 && Align >= 8U;
+
+    defaultDataType = (eltSize == 8) ? ISA_TYPE_UQ : ISA_TYPE_UD;
+    // To make sure that send returns the correct layout for vector.
+    IGC_ASSERT_MESSAGE((eltSize == 4 /* common */ || allowQWMessage /* A64, QW */),
+                       "Internal Error: mismatch layout for vector");
+  }
+
+  MESSAGE_KIND kind = defaultKind;
+  VISA_Type dataType = defaultDataType;
+  unsigned bytes = TBytes;
+  size_t i = 0;
+  for (; bytes >= MB; ++i, bytes -= MB) {
+    IGC_ASSERT(i < (sizeof(insts) / sizeof(*insts)));
+    insts[i].startByte = (uint16_t)(TBytes - bytes);
+    insts[i].kind = kind;
+    insts[i].blkType = dataType;
+    insts[i].blkInBytes = (uint16_t)CEncoder::GetCISADataTypeSize(dataType);
+    IGC_ASSERT(insts[i].blkInBytes);
+    insts[i].numBlks = MB / insts[i].blkInBytes;
+  }
+
+  // Process the remaining elements if any. It could have at most
+  // two separate sends. For example, assuming the remaining bytes
+  // are for <7 x i32> and it is for A64 SIMD8 with align >=4; thus
+  // we will need two sends: one for the first <4 x i32> and the
+  // second for  the remaining <3 x i32>.
+  if (MB == A64_SCATTERED_MAX_BYTES_8DW_SIMD8) {          // MB == 32 bytes
+    unsigned MB2 = A64_SCATTERED_MAX_BYTES_8DW_SIMD8 / 2; // 16 bytes
+    if (bytes > MB2) {
+      IGC_ASSERT(i < (sizeof(insts) / sizeof(*insts)));
+      insts[i].startByte = (uint16_t)(TBytes - bytes);
+      insts[i].kind = kind;
+      insts[i].blkInBytes = (uint16_t)CEncoder::GetCISADataTypeSize(dataType);
+      IGC_ASSERT(insts[i].blkInBytes);
+      insts[i].numBlks = MB2 / insts[i].blkInBytes;
+      ++i;
+      bytes -= MB2;
+    }
+  }
+
+  if (bytes > 0) {
+    if (Align >= 4) {
+      if (!useA32 && eltSize == 4 && bytes == 12) {
+        kind = MESSAGE_A64_UNTYPED_SURFACE_RW;
+      }
     }
 
-    MESSAGE_KIND kind = defaultKind;
-    VISA_Type    dataType = defaultDataType;
+    IGC_ASSERT(i < (sizeof(insts) / sizeof(*insts)));
+    insts[i].startByte = (uint16_t)(TBytes - bytes);
+    insts[i].kind = kind;
+    insts[i].blkType = dataType;
+    insts[i].blkInBytes = (uint16_t)CEncoder::GetCISADataTypeSize(dataType);
+    IGC_ASSERT(insts[i].blkInBytes);
+    insts[i].numBlks = (uint16_t)bytes / insts[i].blkInBytes;
+    ++i;
+  }
+
+  numInsts = i;
+  IGC_ASSERT_MESSAGE(numInsts <= VECMESSAGEINFO_MAX_LEN,
+                     "Vector's size is too big, increase MAX_VECMESSAGEINFO_LEN to fix it!");
+  IGC_ASSERT_MESSAGE(numInsts <= (sizeof(insts) / sizeof(*insts)),
+                     "Vector's size is too big, increase MAX_VECMESSAGEINFO_LEN to fix it!");
+}
+
+void VectorMessage::getLSCInfo(llvm::Type *Ty, uint64_t Align, CodeGenContext *ctx, bool useA32, bool transpose) {
+  IGC_ASSERT(nullptr != ctx);
+  IGC_ASSERT(nullptr != Shader);
+
+  IGCLLVM::FixedVectorType *VTy = dyn_cast<IGCLLVM::FixedVectorType>(Ty);
+  Type *eTy = VTy ? VTy->getContainedType(0) : Ty;
+  unsigned eltSize = Shader->GetScalarTypeSizeInRegister(eTy);
+  unsigned nElts = VTy ? (unsigned)VTy->getNumElements() : 1;
+  // total bytes
+  const unsigned TBytes = nElts * eltSize;
+  unsigned TRANS_VEC_SIZE[8] = {1, 2, 3, 4, 8, 16, 32, 64};
+  MESSAGE_KIND kind = useA32 ? MESSAGE_A32_LSC_RW : MESSAGE_A64_LSC_RW;
+
+  VISA_Type dataType = GetType(Ty, ctx);
+  uint16_t blkInBytes = (uint16_t)CEncoder::GetCISADataTypeSize(dataType);
+
+  // Per-channel Max Bytes (MB) that can be read/written by a single send inst
+  const unsigned int numLanesForSIMDSize = numLanes(Shader->m_SIMDSize);
+  IGC_ASSERT(numLanesForSIMDSize);
+  unsigned int MB = (8 * ctx->platform.getGRFSize()) / numLanesForSIMDSize;
+  if (Align < 4 || (eltSize == 8 && Align < 8)) {
+    MB = eltSize;
+  }
+
+  size_t i = 0;
+  if (transpose) {
     unsigned bytes = TBytes;
-    unsigned short i = 0;
-    for (; bytes >= MB; ++i, bytes -= MB)
-    {
+    for (int j = 0; j < 8; j++) {
+      const unsigned int denominator = blkInBytes * TRANS_VEC_SIZE[7 - j];
+      IGC_ASSERT(denominator);
+
+      if (bytes % denominator == 0) {
+        IGC_ASSERT(i < (sizeof(insts) / sizeof(*insts)));
         insts[i].startByte = (uint16_t)(TBytes - bytes);
         insts[i].kind = kind;
         insts[i].blkType = dataType;
-        insts[i].blkInBytes = (uint16_t)CEncoder::GetCISADataTypeSize(dataType);
-        insts[i].numBlks = MB / insts[i].blkInBytes;
+        insts[i].blkInBytes = blkInBytes;
+        insts[i].numBlks = TRANS_VEC_SIZE[7 - j];
+        bytes -= insts[i].numBlks * blkInBytes;
+        i++;
+        break;
+      } else //
+      {
+        if (bytes / denominator != 0) {
+          IGC_ASSERT(i < (sizeof(insts) / sizeof(*insts)));
+          insts[i].startByte = (uint16_t)(TBytes - bytes);
+          insts[i].kind = kind;
+          insts[i].blkType = dataType;
+          insts[i].blkInBytes = blkInBytes;
+          insts[i].numBlks = TRANS_VEC_SIZE[7 - j];
+          bytes -= insts[i].numBlks * blkInBytes;
+          i++;
+        } // else j++;
+      }
+    }
+    IGC_ASSERT(bytes == 0);
+  } else {
+    unsigned bytes = TBytes;
+    for (; bytes >= MB; ++i, bytes -= MB) {
+      insts[i].startByte = (uint16_t)(TBytes - bytes);
+      insts[i].kind = kind;
+      insts[i].blkType = dataType;
+      insts[i].blkInBytes = (uint16_t)CEncoder::GetCISADataTypeSize(dataType);
+      IGC_ASSERT(insts[i].blkInBytes);
+      insts[i].numBlks = MB / insts[i].blkInBytes;
     }
 
-    // Process the remaining elements if any. It could have at most
-    // two separate sends. For example, assuming the remaining bytes
-    // are for <7 x i32> and it is for A64 SIMD8 with align >=4; thus
-    // we will need two sends: one for the first <4 x i32> and the
-    // second for  the remaining <3 x i32>.
-    if (MB == A64_SCATTERED_MAX_BYTES_8DW_SIMD8)
-    {   // MB == 32 bytes
-        unsigned MB2 = A64_SCATTERED_MAX_BYTES_8DW_SIMD8 / 2; // 16 bytes
-        if (bytes > MB2)
-        {
-            insts[i].startByte = (uint16_t)(TBytes - bytes);
-            insts[i].kind = kind;
-            insts[i].blkInBytes = (uint16_t)CEncoder::GetCISADataTypeSize(dataType);
-            insts[i].numBlks = MB2 / insts[i].blkInBytes;
-            ++i;
-            bytes -= MB2;
-        }
+    while (bytes > 0) {
+      IGC_ASSERT(blkInBytes && bytes % blkInBytes == 0);
+      unsigned numBlks =
+          *std::prev(std::upper_bound(std::begin(TRANS_VEC_SIZE), std::end(TRANS_VEC_SIZE), bytes / blkInBytes));
+
+      insts[i].startByte = (uint16_t)(TBytes - bytes);
+      insts[i].kind = kind;
+      insts[i].blkType = dataType;
+      insts[i].blkInBytes = (uint16_t)CEncoder::GetCISADataTypeSize(dataType);
+      IGC_ASSERT(insts[i].blkInBytes);
+      insts[i].numBlks = numBlks;
+      bytes -= insts[i].numBlks * insts[i].blkInBytes;
+      ++i;
     }
+  }
 
-    if (bytes > 0)
-    {
-        if (Align >= 4)
-        {
-            if (!useA32 && eltSize == 4 && bytes == 12)
-            {
-                kind = MESSAGE_A64_UNTYPED_SURFACE_RW;
-            }
-        }
-
-        insts[i].startByte = (uint16_t)(TBytes - bytes);
-        insts[i].kind = kind;
-        insts[i].blkInBytes = (uint16_t)CEncoder::GetCISADataTypeSize(dataType);
-        insts[i].numBlks = (uint16_t)bytes / insts[i].blkInBytes;
-        ++i;
-    }
-
-    numInsts = i;
-    assert(numInsts <= VECMESSAGEINFO_MAX_LEN &&
-        "Vector's size is too big, increase MAX_VECMESSAGEINFO_LEN to fix it!");
+  numInsts = i;
+  IGC_ASSERT_MESSAGE(numInsts <= VECMESSAGEINFO_MAX_LEN,
+                     "Vector's size is too big, increase MAX_VECMESSAGEINFO_LEN to fix it!");
+  IGC_ASSERT_MESSAGE(numInsts <= (sizeof(insts) / sizeof(*insts)),
+                     "Vector's size is too big, increase MAX_VECMESSAGEINFO_LEN to fix it!");
 }
 
-
+VectorMessage::VectorMessage(EmitPass *emitter) : Shader(emitter->m_currShader) { numInsts = 0; }

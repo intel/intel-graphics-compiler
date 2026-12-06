@@ -1,28 +1,10 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+============================= end_copyright_notice ===========================*/
 
 // An arena based memory manager implementation.
 
@@ -32,22 +14,108 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #define _MEM_MANAGER_H_
 
 #include "Arena.h"
-namespace vISA
-{
-    class Mem_Manager {
-    public:
+#include <memory>
 
-        Mem_Manager(size_t defaultArenaSize);
-        ~Mem_Manager();
+namespace vISA {
+class Mem_Manager {
+public:
+  Mem_Manager(size_t defaultArenaSize);
+  ~Mem_Manager();
 
-        void* alloc(size_t size)
-        {
-            return _arenaManager.AllocDataSpace(size);
-        }
+  Mem_Manager(const Mem_Manager &) = delete;
+  Mem_Manager &operator=(const Mem_Manager &) = delete;
 
-    private:
+  void *alloc(size_t size) {
+    return _arenaManager.AllocDataSpace(size, ArenaHeader::defaultAlign);
+  }
 
-        vISA::ArenaManager _arenaManager;
-    };
-}
+  void *alloc(size_t size, std::align_val_t al) {
+    return _arenaManager.AllocDataSpace(size, static_cast<size_t>(al));
+  }
+
+  // Free all arenas and reinitialize; used to release memory after
+  // Phase 1 compilation of a stack-call function.
+  void releaseMemory() {
+    _arenaManager.FreeArenas();
+    _arenaManager.CreateArena(_arenaManager._defaultArenaSize);
+  }
+
+private:
+  vISA::ArenaManager _arenaManager;
+};
+
+template <class T> class std_arena_based_allocator {
+protected:
+  std::shared_ptr<Mem_Manager> mem_manager_ptr;
+
+public:
+  // for allocator_traits
+  typedef std::size_t size_type;
+  typedef std::ptrdiff_t difference_type;
+  typedef T *pointer;
+  typedef const T *const_pointer;
+  typedef T &reference;
+  typedef const T &const_reference;
+  typedef T value_type;
+
+  ~std_arena_based_allocator() = default;
+
+  explicit std_arena_based_allocator(std::shared_ptr<Mem_Manager> _other_ptr)
+      : mem_manager_ptr(_other_ptr) {}
+
+  explicit std_arena_based_allocator() : mem_manager_ptr(nullptr) {
+    // This implicitly calls Mem_manager constructor.
+    mem_manager_ptr = std::make_shared<Mem_Manager>(4096);
+  }
+
+  explicit std_arena_based_allocator(const std_arena_based_allocator &other)
+      : mem_manager_ptr(other.mem_manager_ptr) {}
+
+  template <class U>
+  std_arena_based_allocator(const std_arena_based_allocator<U> &other)
+      : mem_manager_ptr(other.mem_manager_ptr) {}
+
+  template <class U>
+  std_arena_based_allocator &
+  operator=(const std_arena_based_allocator<U> &other) {
+    mem_manager_ptr = other.mem_manager_ptr;
+    return *this;
+  }
+
+  template <class U> struct rebind {
+    typedef std_arena_based_allocator<U> other;
+  };
+
+  template <class U> friend class std_arena_based_allocator;
+
+  pointer allocate(size_type n, const void * = 0) {
+    T *t = (T *)mem_manager_ptr->alloc(n * sizeof(T));
+    return t;
+  }
+
+  void deallocate(void *p, size_type) {
+    // No deallocation for arena allocator.
+  }
+
+  pointer address(reference x) const { return &x; }
+  const_pointer address(const_reference x) const { return &x; }
+
+  std_arena_based_allocator<T> &operator=(const std_arena_based_allocator &) {
+    return *this;
+  }
+
+  void construct(pointer p, const T &val) { new ((T *)p) T(val); }
+  void destroy(pointer p) { p->~T(); }
+
+  size_type max_size() const { return size_t(-1); }
+
+  bool operator==(const std_arena_based_allocator &) const { return true; }
+
+  bool operator!=(const std_arena_based_allocator &a) const {
+    return !operator==(a);
+  }
+
+  void resetMem() { mem_manager_ptr->releaseMemory(); }
+};
+} // namespace vISA
 #endif

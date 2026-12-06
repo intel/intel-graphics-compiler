@@ -1,63 +1,72 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+============================= end_copyright_notice ===========================*/
 
 #pragma once
+
 #include "common/LLVMWarningsPush.hpp"
+#include <llvm/IR/Instructions.h>
 #include <llvm/IR/LegacyPassManager.h>
 #include "common/LLVMWarningsPop.hpp"
-#include <vector>
+#include <list>
 #include "Stats.hpp"
 #include <string.h>
 
-namespace IGC
-{
-    namespace Debug
-    {
-        class Dump;
-    }
-    class CodeGenContext;
-
-    class IGCPassManager : public llvm::legacy::PassManager
-    {
-    public:
-        ~IGCPassManager();
-        IGCPassManager(CodeGenContext* ctx, char* name = nullptr)
-        {
-            if(name)
-            {
-                m_name = std::string(name);
-            }
-            m_pContext = ctx;
-        }
-        void add(llvm::Pass *P);
-    private:
-        CodeGenContext* m_pContext;
-        std::string m_name;
-        std::vector<Debug::Dump *> m_irDumps;
-    };
+namespace IGC {
+namespace Debug {
+class Dump;
 }
+class CodeGenContext;
 
-void DumpLLVMIR(IGC::CodeGenContext* pContext, const char* dumpName);
+class IGCPassManager : public llvm::legacy::PassManager {
+public:
+  IGCPassManager(CodeGenContext *ctx, const char *name = "") : m_pContext(ctx), m_name(name) {}
+  void add(llvm::Pass *P);
+
+private:
+  CodeGenContext *const m_pContext;
+  const std::string m_name;
+  std::list<Debug::Dump> m_irDumps;
+
+  void addPrintPass(llvm::Pass *P, bool isBefore);
+  bool isPrintBefore(llvm::Pass *P);
+  bool isPrintAfter(llvm::Pass *P);
+
+  // List: comma/semicolon-separate list of names.
+  // Return true if N is in the list.
+  bool isInList(const llvm::StringRef &N, const llvm::StringRef &List) const;
+};
+} // namespace IGC
+
+void DumpOrOverrideLLVMIR(IGC::CodeGenContext *pContext, const char *dumpName);
+void DumpHashToOptions(const ShaderHash &, const ShaderType);
+
+// New Pass Manager counterpart of the per-pass skip handling in IGCPassManager::add.
+// Returns true if the next pass (named `passName`) added to a New Pass Manager
+// pipeline named `pmName` should be skipped, honoring the same registry keys as the
+// legacy pass manager (DisablePassToggles, ShaderPassDisable,
+// ShaderDisableOptPassesAfter, ShaderDumpTranslationOnly, ShaderDisplayAllPassesNames).
+bool shouldSkipPassNewPM(IGC::CodeGenContext *ctx, llvm::StringRef passName, llvm::StringRef pmName);
+
+class InlineHelper {
+private:
+  // create a map of (type, array size, address space to alloca instructions)
+  using AllocaMap =
+      llvm::MapVector<std::tuple<llvm::Type *, uint64_t, uint32_t>, llvm::SmallVector<llvm::AllocaInst *>>;
+
+  llvm::DenseMap<llvm::Function *, AllocaMap> m_InlinedStaticArrayAllocas;
+
+#if defined(_RELEASE_INTERNAL) || defined(_DEBUG)
+  llvm::Function *m_calledFunction = nullptr;
+#endif
+
+public:
+  InlineHelper() = default;
+  ~InlineHelper() = default;
+
+  void InlineAndOptimize(llvm::CallInst *callInst);
+};

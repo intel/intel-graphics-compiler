@@ -1,78 +1,83 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
 #pragma once
 
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/IR/InstVisitor.h>
-#include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
-#include "../Compiler/IGCPassSupport.h"
+#include <llvmWrapper/IR/IRBuilder.h>
+#include "Compiler/IGCPassSupport.h"
 
-
-class TypesLegalizationPass: public llvm::FunctionPass,public llvm::InstVisitor<TypesLegalizationPass>
-{
+// Shared implementation. Holds the logic and is used by both the legacy and the
+// new-pass-manager wrappers below; it is not itself an llvm::Pass.
+class TypesLegalizationPass : public llvm::InstVisitor<TypesLegalizationPass> {
 
 public:
+  TypesLegalizationPass() {}
+  ~TypesLegalizationPass() {}
 
-  TypesLegalizationPass();
-  TypesLegalizationPass(bool legalizePhi, bool legalizeExtractValue, bool legalizeStore);
-  ~TypesLegalizationPass()
-  {}
-
-  virtual llvm::StringRef getPassName() const override
-  {
-      return "Types Legalization Pass";
-  }
+  static llvm::StringRef getPassName() { return "Types Legalization Pass"; }
 
   bool LegalizeTypes();
-  virtual bool runOnFunction(llvm::Function &function) override;
+  bool run(llvm::Function &function);
   void visitStoreInst(llvm::StoreInst &I);
   void visitExtractValueInst(llvm::ExtractValueInst &I);
   void visitPHINode(llvm::PHINode &I);
-  void ResolveStoreInst( llvm::StoreInst *st );
-  void ResolvePhiNode( llvm::PHINode* phi );
-  void ResolveExtractValue( llvm::ExtractValueInst* extractVal );
-  void ResolveStoreInst( llvm::StoreInst *st, llvm::Type *ty,llvm::SmallVector<unsigned, 8> &index );
-  llvm::Value* ResolveValue( llvm::Instruction *st,llvm::Value* arg,llvm::SmallVector<unsigned,8> &index );
-  llvm::Value* CreateGEP( llvm::IRBuilder<> &builder,llvm::Value*  ptr,llvm::SmallVector<unsigned,8> &indices );
-  llvm::AllocaInst* CreateAlloca( llvm::Instruction *phi );
+  void visitCallInst(llvm::CallInst &I);
+  void visitLoadInst(llvm::LoadInst &Ld);
+  void ResolveStoreInst(llvm::StoreInst *st);
+  void ResolveLoadByElements(llvm::LoadInst *ld);
+  llvm::Value *LoadByElements(IGCLLVM::IRBuilder<> &builder, llvm::LoadInst *ld, llvm::Type *ty, llvm::Value *agg,
+                              llvm::SmallVector<unsigned, 8> &indices);
+  void ResolvePhiNode(llvm::PHINode *phi);
+  void ResolveExtractValue(llvm::ExtractValueInst *extractVal);
+  void ResolveStoreInst(llvm::StoreInst *st, llvm::Type *ty, llvm::SmallVector<unsigned, 8> &index);
+  bool CheckNullArray(llvm::Instruction *storeInst);
+  llvm::Value *ResolveValue(llvm::Instruction *st, llvm::Value *arg, llvm::SmallVector<unsigned, 8> &index);
+  llvm::Value *CreateGEP(IGCLLVM::IRBuilder<> &builder, llvm::Type *Ty, llvm::Value *ptr,
+                         llvm::SmallVector<unsigned, 8> &indices);
+  llvm::Value *CreateGEP(IGCLLVM::IRBuilder<> &builder, llvm::Value *ptr, llvm::SmallVector<unsigned, 8> &indices);
+  llvm::AllocaInst *CreateAlloca(llvm::Instruction *phi);
 
-  static char ID;
-  llvm::SmallVector<llvm::StoreInst*,10> m_StoreInst;
-  llvm::SmallVector<llvm::ExtractValueInst*,10> m_ExtractValueInst;
-  llvm::SmallVector<llvm::PHINode*,10> m_PhiNodes;
+  bool IsSplittable(llvm::Type *type) const;
+
+  llvm::SmallVector<llvm::StoreInst *, 10> m_StoreInst;
+  llvm::SmallVector<llvm::ExtractValueInst *, 10> m_ExtractValueInst;
+  llvm::SmallVector<llvm::PHINode *, 10> m_PhiNodes;
+  llvm::SmallVector<llvm::CallInst *, 4> m_Calls;
+  llvm::SmallVector<llvm::LoadInst *> VolatileLoads;
   llvm::SmallVector<unsigned, 8> Indicies;
-
-protected:
-  bool m_LegalizePhi = true;
-  bool m_LegalizeExtractValue = true;
-  bool m_LegalizeStore = true;
 };
 
+// Legacy Pass Manager wrapper.
+class TypesLegalizationPassLPM : public llvm::FunctionPass {
+public:
+  static char ID;
 
+  TypesLegalizationPassLPM();
+  ~TypesLegalizationPassLPM() {}
 
+  llvm::StringRef getPassName() const override { return TypesLegalizationPass::getPassName(); }
 
+  bool runOnFunction(llvm::Function &function) override { return TypesLegalizationPass().run(function); }
+};
 
+#if LLVM_VERSION_MAJOR >= 16
+// New Pass Manager wrapper around TypesLegalizationPass. Add it to a module pass
+// manager via createModuleToFunctionPassAdaptor(...). isRequired() so it runs on
+// optnone functions too, matching the legacy path: the pass intentionally
+// legalizes (and cleans up) optnone functions rather than skipping them.
+class TypesLegalizationPassNPM : public llvm::PassInfoMixin<TypesLegalizationPassNPM> {
+public:
+  llvm::PreservedAnalyses run(llvm::Function &F, llvm::FunctionAnalysisManager &AM);
+  static llvm::StringRef name() { return "types-legalization-pass"; }
+  static bool isRequired() { return true; }
+};
+#endif // LLVM_VERSION_MAJOR >= 16

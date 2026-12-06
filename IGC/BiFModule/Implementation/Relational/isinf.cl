@@ -1,52 +1,30 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
-
-#include "../include/BiF_Definitions.cl"
+#include "../include/BiF_Definitions.h"
 #include "spirv.h"
 
-INLINE int OVERLOADABLE __intel_relaxed_isinf( float x )
-{
-    int result = __builtin_spirv_OpIsInf_f32(x);
-    // This could check for -cl-finite-math-only, not -cl-fast-relaxed-math.
-    return __FastRelaxedMath ? 0 : result;
+INLINE int OVERLOADABLE __intel_relaxed_isinf(float x) {
+  int result = __spirv_IsInf(x);
+  // This could check for -cl-finite-math-only, not -cl-fast-relaxed-math.
+  return BIF_FLAG_CTRL_GET(FastRelaxedMath) ? 0 : result;
 }
 
 #if defined(cl_khr_fp64)
-INLINE int OVERLOADABLE __intel_relaxed_isinf( double x )
-{
-    int result = __builtin_spirv_OpIsInf_f64(x);
-    // This could check for -cl-finite-math-only, not -cl-fast-relaxed-math.
-    return __FastRelaxedMath ? 0 : result;
+INLINE int OVERLOADABLE __intel_relaxed_isinf(double x) {
+  int result = __spirv_IsInf(x);
+  // This could check for -cl-finite-math-only, not -cl-fast-relaxed-math.
+  return BIF_FLAG_CTRL_GET(FastRelaxedMath) ? 0 : result;
 }
 #endif // defined(cl_khr_fp64)
 
-INLINE int OVERLOADABLE __intel_relaxed_isinf( half x )
-{
-    int result = __builtin_spirv_OpIsInf_f16(x);
-    // This could check for -cl-finite-math-only, not -cl-fast-relaxed-math.
-    return __FastRelaxedMath ? 0 : result;
+INLINE int OVERLOADABLE __intel_relaxed_isinf(half x) {
+  int result = __spirv_IsInf(x);
+  // This could check for -cl-finite-math-only, not -cl-fast-relaxed-math.
+  return BIF_FLAG_CTRL_GET(FastRelaxedMath) ? 0 : result;
 }
-

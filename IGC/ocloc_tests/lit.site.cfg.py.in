@@ -1,0 +1,57 @@
+# ========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2023-2024 Intel Corporation
+#
+# SPDX-License-Identifier: MIT
+#
+# =========================== end_copyright_notice =============================
+
+@LIT_SITE_CFG_IN_HEADER@
+
+import sys
+
+config.asan_runtime_lib = "@IGC_BUILD__ASAN_RUNTIME_LIB@"
+config.llvm_tools_dir = "@LLVM_TOOLS_DIR@"
+config.lit_tools_dir = "@LLVM_TOOLS_DIR@"
+config.igc_lit_common_dir = "@IGC_LIT_COMMON_DIR@"
+config.host_triple = "@LLVM_HOST_TRIPLE@"
+config.target_triple = "@TARGET_TRIPLE@"
+config.host_arch = "@HOST_ARCH@"
+config.python_executable = "@PYTHON_EXECUTABLE@"
+config.test_run_dir = "@CMAKE_CURRENT_BINARY_DIR@"
+config.ocloc_name = "@IGC_OCLOC_BINARY_NAME@"
+config.ocloc_dir = "@IGC_OCLOC_BINARY_DIR@"
+config.ocloc_lib_dir = "@IGC_OCLOC_LIBRARY_DIR@"
+config.igc_lib_dir = "@IGC_LIBRARY_DIR@"
+config.cclang_lib_dir = "@OPENCL_CLANG_LIB_DIR@"
+config.igc_clang_lib_dir = "@IGC_CLANG_LIB_DIR@"
+# Mimic the c++ (define) IGC_DEBUG_VARIABLES
+# so the regkeys are supported on Linux release build too
+config.regkeys_disabled = $<AND:$<CONFIG:Release>,$<BOOL:@MSVC@>>
+config.spirv_as_enabled = "@IGC_BUILD__PROJ__spirv_as@"
+config.spirv_as_dir = "@IGC_SPIRV_AS_DIR@"
+config.llvm_spirv_enabled = "@IGC_BUILD__PROJ__llvm_spirv@"
+config.llvm_spirv_dir = "@IGC_LLVM_SPIRV_DIR@"
+config.llvm_version_major = "@LLVM_VERSION_MAJOR@"
+config.api_opaque_pointers = "$<BOOL:@IGC_OPTION__API_ENABLE_OPAQUE_POINTERS@>"
+# ocloc is a compute tool, so its pointer mode follows the compute setting.
+config.api_opaque_pointers_compute = "$<BOOL:@IGC_OPTION__API_ENABLE_OPAQUE_POINTERS_COMPUTE@>"
+config.is32b = "$<BOOL:$<EQUAL:@CMAKE_SIZEOF_VOID_P@,4>>"
+config.debug_build = $<CONFIG:Debug>
+config.release_build = $<CONFIG:Release>
+config.has_vc =  "$<BOOL:@IGC_ENABLE_VC_OCLOC_TESTS@>"
+
+# Support substitution of the tools and libs dirs with user parameters. This is
+# used when we can't determine the tool dir at configuration time.
+try:
+    config.llvm_tools_dir = config.llvm_tools_dir % lit_config.params
+except KeyError:
+    e = sys.exc_info()[1]
+    key, = e.args
+    lit_config.fatal("unable to find %r parameter, use '--param=%s=VALUE'" % (key,key))
+
+import lit.llvm
+lit.llvm.initialize(lit_config, config)
+
+# Let the main config do the real work.
+lit_config.load_config(config, "@IGC_OCLOC_TEST_SOURCE_DIR@/lit.cfg.py")

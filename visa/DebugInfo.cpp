@@ -1,2600 +1,2647 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2025 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+============================= end_copyright_notice ===========================*/
 
 #include "DebugInfo.h"
-#include "Common_ISA.h"
-#include "Gen4_IR.hpp"
-#include "FlowGraph.h"
+
+#include "Assertions.h"
 #include "BuildIR.h"
-#include <map>
 #include "Common_ISA_framework.h"
-#include "BuildCISAIR.h"
+#include "FlowGraph.h"
+#include "G4_BB.hpp"
+#include "G4_IR.hpp"
 #include "VISAKernel.h"
-#include "BitSet.h"
+
+#include <map>
+#include <unordered_map>
+
 using namespace vISA;
 
 using std::fclose;
+using std::FILE;
 using std::fopen;
 using std::fwrite;
-using std::FILE;
 
-uint32_t getBinInstSize(G4_INST* inst);
+uint32_t getBinInstSize(G4_INST *inst);
 
-int32_t get32BitSignedIntFrom31BitSignedInt(uint32_t data)
-{
-    // MSB of 32-bit input is discarded
-    int32_t signedMemOffset = (int32_t)data;
-    bool isNeg = ((signedMemOffset << 1) < 0);
-    // Right shift on signed int is implementation defined
-    // so on some compilers it could do bitshift and
-    // on some arithmetic shift. Bitwise OR'ing later
-    // ensures that sign bit is setup correctly.
-    signedMemOffset = (signedMemOffset << 1) >> 1;
-    signedMemOffset |= (isNeg ? (1 << (sizeof(int32_t)-1)) : 0);
-
-    return signedMemOffset;
+// An instruction that never made it into the binary has no IP to report, so
+// report it as absent.
+static G4_INST *instWithGenOffset(G4_INST *inst) {
+  return (inst && inst->getGenOffset() != UNDEFINED_GEN_OFFSET) ? inst
+                                                                : nullptr;
 }
 
-void DbgDecoder::ddName()
-{
-    uint8_t nameLen;
-    auto retval = fread(&nameLen, sizeof(uint8_t), 1, dbgFile);
-    if (!retval)
-        return;
+int32_t get32BitSignedIntFrom31BitSignedInt(uint32_t data) {
+  // MSB of 32-bit input is discarded
+  int32_t signedMemOffset = (int32_t)data;
+  bool isNeg = ((signedMemOffset << 1) < 0);
+  // Right shift on signed int is implementation defined
+  // so on some compilers it could do bitshift and
+  // on some arithmetic shift. Bitwise OR'ing later
+  // ensures that sign bit is setup correctly.
+  signedMemOffset = (signedMemOffset << 1) >> 1;
+  signedMemOffset |= (isNeg ? (1 << (sizeof(int32_t) - 1)) : 0);
 
-    char name[COMMON_ISA_MAX_KERNEL_NAME_LEN + 1];
-    retval = fread(name, sizeof(uint8_t), nameLen, dbgFile);
-    if (!retval)
-        return;
-
-    name[nameLen] = 0;
-
-    std::cout << name;
+  return signedMemOffset;
 }
 
-template<class T>
-void DbgDecoder::ddLiveInterval()
-{
-    // Dump live-interval info
-    uint16_t numLiveIntervals;
-    T start, end;
-    auto retval = fread(&numLiveIntervals, sizeof(uint16_t), 1, dbgFile);
+void DbgDecoder::ddName() {
+  uint16_t nameLen;
+  auto retval = fread(&nameLen, sizeof(uint16_t), 1, dbgFile);
+  if (!retval)
+    return;
+
+  auto name = (char *)malloc(nameLen + 1);
+  retval = fread(name, sizeof(uint8_t), nameLen, dbgFile);
+  if (!retval) {
+    free(name);
+    return;
+  }
+
+  name[nameLen] = 0;
+
+  std::cout << name;
+
+  free(name);
+}
+
+template <class T> void DbgDecoder::ddLiveInterval() {
+  // Dump live-interval info
+  uint16_t numLiveIntervals;
+  T start, end;
+  auto retval = fread(&numLiveIntervals, sizeof(uint16_t), 1, dbgFile);
+  if (!retval)
+    return;
+
+  std::cout << "\tLive intervals: \n";
+  for (uint16_t i = 0; i < numLiveIntervals; i++) {
+    retval = fread(&start, sizeof(T), 1, dbgFile);
     if (!retval)
-        return;
+      return;
 
-    std::cout << "\tLive intervals: \n";
-    for (uint16_t i = 0; i < numLiveIntervals; i++)
-    {
-        retval = fread(&start, sizeof(T), 1, dbgFile);
-        if (!retval)
-            return;
+    retval = fread(&end, sizeof(T), 1, dbgFile);
+    if (!retval)
+      return;
 
-        retval = fread(&end, sizeof(T), 1, dbgFile);
-        if (!retval)
-            return;
+    std::cout << "(" << start << ", " << end << ") @ ";
 
-        std::cout << "(" << start << ", " << end << ") @ ";
+    uint8_t virtualType;
+    retval = fread(&virtualType, sizeof(uint8_t), 1, dbgFile);
+    if (!retval)
+      return;
 
-        uint8_t virtualType;
-        retval = fread(&virtualType, sizeof(uint8_t), 1, dbgFile);
-        if (!retval)
-            return;
-
-        if (virtualType == VARMAP_VREG_FILE_ADDRESS)
-        {
-            std::cout << "\t";
-        }
-        else if (virtualType == VARMAP_VREG_FILE_FLAG)
-        {
-            std::cout << "\t";
-        }
-        else if (virtualType == VARMAP_VREG_FILE_GRF)
-        {
-            std::cout << "\t";
-        }
-        else
-        {
-            MUST_BE_TRUE(false, "Unknown virtual type found");
-        }
-
-        uint8_t physicalType;
-        retval = fread(&physicalType, sizeof(uint8_t), 1, dbgFile);
-        if (!retval)
-            return;
-
-        if (physicalType == VARMAP_PREG_FILE_ADDRESS)
-        {
-            std::cout << "a";
-        }
-        else if (physicalType == VARMAP_PREG_FILE_FLAG)
-        {
-            std::cout << "f";
-        }
-        else if (physicalType == VARMAP_PREG_FILE_GRF)
-        {
-            std::cout << "r";
-        }
-        else if (physicalType == VARMAP_PREG_FILE_MEMORY)
-        {
-            std::cout << "Spilled";
-        }
-        else
-        {
-            MUST_BE_TRUE(false, "Unknown physical type found");
-        }
-
-        if (physicalType == VARMAP_PREG_FILE_MEMORY)
-        {
-            uint32_t memoryOffset;
-            bool isAbsoluteOffset = false;
-            retval = fread(&memoryOffset, sizeof(uint32_t), 1, dbgFile);
-            if (!retval)
-                return;
-
-            if (memoryOffset & 0x80000000)
-            {
-                isAbsoluteOffset = true;
-            }
-
-            std::cout << " (offset = " << get32BitSignedIntFrom31BitSignedInt(memoryOffset) << " bytes)" <<
-                (isAbsoluteOffset ? " (absolute offset)" : " (off be_fp)") <<
-                "\n";
-        }
-        else
-        {
-            uint16_t regNum, subRegNum;
-            retval = fread(&regNum, sizeof(uint16_t), 1, dbgFile);
-            if (!retval)
-                return;
-
-            retval = fread(&subRegNum, sizeof(uint16_t), 1, dbgFile);
-            if (!retval)
-                return;
-
-            std::cout << regNum << "." << subRegNum;
-
-            if (physicalType == VARMAP_PREG_FILE_GRF)
-            {
-                std::cout << ":ub";
-            }
-
-            std::cout << "\n";
-
-        }
+    if (virtualType == VARMAP_VREG_FILE_ADDRESS) {
+      std::cout << "\t";
+    } else if (virtualType == VARMAP_VREG_FILE_FLAG) {
+      std::cout << "\t";
+    } else if (virtualType == VARMAP_VREG_FILE_GRF) {
+      std::cout << "\t";
+    } else {
+      vISA_ASSERT_INPUT(false, "Unknown virtual type found");
     }
+
+    uint8_t physicalType;
+    retval = fread(&physicalType, sizeof(uint8_t), 1, dbgFile);
+    if (!retval)
+      return;
+
+    if (physicalType == VARMAP_PREG_FILE_ADDRESS) {
+      std::cout << "a";
+    } else if (physicalType == VARMAP_PREG_FILE_FLAG) {
+      std::cout << "f";
+    } else if (physicalType == VARMAP_PREG_FILE_GRF) {
+      std::cout << "r";
+    } else if (physicalType == VARMAP_PREG_FILE_MEMORY) {
+      std::cout << "Spilled";
+    } else {
+      vISA_ASSERT_INPUT(false, "Unknown physical type found");
+    }
+
+    if (physicalType == VARMAP_PREG_FILE_MEMORY) {
+      uint32_t memoryOffset;
+      bool isAbsoluteOffset = false;
+      retval = fread(&memoryOffset, sizeof(uint32_t), 1, dbgFile);
+      if (!retval)
+        return;
+
+      if (memoryOffset & 0x80000000) {
+        isAbsoluteOffset = true;
+      }
+
+      std::cout << " (offset = "
+                << get32BitSignedIntFrom31BitSignedInt(memoryOffset)
+                << " bytes)"
+                << (isAbsoluteOffset ? " (absolute offset)" : " (off be_fp)")
+                << "\n";
+    } else {
+      uint16_t regNum, subRegNum;
+      retval = fread(&regNum, sizeof(uint16_t), 1, dbgFile);
+      if (!retval)
+        return;
+
+      retval = fread(&subRegNum, sizeof(uint16_t), 1, dbgFile);
+      if (!retval)
+        return;
+
+      std::cout << regNum << "." << subRegNum;
+
+      if (physicalType == VARMAP_PREG_FILE_GRF) {
+        std::cout << ":ub";
+      }
+
+      std::cout << "\n";
+    }
+  }
+  std::cout << "\n";
+}
+
+void DbgDecoder::ddCalleeCallerSave(uint32_t relocOffset, CallerCallee callCase) {
+  if (feof(dbgFile)) {
+    return;
+  }
+
+  size_t retval;
+
+  uint32_t num = 0;
+  switch (callCase) {
+  case CALLER:
+    retval = fread(&num, sizeof(uint32_t), 1, dbgFile);
+    break;
+  case CALLEE:
+    retval = fread(&num, sizeof(uint16_t), 1, dbgFile);
+    break;
+  }
+  if (!retval)
+    return;
+
+  for (uint32_t i = 0; i < num; i++) {
+    uint32_t genOffset;
+    retval = fread(&genOffset, sizeof(uint32_t), 1, dbgFile);
+    if (!retval)
+      return;
+
+    std::cout << "Gen ISA offset: " << genOffset << "\n";
+
+    uint16_t numElems;
+    retval = fread(&numElems, sizeof(uint16_t), 1, dbgFile);
+    if (!retval)
+      return;
+
+    for (uint32_t j = 0; j < numElems; j++) {
+      uint16_t srcReg, numBytes;
+      retval = fread(&srcReg, sizeof(uint16_t), 1, dbgFile);
+      if (!retval)
+        return;
+
+      retval = fread(&numBytes, sizeof(uint16_t), 1, dbgFile);
+      if (!retval)
+        return;
+
+      uint8_t subReg = srcReg % platInfo->numEltPerGRF<Type_UB>();
+      vISA_ASSERT_INPUT(subReg == 0,
+                   "Not expecting non-zero sub-reg in callee/caller save");
+      std::cout << "\tr" << (srcReg) / platInfo->numEltPerGRF<Type_UB>() << "."
+                << (uint32_t)subReg << ":ub (" << numBytes << " bytes) -> ";
+
+      uint8_t dstInReg;
+      retval = fread(&dstInReg, sizeof(uint8_t), 1, dbgFile);
+      if (!retval)
+        return;
+
+      if (dstInReg) {
+        uint16_t reg, subreg;
+        retval = fread(&reg, sizeof(uint16_t), 1, dbgFile);
+        if (!retval)
+          return;
+
+        retval = fread(&subreg, sizeof(uint16_t), 1, dbgFile);
+        if (!retval)
+          return;
+
+        std::cout << "r" << reg << "." << subreg << ":ub"
+                  << "\n";
+      } else {
+        uint32_t memOffset;
+        retval = fread(&memOffset, sizeof(uint32_t), 1, dbgFile);
+        if (!retval)
+          return;
+
+        if (memOffset & 0x80000000) {
+          std::cout << get32BitSignedIntFrom31BitSignedInt(memOffset);
+        } else {
+          std::cout << "BE_FP + " << memOffset;
+        }
+
+        std::cout << " bytes"
+                  << "\n";
+      }
+    }
+  }
+}
+
+int DbgDecoder::ddDbg() {
+  if (!dbgFile) {
+    std::cerr << "Error opening and creating debug file: " << filename << "\n";
+    vISA_ASSERT(false, "Unable to write debug file to disk.");
+    return -1;
+  }
+
+  uint32_t magic;
+  auto retval = fread(&magic, sizeof(uint32_t), 1, dbgFile);
+  if (!retval)
+    return -1;
+
+  std::cout << "=== Start of Debug Dump ==="
+            << "\n";
+  std::cout << "Magic: "
+            << "0x" << std::hex << magic << std::dec << "\n";
+  if (magic != DEBUG_MAGIC_NUMBER) {
+    std::cout << "************ Magic expected = "
+              << "0x" << std::hex << DEBUG_MAGIC_NUMBER << std::dec
+              << " *************"
+              << "\n";
+
+    return -1;
+  }
+
+  uint16_t numCompiledObjects;
+  retval = fread(&numCompiledObjects, sizeof(uint16_t), 1, dbgFile);
+  if (!retval)
+    return -1;
+
+  std::cout << "Number of compiled objects: " << numCompiledObjects << "\n\n";
+
+  for (unsigned int i = 0; i < numCompiledObjects; i++) {
+    std::cout << "Current compiled object index: " << i << "\n";
+
+    std::cout << "Kernel name: ";
+    ddName();
     std::cout << "\n";
-}
 
-void DbgDecoder::ddCalleeCallerSave(uint32_t relocOffset)
-{
-    uint16_t num;
-
-    if (feof(dbgFile))
-    {
-        return;
-    }
-
-    auto retval = fread(&num, sizeof(uint16_t), 1, dbgFile);
+    uint32_t reloc_offset;
+    retval = fread(&reloc_offset, sizeof(uint32_t), 1, dbgFile);
     if (!retval)
-        return;
+      return -1;
 
-    for (uint32_t i = 0; i < num; i++)
-    {
-        uint32_t genOffset;
-        retval = fread(&genOffset, sizeof(uint32_t), 1, dbgFile);
-        if (!retval)
-            return;
-
-        std::cout << "Gen ISA offset: " << (genOffset - relocOffset) << "\n";
-
-        uint16_t numElems;
-        retval = fread(&numElems, sizeof(uint16_t), 1, dbgFile);
-        if (!retval)
-            return;
-
-        for (uint32_t j = 0; j < numElems; j++)
-        {
-            uint16_t srcReg, numBytes;
-            retval = fread(&srcReg, sizeof(uint16_t), 1, dbgFile);
-            if (!retval)
-                return;
-
-            retval = fread(&numBytes, sizeof(uint16_t), 1, dbgFile);
-            if (!retval)
-                return;
-
-            uint8_t subReg = srcReg%G4_GRF_REG_NBYTES;
-            MUST_BE_TRUE(subReg == 0, "Not expecting non-zero sub-reg in callee/caller save");
-            std::cout << "\tr" << (srcReg) / G4_GRF_REG_NBYTES << "." <<
-                (uint32_t)subReg << ":ub (" << numBytes << " bytes) -> ";
-
-            uint8_t dstInReg;
-            retval = fread(&dstInReg, sizeof(uint8_t), 1, dbgFile);
-            if (!retval)
-                return;
-
-            if (dstInReg)
-            {
-                uint16_t reg, subreg;
-                retval = fread(&reg, sizeof(uint16_t), 1, dbgFile);
-                if (!retval)
-                    return;
-
-                retval = fread(&subreg, sizeof(uint16_t), 1, dbgFile);
-                if (!retval)
-                    return;
-
-                std::cout << "r" << reg << "." << subreg << ":ub" << "\n";
-            }
-            else
-            {
-                uint32_t memOffset;
-                retval = fread(&memOffset, sizeof(uint32_t), 1, dbgFile);
-                if (!retval)
-                    return;
-
-                if (memOffset & 0x80000000)
-                {
-                    std::cout << get32BitSignedIntFrom31BitSignedInt(memOffset);
-                }
-                else
-                {
-                    std::cout << "BE_FP + " << memOffset;
-                }
-
-                std::cout << " bytes" << "\n";
-            }
-        }
-    }
-}
-
-int DbgDecoder::ddDbg()
-{
-    dbgFile = fopen(filename, "rb");
-
-    if (!dbgFile)
-    {
-        std::cerr << "Error opening and creating debug file: " << filename << "\n";
-        ASSERT_USER(false, "Unable to wrie debug file to disk.");
-        return -1;
+    if (reloc_offset == 0) {
+      std::cout << "(kernel)\n";
+    } else {
+      std::cout << "(function binary @ gen offset " << reloc_offset << " bytes)"
+                << "\n";
     }
 
-    uint32_t magic;
-    auto retval = fread(&magic, sizeof(uint32_t), 1, dbgFile);
+    uint32_t numElementsCISAOffsetMap;
+    retval = fread(&numElementsCISAOffsetMap, sizeof(uint32_t), 1, dbgFile);
     if (!retval)
+      return -1;
+
+    std::cout << "CISA byte offset -> Gen byte offset mapping\n";
+
+    for (unsigned int j = 0; j < numElementsCISAOffsetMap; j++) {
+      uint32_t cisaOffset, genOffset;
+      retval = fread(&cisaOffset, sizeof(uint32_t), 1, dbgFile);
+      if (!retval)
         return -1;
 
-    std::cout << "=== Start of Debug Dump ===" << "\n";
-    std::cout << "Magic: " << "0x" << std::hex << magic << std::dec << "\n";
-    if(magic != DEBUG_MAGIC_NUMBER)
-    {
-        std::cout << "************ Magic expected = " << "0x" << std::hex << DEBUG_MAGIC_NUMBER << std::dec << " *************" << "\n";
-
-        fclose(dbgFile);
-
+      retval = fread(&genOffset, sizeof(uint32_t), 1, dbgFile);
+      if (!retval)
         return -1;
+
+      std::cout << cisaOffset << "\t" << genOffset << "\n";
     }
 
-    uint16_t numCompiledObjects;
-    retval = fread(&numCompiledObjects, sizeof(uint16_t), 1, dbgFile);
+    std::cout << "\n";
+
+    uint32_t numElementsCISAIndexMap;
+    retval = fread(&numElementsCISAIndexMap, sizeof(uint32_t), 1, dbgFile);
     if (!retval)
+      return -1;
+
+    std::cout << "CISA index -> Gen byte offset mapping\n";
+
+    for (unsigned int j = 0; j < numElementsCISAIndexMap; j++) {
+      uint32_t cisaIndex, genOffset;
+      retval = fread(&cisaIndex, sizeof(uint32_t), 1, dbgFile);
+      if (!retval)
         return -1;
 
-    std::cout << "Number of compiled objects: " << numCompiledObjects << "\n\n";
+      retval = fread(&genOffset, sizeof(uint32_t), 1, dbgFile);
+      if (!retval)
+        return -1;
 
-    for(unsigned int i = 0; i < numCompiledObjects; i++)
-    {
-        std::cout << "Current compiled object index: " << i << "\n";
-
-        std::cout << "Kernel name: ";
-        ddName();
-        std::cout << "\n";
-
-        uint32_t reloc_offset;
-        retval = fread(&reloc_offset, sizeof(uint32_t), 1, dbgFile);
-        if (!retval)
-            return -1;
-
-        if(reloc_offset == 0)
-        {
-            std::cout << "(kernel)\n";
-        }
-        else
-        {
-            std::cout << "(function binary @ gen offset " << reloc_offset << " bytes)" << "\n";
-        }
-
-        uint32_t numElementsCISAOffsetMap;
-        retval = fread(&numElementsCISAOffsetMap, sizeof(uint32_t), 1, dbgFile);
-        if (!retval)
-            return -1;
-
-        std::cout << "CISA byte offset -> Gen byte offset mapping\n";
-
-        for(unsigned int j = 0; j < numElementsCISAOffsetMap; j++)
-        {
-            uint32_t cisaOffset, genOffset;
-            retval = fread(&cisaOffset, sizeof(uint32_t), 1, dbgFile);
-            if (!retval)
-                return -1;
-
-            retval = fread(&genOffset, sizeof(uint32_t), 1, dbgFile);
-            if (!retval)
-                return -1;
-
-            std::cout << cisaOffset << "\t" << genOffset << "\n";
-        }
-
-        std::cout << "\n";
-
-        uint32_t numElementsCISAIndexMap;
-        retval = fread(&numElementsCISAIndexMap, sizeof(uint32_t), 1, dbgFile);
-        if (!retval)
-            return -1;
-
-        std::cout << "CISA index -> Gen byte offset mapping\n";
-
-        for(unsigned int j = 0; j < numElementsCISAIndexMap; j++)
-        {
-            uint32_t cisaIndex, genOffset;
-            retval = fread(&cisaIndex, sizeof(uint32_t), 1, dbgFile);
-            if (!retval)
-                return -1;
-
-            retval = fread(&genOffset, sizeof(uint32_t), 1, dbgFile);
-            if (!retval)
-                return -1;
-
-            std::cout << cisaIndex << "\t" << genOffset << "\n";
-        }
-
-        std::cout << "\n";
-
-        uint32_t numElementsVarMap;
-        retval = fread(&numElementsVarMap, sizeof(uint32_t), 1, dbgFile);
-        if (!retval)
-            return -1;
-
-        std::cout << "Virtual Register -> Physical Register mapping\n";
-
-        for(unsigned int j = 0; j < numElementsVarMap; j++)
-        {
-            ddName();
-
-            ddLiveInterval<uint16_t>();
-        }
-        std::cout << "\n\n";
-
-        // Read sub-info
-        uint16_t numSubs;
-        retval = fread(&numSubs, sizeof(uint16_t), 1, dbgFile);
-        if (!retval)
-            return -1;
-
-        std::cout << "Number of subroutines: " << numSubs << "\n";
-
-        for (unsigned int j = 0; j < numSubs; j++)
-        {
-            std::cout << "Subroutine name: ";
-            ddName();
-            std::cout << "\n";
-            uint32_t startoffset = 0, endOffset = 0;
-            retval = fread(&startoffset, sizeof(uint32_t), 1, dbgFile);
-            if (!retval)
-                return -1;
-
-            retval = fread(&endOffset, sizeof(uint32_t), 1, dbgFile);
-            if (!retval)
-                return -1;
-
-            std::cout << "Start VISA: " << startoffset << ", end VISA: " << endOffset << "\n";
-            std::cout << "Retval: \n";
-            ddLiveInterval<uint16_t>();
-        }
-
-        std::cout << "\n";
-        uint16_t frameSize;
-        retval = fread(&frameSize, sizeof(uint16_t), 1, dbgFile);
-        if (!retval)
-            return -1;
-
-        std::cout << "Frame size: " << frameSize << " bytes\n";
-
-        uint8_t scratch;
-        retval = fread(&scratch, sizeof(uint8_t), 1, dbgFile);
-        if (!retval)
-            return -1;
-
-        if (scratch)
-        {
-            std::cout << "BE_FP: \n";
-            ddLiveInterval<uint32_t>();
-        }
-        else
-        {
-            std::cout << "BE_FP not found";
-        }
-
-        std::cout << "\n";
-
-        retval = fread(&scratch, sizeof(uint8_t), 1, dbgFile);
-        if (!retval)
-            return -1;
-
-        if (scratch)
-        {
-            std::cout << "Caller BE_FP saved at:\n";
-            ddLiveInterval<uint32_t>();
-        }
-        else
-        {
-            std::cout << "Caller BE_FP not saved";
-        }
-
-        std::cout << "\n";
-
-        retval = fread(&scratch, sizeof(uint8_t), 1, dbgFile);
-        if (!retval)
-            return -1;
-
-        if (scratch)
-        {
-            std::cout << "Return addr saved at:\n";
-            ddLiveInterval<uint32_t>();
-        }
-        else
-        {
-            std::cout << "Return addr not stored";
-        }
-
-        std::cout << "\n";
-
-        std::cout << "Callee save:\n";
-        ddCalleeCallerSave(reloc_offset);
-        std::cout << "\n";
-
-        std::cout << "Caller save:\n";
-        ddCalleeCallerSave(reloc_offset);
-        std::cout << "\n";
+      std::cout << cisaIndex << "\t" << genOffset << "\n";
     }
 
-    std::cout << "=== End of Debug Dump ===\n";
+    std::cout << "\n";
 
-    fclose(dbgFile);
+    uint32_t numElementsVarMap;
+    retval = fread(&numElementsVarMap, sizeof(uint32_t), 1, dbgFile);
+    if (!retval)
+      return -1;
 
-    return 0;
-}
+    std::cout << "Virtual Register -> Physical Register mapping\n";
 
-DEBUG_RELEASE_INTERNAL_DLL_EXPORT_ONLY int decodeAndDumpDebugInfo(char* filename)
-{
-    DbgDecoder dd(filename);
-    return dd.ddDbg();
-}
+    for (unsigned int j = 0; j < numElementsVarMap; j++) {
+      ddName();
 
-void getGRF(G4_Declare* dcl, unsigned int& regNum, unsigned int& subRegNumInBytes)
-{
-    if(dcl->getRegVar()->getPhyReg() != NULL)
-    {
-        regNum = dcl->getRegVar()->getPhyReg()->asGreg()->getRegNum();
-        subRegNumInBytes = dcl->getRegVar()->getPhyRegOff() * G4_Type_Table[dcl->getElemType()].byteSize;
+      ddLiveInterval<uint16_t>();
+    }
+    std::cout << "\n\n";
+
+    // Read sub-info
+    uint16_t numSubs;
+    retval = fread(&numSubs, sizeof(uint16_t), 1, dbgFile);
+    if (!retval)
+      return -1;
+
+    std::cout << "Number of subroutines: " << numSubs << "\n";
+
+    for (unsigned int j = 0; j < numSubs; j++) {
+      std::cout << "Subroutine name: ";
+      ddName();
+      std::cout << "\n";
+      uint32_t startoffset = 0, endOffset = 0;
+      retval = fread(&startoffset, sizeof(uint32_t), 1, dbgFile);
+      if (!retval)
+        return -1;
+
+      retval = fread(&endOffset, sizeof(uint32_t), 1, dbgFile);
+      if (!retval)
+        return -1;
+
+      std::cout << "Start VISA: " << startoffset << ", end VISA: " << endOffset
+                << "\n";
+      std::cout << "Retval: \n";
+      ddLiveInterval<uint16_t>();
+    }
+
+    std::cout << "\n";
+    uint16_t frameSize;
+    retval = fread(&frameSize, sizeof(uint16_t), 1, dbgFile);
+    if (!retval)
+      return -1;
+
+    std::cout << "Frame size: " << frameSize << " bytes\n";
+
+    uint8_t scratch;
+    retval = fread(&scratch, sizeof(uint8_t), 1, dbgFile);
+    if (!retval)
+      return -1;
+
+    if (scratch) {
+      std::cout << "BE_FP: \n";
+      ddLiveInterval<uint32_t>();
+    } else {
+      std::cout << "BE_FP not found";
+    }
+
+    std::cout << "\n";
+
+    retval = fread(&scratch, sizeof(uint8_t), 1, dbgFile);
+    if (!retval)
+      return -1;
+
+    if (scratch) {
+      std::cout << "Caller BE_FP saved at:\n";
+      ddLiveInterval<uint32_t>();
+    } else {
+      std::cout << "Caller BE_FP not saved";
+    }
+
+    std::cout << "\n";
+
+    retval = fread(&scratch, sizeof(uint8_t), 1, dbgFile);
+    if (!retval)
+      return -1;
+
+    if (scratch) {
+      std::cout << "Return addr saved at:\n";
+      ddLiveInterval<uint32_t>();
+    } else {
+      std::cout << "Return addr not stored";
+    }
+
+    std::cout << "\n";
+
+    uint16_t CEOffset = 0;
+    uint16_t CEIP = 0;
+    retval = fread(&CEOffset, sizeof(uint16_t), 1, dbgFile);
+    if (!retval)
+      return -1;
+    retval = fread(&CEIP, sizeof(uint16_t), 1, dbgFile);
+    if (!retval)
+      return -1;
+
+    if (CEOffset != 0xffff) {
+      std::cout << "CE saved at: FP + " << (uint16_t)CEOffset << " from IP "
+                << CEIP << "\n";
     }
     else
-    {
-        regNum = 65535;
-        subRegNumInBytes = 65535;
-    }
+      std::cout << "CE not saved\n";
+
+    std::cout << "\n";
+
+    std::cout << "Callee save:\n";
+    ddCalleeCallerSave(reloc_offset, CALLEE);
+    std::cout << "\n";
+
+    std::cout << "Caller save:\n";
+    ddCalleeCallerSave(reloc_offset, CALLER);
+    std::cout << "\n";
+  }
+
+  std::cout << "=== End of Debug Dump ===\n";
+
+  return 0;
 }
 
-bool KernelDebugInfo::isMissingVISAId(unsigned int id)
-{
-    if (!missingVISAIdsComputed)
-    {
-        computeMissingVISAIds();
-    }
-
-    return (missingVISAIds.find(id) != missingVISAIds.end());
+int decodeAndDumpDebugInfo(char *filename, TARGET_PLATFORM platform) {
+  DbgDecoder dd(filename, platform);
+  return dd.ddDbg();
 }
 
-void KernelDebugInfo::computeMissingVISAIds()
-{
-    unsigned int maxCISAId = 0;
-
-    for (auto bb : getKernel().fg)
-    {
-        for (auto inst : *bb)
-        {
-            if (inst->getCISAOff() != UNMAPPABLE_VISA_INDEX &&
-                (unsigned int)inst->getCISAOff() > maxCISAId)
-            {
-                maxCISAId = inst->getCISAOff();
-            }
-        }
-    }
-
-    std::vector<bool> seenVISAIds(maxCISAId+1, false);
-
-    for (auto bb : getKernel().fg)
-    {
-        for (auto inst : *bb)
-        {
-            if (inst->getCISAOff() != UNMAPPABLE_VISA_INDEX)
-            {
-                seenVISAIds[inst->getCISAOff()] = true;
-            }
-        }
-    }
-
-    for (unsigned int i = 0, size = seenVISAIds.size(); i < size; i++)
-    {
-        if (!seenVISAIds[i])
-        {
-            missingVISAIds.insert(i);
-        }
-    }
-
-    missingVISAIdsComputed = true;
+void getGRF(G4_Declare *dcl, unsigned int &regNum,
+            unsigned int &subRegNumInBytes) {
+  if (dcl->getRegVar()->getPhyReg() != NULL) {
+    regNum = dcl->getRegVar()->getPhyReg()->asGreg()->getRegNum();
+    subRegNumInBytes = dcl->getRegVar()->getPhyRegOff() * dcl->getElemSize();
+  } else {
+    regNum = 65535;
+    subRegNumInBytes = 65535;
+  }
 }
 
-void KernelDebugInfo::updateMapping(std::list<G4_BB*>& stackCallEntryBBs)
-{
-    reset();
+bool KernelDebugInfo::isMissingVISAId(unsigned int id) {
+  if (!missingVISAIdsComputed) {
+    computeMissingVISAIds();
+  }
 
-    generateByteOffsetMapping(stackCallEntryBBs);
-    emitRegisterMapping();
-    generateCISAByteOffsetFromOffset();
-    generateGenISAToVISAIndex();
+  return (missingVISAIds.find(id) != missingVISAIds.end());
 }
 
-void KernelDebugInfo::generateGenISAToVISAIndex()
-{
-    // Generate list of Gen ISA offset -> VISA index
-    // This is used to emit debug_ranges section in IGC.
-    // Inserting entries per Gen ISA offset guarantees
-    // all instructions will be present in the vector.
-    for (auto bb : kernel->fg)
-    {
-        for (auto inst : *bb)
-        {
-            if (inst->getGenOffset() == -1)
-                continue;
-            genISAOffsetToVISAIndex.push_back(std::make_pair((unsigned int)inst->getGenOffset(), (unsigned int)inst->getCISAOff()));
-        }
-    }
+void vISA::KernelDebugInfo::markStackCallFuncDcls(G4_Kernel &function) {
+  // Store all dcls that appear in stack call functions. This is to allow
+  // debug info module to differentiate between dcls from kernel and stack call
+  // function. Stitching operation transfers all callee dcls to kernel, so
+  // kernel.Declares is a superset of kernel, stack call dcls.
+  for (auto dcl : function.Declares) {
+    stackCallDcls.insert(dcl);
+  }
 }
 
-void KernelDebugInfo::setVISAKernel(VISAKernelImpl* k)
-{
-    visaKernel = k;
-    kernel = k->getKernel();
+void KernelDebugInfo::computeMissingVISAIds() {
+  unsigned int maxCISAId = 0;
+
+  for (auto bb : getKernel().fg) {
+    for (auto inst : *bb) {
+      if (inst->getVISAId() != UNMAPPABLE_VISA_INDEX &&
+          (unsigned int)inst->getVISAId() > maxCISAId) {
+        maxCISAId = inst->getVISAId();
+      }
+    }
+  }
+
+  std::vector<bool> seenVISAIds(maxCISAId + 1, false);
+
+  for (auto bb : getKernel().fg) {
+    for (auto inst : *bb) {
+      if (inst->getVISAId() != UNMAPPABLE_VISA_INDEX) {
+        seenVISAIds[inst->getVISAId()] = true;
+      }
+    }
+  }
+
+  for (unsigned int i = 0, size = seenVISAIds.size(); i < size; i++) {
+    if (!seenVISAIds[i]) {
+      missingVISAIds.insert(i);
+    }
+  }
+
+  missingVISAIdsComputed = true;
 }
 
-void KernelDebugInfo::generateCISAByteOffsetFromOffset()
-{
-    // Using map1 and map2, generate map3
-    for(std::vector<std::pair<unsigned int, unsigned int>>::iterator it = mapCISAIndexGenOffset.begin();
-        it != mapCISAIndexGenOffset.end();
-        it++)
-    {
-        // Read each entry in CISA Index->Gen Offset then map CISA Index to CISA Offset.
-        // Push back results.
-        unsigned int cisaIndex = (*it).first;
-        unsigned int genOffset = (*it).second;
+void KernelDebugInfo::updateMapping(std::list<G4_BB *> &stackCallEntryBBs) {
+  reset();
 
-        std::map<unsigned int, unsigned int>::iterator map_it = mapCISAOffset.find(cisaIndex);
-
-        if (map_it != mapCISAOffset.end())
-        {
-            unsigned int cisaOffset = mapCISAOffset.find(cisaIndex)->second;
-            mapCISAOffsetGenOffset.push_back(std::make_pair(cisaOffset, genOffset));
-        }
-    }
+  generateByteOffsetMapping(stackCallEntryBBs);
+  emitRegisterMapping();
+  generateCISAByteOffsetFromOffset();
+  generateGenISAToVISAIndex();
 }
 
-void KernelDebugInfo::generateByteOffsetMapping(std::list<G4_BB*>& stackCallEntryBBs)
-{
-    // When compiling stack call functions, all stack call functions
-    // invoked are stitched to kernel being compiled. So G4_BBs of
-    // all stack call functions are appended to G4_Kernel's BB list.
-    // We need a way to differentiate between BBs of kernel and those
-    // of functions to emit out correct debug info. So a list is
-    // passed - stackCallEntryBBs that holds entryBBs of all stack
-    // call functions part of this compilation unit.
-
-    bool done = false;
-    unsigned int maxVISAIndex = 0;
-    uint64_t maxGenIsaOffset = 0;
-    // Now traverse CFG, create pair of CISA byte offset, gen binary offset and push to vector
-    for (BB_LIST_ITER bb_it = kernel->fg.begin(), bbEnd = kernel->fg.end(); bb_it != bbEnd; bb_it++)
-    {
-        G4_BB* bb = (*bb_it);
-
-        int isaPrevByteOffset = -1;
-
-        if (kernel->fg.builder->getIsKernel())
-        {
-            auto entryBBend = stackCallEntryBBs.end();
-            for(auto entryBBIt = stackCallEntryBBs.begin();
-                entryBBIt != entryBBend;
-                entryBBIt++)
-            {
-                if(bb == (*entryBBIt))
-                {
-                    // Since we are traversing BBs in layout
-                    // order, we will parse all kernel BBs
-                    // first and as soon as we reach entryBB
-                    // of first stack call function, we stop
-                    // processing.
-                    done = true;
-                    break;
-                }
-            }
-        }
-
-        if(done == true)
-        {
-            break;
-        }
-
-        for (INST_LIST_ITER inst_it = bb->begin(), bbEnd = bb->end();
-            inst_it != bbEnd;
-            inst_it++)
-        {
-            G4_INST* inst = (*inst_it);
-
-            if (inst->getGenOffset() != UNDEFINED_GEN_OFFSET)
-            {
-                int cisaByteIndex = inst->getCISAOff();
-                maxGenIsaOffset = (uint64_t)inst->getGenOffset() +
-                                    (inst->isCompactedInst() ? 8 : 16);
-                if(cisaByteIndex == -1)
-                {
-                    continue;
-                }
-
-                maxVISAIndex = std::max(maxVISAIndex, (unsigned int)cisaByteIndex);
-
-                if(isaPrevByteOffset != cisaByteIndex)
-                {
-                    isaPrevByteOffset = cisaByteIndex;
-
-                    // mapping holds pair of CISA bytecode index and gen Offset
-                    // Use VISAKernelImpl's member mapCISAOffset to convert
-                    // CISA bytecode index to CISA bytecode byte offset
-                    mapCISAIndexGenOffset.push_back(std::make_pair(cisaByteIndex, (int)inst->getGenOffset()));
-                }
-            }
-        }
+void KernelDebugInfo::generateGenISAToVISAIndex() {
+  // Generate list of Gen ISA offset -> VISA index
+  // This is used to emit debug_ranges section in IGC.
+  // Inserting entries per Gen ISA offset guarantees
+  // all instructions will be present in the vector.
+  for (auto bb : kernel->fg) {
+    for (auto inst : *bb) {
+      if (inst->getGenOffset() == UNDEFINED_GEN_OFFSET)
+        continue;
+      genISAOffsetToVISAIndex.push_back(
+          IDX_VDbgGen2CisaIndex{(unsigned int)inst->getGenOffset(),
+                                (unsigned int)inst->getVISAId()});
     }
-
-    // Insert out-of-sequence entry in to VISA index->Gen offset map
-    mapCISAIndexGenOffset.push_back(std::make_pair(++maxVISAIndex, (unsigned int)maxGenIsaOffset));
+  }
 }
 
-void KernelDebugInfo::emitRegisterMapping()
-{
-    // Emit out mapping between
-    // virtual variables -> physical registers
-    // In case a variable has been spilled to memory,
-    // emit out memory offset.
-    // For address/flag registers, spill location is
-    // GRF registers. Only general variables, ie GRF
-    // candidates can be spilled to memory.
-    for( DECLARE_LIST_ITER dcl_it = getKernel().Declares.begin();
-        dcl_it != getKernel().Declares.end();
-        dcl_it++ )
-    {
-        G4_Declare* dcl = (*dcl_it);
-        if (getKernel().fg.isPseudoDcl(dcl) ||
-            (dcl->getRegVar()->getPhyReg() &&
-            dcl->getRegVar()->getPhyReg()->isAreg()))
-        {
-            // These pseudo nodes may or may not get
-            // an allocation depending on register
-            // pressure across fcall. There is no
-            // need to look at allocation results
-            // for these as far as debug info goes.
-            continue;
-        }
-
-        VarnameMap* varMap = (VarnameMap*)getKernel().fg.builder->mem.alloc(sizeof(struct VarnameMap));
-        varMap->dcl = dcl;
-
-        if( (dcl->getRegFile() == G4_GRF || dcl->getRegFile() == G4_INPUT) &&
-            dcl->getRegVar()->isNullReg() == false )
-        {
-            // GRF candidate can be either in GRF or
-            // spilled to memory
-            bool isSpilled = dcl->isSpilled() && (dcl->getRegVar()->getPhyReg() == NULL);
-            varMap->virtualType = VARMAP_VREG_FILE_GRF;
-
-            if( !isSpilled )
-            {
-                unsigned int regNum, subRegNumInBytes;
-                getGRF(dcl, regNum, subRegNumInBytes);
-                varMap->physicalType = VARMAP_PREG_FILE_GRF;
-                varMap->Mapping.Register.regNum = static_cast<uint16_t>(regNum);
-                varMap->Mapping.Register.subRegNum = static_cast<uint16_t>(subRegNumInBytes);
-                varsMap.push_back(varMap);
-            }
-            else
-            {
-                unsigned int spillOffset = 0;
-                while( dcl->getAliasDeclare() != NULL )
-                {
-                    spillOffset += dcl->getAliasOffset();
-                    dcl = dcl->getAliasDeclare();
-                }
-                spillOffset += dcl->getRegVar()->getDisp();
-                varMap->physicalType = VARMAP_PREG_FILE_MEMORY;
-                if (getKernel().fg.getHasStackCalls() == false)
-                {
-                    varMap->Mapping.Memory.isAbs = 1;
-                }
-                else
-                {
-                    varMap->Mapping.Memory.isAbs = 0;
-                }
-                varMap->Mapping.Memory.memoryOffset = (int32_t)spillOffset;
-                varsMap.push_back(varMap);
-            }
-        }
-        else if (dcl->getRegFile() == G4_ADDRESS)
-        {
-            bool isSpilled = dcl->isSpilled() && (dcl->getRegVar()->getPhyReg() == NULL);
-            varMap->virtualType = VARMAP_VREG_FILE_ADDRESS;
-
-            if( !isSpilled )
-            {
-                unsigned int subRegNum;
-                subRegNum = dcl->getRegVar()->getPhyRegOff();
-                varMap->physicalType = VARMAP_PREG_FILE_ADDRESS;
-                varMap->Mapping.Register.regNum = 0;
-                varMap->Mapping.Register.subRegNum = static_cast<uint16_t>(subRegNum);
-                varsMap.push_back(varMap);
-            }
-            else
-            {
-                // Spilled to GRF
-                if( !dcl->getSpilledDeclare()->isSpilled() )
-                {
-                    unsigned int regNum, subRegNumInBytes;
-                    getGRF( dcl->getSpilledDeclare(), regNum, subRegNumInBytes );
-                    varMap->physicalType = VARMAP_PREG_FILE_GRF;
-                    varMap->Mapping.Register.regNum = static_cast<uint16_t>(regNum);
-                    varMap->Mapping.Register.subRegNum = static_cast<uint16_t>(subRegNumInBytes);
-                    varsMap.push_back(varMap);
-                }
-                else
-                {
-                    unsigned int spillOffset = 0;
-                    //G4_Declare* origDcl = dcl;
-                    while( dcl->getAliasDeclare() != NULL )
-                    {
-                        spillOffset += dcl->getAliasOffset();
-                        dcl = dcl->getAliasDeclare();
-                    }
-                    spillOffset += dcl->getSpilledDeclare()->getRegVar()->getDisp();
-                    varMap->physicalType = VARMAP_PREG_FILE_MEMORY;
-                    if (getKernel().fg.getHasStackCalls() == false)
-                    {
-                        varMap->Mapping.Memory.isAbs = 1;
-                    }
-                    else
-                    {
-                        varMap->Mapping.Memory.isAbs = 0;
-                    }
-                    varMap->Mapping.Memory.memoryOffset = (int32_t)spillOffset;
-                    varsMap.push_back(varMap);
-                }
-            }
-        }
-        else if( dcl->getRegFile() == G4_FLAG )
-        {
-            bool isSpilled = dcl->isSpilled() && (dcl->getRegVar()->getPhyReg() == NULL);
-            varMap->virtualType = VARMAP_VREG_FILE_FLAG;
-
-            if( !isSpilled )
-            {
-                unsigned int regNum, subRegNum;
-                regNum = dcl->getRegVar()->getPhyReg()->asAreg()->getFlagNum();
-                subRegNum = dcl->getRegVar()->getPhyRegOff();
-                varMap->physicalType = VARMAP_PREG_FILE_FLAG;
-                varMap->Mapping.Register.regNum = static_cast<uint16_t>(regNum);
-                varMap->Mapping.Register.subRegNum = static_cast<uint16_t>(subRegNum);
-                varsMap.push_back(varMap);
-            }
-            else
-            {
-                // Spilled to GRF
-                if( !dcl->getSpilledDeclare()->isSpilled() )
-                {
-                    unsigned int regNum, subRegNumInBytes;
-                    getGRF( dcl->getSpilledDeclare(), regNum, subRegNumInBytes );
-                    varMap->physicalType = VARMAP_PREG_FILE_GRF;
-                    varMap->Mapping.Register.regNum = static_cast<uint16_t>(regNum);
-                    varMap->Mapping.Register.subRegNum = static_cast<uint16_t>(subRegNumInBytes);
-                    varsMap.push_back(varMap);
-                }
-                else
-                {
-                    unsigned int spillOffset = 0;
-                    //G4_Declare* origDcl = dcl;
-                    while( dcl->getAliasDeclare() != NULL )
-                    {
-                        spillOffset += dcl->getAliasOffset();
-                        dcl = dcl->getAliasDeclare();
-                    }
-                    spillOffset += dcl->getSpilledDeclare()->getRegVar()->getDisp();
-                    varMap->physicalType = VARMAP_PREG_FILE_MEMORY;
-                    if (getKernel().fg.getHasStackCalls() == false)
-                    {
-                        varMap->Mapping.Memory.isAbs = 1;
-                    }
-                    else
-                    {
-                        varMap->Mapping.Memory.isAbs = 0;
-                    }
-                    varMap->Mapping.Memory.memoryOffset = (int32_t)spillOffset;
-                    varsMap.push_back(varMap);
-                }
-            }
-        }
-    }
+void KernelDebugInfo::setVISAKernel(VISAKernelImpl *k) {
+  visaKernel = k;
+  kernel = k->getKernel();
 }
 
-void insertData(const void* ptr, unsigned size, FILE* f)
-{
-    fwrite(ptr, size, 1, f);
+void KernelDebugInfo::generateCISAByteOffsetFromOffset() {
+  // Using map1 and map2, generate map3
+  for (decltype(mapCISAIndexGenOffset)::iterator it =
+           mapCISAIndexGenOffset.begin();
+       it != mapCISAIndexGenOffset.end(); it++) {
+    // Read each entry in CISA Index->Gen Offset then map CISA Index to CISA
+    // Offset. Push back results.
+    unsigned int cisaIndex = (*it).CisaIndex;
+    unsigned int genOffset = (*it).GenOffset;
+
+    std::map<unsigned int, unsigned int>::iterator map_it =
+        mapCISAOffset.find(cisaIndex);
+
+    if (map_it != mapCISAOffset.end()) {
+      unsigned int cisaOffset = mapCISAOffset.find(cisaIndex)->second;
+      mapCISAOffsetGenOffset.push_back(
+          IDX_VDbgCisaByte2Gen{cisaOffset, genOffset});
+    }
+  }
 }
 
-void insertData(const void* ptr, unsigned size, std::vector<unsigned char>& vec)
-{
-    for (unsigned i = 0; i < size; ++i)
-    {
-        vec.push_back(*(((const unsigned char*)ptr) + i));
+void KernelDebugInfo::generateByteOffsetMapping(
+    std::list<G4_BB *> &stackCallEntryBBs) {
+  // When compiling stack call functions, all stack call functions
+  // invoked are stitched to kernel being compiled. So G4_BBs of
+  // all stack call functions are appended to G4_Kernel's BB list.
+  // We need a way to differentiate between BBs of kernel and those
+  // of functions to emit out correct debug info. So a list is
+  // passed - stackCallEntryBBs that holds entryBBs of all stack
+  // call functions part of this compilation unit.
+
+  unsigned int maxVISAIndex = 0;
+  uint64_t maxGenIsaOffset = 0;
+  // Now traverse CFG, create pair of CISA byte offset, gen binary offset and
+  // push to vector
+  for (BB_LIST_ITER bb_it = kernel->fg.begin(), bbEnd = kernel->fg.end();
+       bb_it != bbEnd; bb_it++) {
+    G4_BB *bb = (*bb_it);
+
+    int isaPrevByteOffset = -1;
+
+    // check if bb belongs to a stitched stack call function, if so
+    // stop before processing bb.
+    if (&bb->getParent() != &kernel->fg) {
+      // verify if bb is part of stackCallEntryBBs list
+      vISA_ASSERT(std::find(stackCallEntryBBs.begin(), stackCallEntryBBs.end(),
+                             bb) != stackCallEntryBBs.end(),
+                   "didnt find matching entry bb from stitched stack call");
+      break;
     }
+
+    for (INST_LIST_ITER inst_it = bb->begin(), bbEnd = bb->end();
+         inst_it != bbEnd; inst_it++) {
+      G4_INST *inst = (*inst_it);
+
+      if (inst->getGenOffset() != UNDEFINED_GEN_OFFSET) {
+        int cisaByteIndex = inst->getVISAId();
+        maxGenIsaOffset =
+            (uint64_t)inst->getGenOffset() + (inst->isCompactedInst() ? 8 : 16);
+        if (cisaByteIndex == -1) {
+          continue;
+        }
+
+        maxVISAIndex = std::max(maxVISAIndex, (unsigned int)cisaByteIndex);
+
+        if (isaPrevByteOffset != cisaByteIndex) {
+          isaPrevByteOffset = cisaByteIndex;
+
+          // mapping holds pair of CISA bytecode index and gen Offset
+          // Use VISAKernelImpl's member mapCISAOffset to convert
+          // CISA bytecode index to CISA bytecode byte offset
+          mapCISAIndexGenOffset.push_back(IDX_VDbgCisaIndex2Gen{
+              (unsigned)cisaByteIndex, (unsigned)inst->getGenOffset()});
+        }
+      }
+    }
+  }
+
+  // Insert out-of-sequence entry in to VISA index->Gen offset map
+  mapCISAIndexGenOffset.push_back(
+      IDX_VDbgCisaIndex2Gen{++maxVISAIndex, (unsigned int)maxGenIsaOffset});
 }
 
-unsigned int populateMapDclName(VISAKernelImpl* kernel, std::map<G4_Declare*, std::pair<const char*, unsigned int>>& mapDclName)
-{
-    std::list<CISA_GEN_VAR*> dclList;
-    for(uint32_t ctr = 0; ctr < kernel->getGenVarCount(); ctr++)
-    {
-        // Pre-defined gen vars are included in this list,
-        // but we dont want to emit them to debug info.
-        if(kernel->getGenVar((unsigned int)ctr)->index >= kernel->getNumPredVars())
-        {
-            dclList.push_back(kernel->getGenVar((unsigned int)ctr));
-        }
+void KernelDebugInfo::emitRegisterMapping() {
+  // Emit out mapping between
+  // virtual variables -> physical registers
+  // In case a variable has been spilled to memory,
+  // emit out memory offset.
+  // For address/flag registers, spill location is
+  // GRF registers. Only general variables, ie GRF
+  // candidates can be spilled to memory.
+
+  for (DECLARE_LIST_ITER dcl_it = getKernel().Declares.begin();
+       dcl_it != getKernel().Declares.end(); dcl_it++) {
+    G4_Declare *dcl = (*dcl_it);
+    if (getKernel().fg.isPseudoDcl(dcl) ||
+        (dcl->getRegVar()->getPhyReg() &&
+         dcl->getRegVar()->getPhyReg()->isAreg() &&
+         !dcl->getRegVar()->getPhyReg()->isFlag() &&
+         !dcl->getRegVar()->getPhyReg()->isA0())) {
+      // These pseudo nodes may or may not get
+      // an allocation depending on register
+      // pressure across fcall. There is no
+      // need to look at allocation results
+      // for these as far as debug info goes.
+      continue;
     }
 
-    for(uint32_t ctr = 0; ctr < kernel->getAddrVarCount(); ctr++)
-    {
-        dclList.push_back(kernel->getAddrVar((unsigned int)ctr));
+    if (!getKernel().fg.getIsStackCallFunc()) {
+      // Skip iterating over dcls of callee stack call function.
+      auto it = stackCallDcls.find(dcl);
+      if (it != stackCallDcls.end())
+        continue;
     }
 
-    for(uint32_t ctr = 0; ctr < kernel->getPredVarCount(); ctr++)
-    {
-        dclList.push_back(kernel->getPredVar((unsigned int)ctr));
+    VarnameMap *varMap = static_cast<VarnameMap *>(
+        varNameMapAlloc.alloc(sizeof(struct VarnameMap)));
+    varMap->dcl = dcl;
+
+    if ((dcl->getRegFile() == G4_GRF || dcl->getRegFile() == G4_INPUT) &&
+        dcl->getRegVar()->isNullReg() == false) {
+      // GRF candidate can be either in GRF or
+      // spilled to memory
+      bool isSpilled =
+          dcl->isSpilled() && (dcl->getRegVar()->getPhyReg() == NULL);
+      varMap->virtualType = VARMAP_VREG_FILE_GRF;
+
+      if (!isSpilled) {
+        unsigned int regNum, subRegNumInBytes;
+        getGRF(dcl, regNum, subRegNumInBytes);
+        varMap->physicalType = VARMAP_PREG_FILE_GRF;
+        varMap->Mapping.Register.regNum = static_cast<uint16_t>(regNum);
+        varMap->Mapping.Register.subRegNum =
+            static_cast<uint16_t>(subRegNumInBytes);
+        varsMap.push_back(varMap);
+      } else {
+        unsigned int spillOffset = 0;
+        while (dcl->getAliasDeclare() != NULL) {
+          spillOffset += dcl->getAliasOffset();
+          dcl = dcl->getAliasDeclare();
+        }
+        spillOffset += dcl->getRegVar()->getDisp();
+        varMap->physicalType = VARMAP_PREG_FILE_MEMORY;
+        if (getKernel().fg.getHasStackCalls() == false) {
+          varMap->Mapping.Memory.isAbs = 1;
+        } else {
+          varMap->Mapping.Memory.isAbs = 0;
+        }
+        varMap->Mapping.Memory.memoryOffset = (int32_t)spillOffset;
+        varsMap.push_back(varMap);
+      }
+    } else if (dcl->getRegFile() == G4_ADDRESS) {
+      bool isSpilled =
+          dcl->isSpilled() && (dcl->getRegVar()->getPhyReg() == NULL);
+      varMap->virtualType = VARMAP_VREG_FILE_ADDRESS;
+
+      if (!isSpilled) {
+        unsigned int subRegNum;
+        subRegNum = dcl->getRegVar()->getPhyRegOff();
+        varMap->physicalType = VARMAP_PREG_FILE_ADDRESS;
+        varMap->Mapping.Register.regNum = 0;
+        varMap->Mapping.Register.subRegNum = static_cast<uint16_t>(subRegNum);
+        varsMap.push_back(varMap);
+      } else {
+        // Spilled to GRF
+        if (!dcl->getSpilledDeclare()->isSpilled()) {
+          unsigned int regNum, subRegNumInBytes;
+          getGRF(dcl->getSpilledDeclare(), regNum, subRegNumInBytes);
+          varMap->physicalType = VARMAP_PREG_FILE_GRF;
+          varMap->Mapping.Register.regNum = static_cast<uint16_t>(regNum);
+          varMap->Mapping.Register.subRegNum =
+              static_cast<uint16_t>(subRegNumInBytes);
+          varsMap.push_back(varMap);
+        } else {
+          unsigned int spillOffset = 0;
+          // G4_Declare* origDcl = dcl;
+          while (dcl->getAliasDeclare() != NULL) {
+            spillOffset += dcl->getAliasOffset();
+            dcl = dcl->getAliasDeclare();
+          }
+          spillOffset += dcl->getSpilledDeclare()->getRegVar()->getDisp();
+          varMap->physicalType = VARMAP_PREG_FILE_MEMORY;
+          if (getKernel().fg.getHasStackCalls() == false) {
+            varMap->Mapping.Memory.isAbs = 1;
+          } else {
+            varMap->Mapping.Memory.isAbs = 0;
+          }
+          varMap->Mapping.Memory.memoryOffset = (int32_t)spillOffset;
+          varsMap.push_back(varMap);
+        }
+      }
+    } else if (dcl->getRegFile() == G4_FLAG) {
+      bool isSpilled =
+          dcl->isSpilled() && (dcl->getRegVar()->getPhyReg() == NULL);
+      varMap->virtualType = VARMAP_VREG_FILE_FLAG;
+
+      if (!isSpilled) {
+        unsigned int regNum = 0, subRegNum = 0;
+        if (dcl->getRegVar()->getPhyReg()) {
+          regNum = dcl->getRegVar()->getPhyReg()->asAreg()->getFlagNum();
+          subRegNum = dcl->getRegVar()->getPhyRegOff();
+        }
+        varMap->physicalType = VARMAP_PREG_FILE_FLAG;
+        varMap->Mapping.Register.regNum = static_cast<uint16_t>(regNum);
+        varMap->Mapping.Register.subRegNum = static_cast<uint16_t>(subRegNum);
+        varsMap.push_back(varMap);
+      } else {
+        // Spilled to GRF
+        if (!dcl->getSpilledDeclare()->isSpilled()) {
+          unsigned int regNum, subRegNumInBytes;
+          getGRF(dcl->getSpilledDeclare(), regNum, subRegNumInBytes);
+          varMap->physicalType = VARMAP_PREG_FILE_GRF;
+          varMap->Mapping.Register.regNum = static_cast<uint16_t>(regNum);
+          varMap->Mapping.Register.subRegNum =
+              static_cast<uint16_t>(subRegNumInBytes);
+          varsMap.push_back(varMap);
+        } else {
+          unsigned int spillOffset = 0;
+          // G4_Declare* origDcl = dcl;
+          while (dcl->getAliasDeclare() != NULL) {
+            spillOffset += dcl->getAliasOffset();
+            dcl = dcl->getAliasDeclare();
+          }
+          spillOffset += dcl->getSpilledDeclare()->getRegVar()->getDisp();
+          varMap->physicalType = VARMAP_PREG_FILE_MEMORY;
+          if (getKernel().fg.getHasStackCalls() == false) {
+            varMap->Mapping.Memory.isAbs = 1;
+          } else {
+            varMap->Mapping.Memory.isAbs = 0;
+          }
+          varMap->Mapping.Memory.memoryOffset = (int32_t)spillOffset;
+          varsMap.push_back(varMap);
+        }
+      }
     }
-
-    for(uint32_t ctr = 0; ctr < kernel->getSurfaceVarCount(); ctr++)
-    {
-        dclList.push_back(kernel->getSurfaceVar((unsigned int)ctr));
-    }
-
-    for(uint32_t ctr = 0; ctr < kernel->getSamplerVarCount(); ctr++)
-    {
-        dclList.push_back(kernel->getSamplerVar((unsigned int)ctr));
-    }
-
-    auto start = dclList.begin();
-    auto end = dclList.end();
-
-    for(auto it = start;
-        it != end;
-        it++)
-    {
-        CISA_GEN_VAR* var = (*it);
-
-        if(var->type == GENERAL_VAR)
-        {
-            mapDclName.insert(std::make_pair(var->genVar.dcl, std::make_pair("V", var->index)));
-        }
-        else if(var->type == ADDRESS_VAR)
-        {
-            mapDclName.insert(std::make_pair(var->addrVar.dcl, std::make_pair("A", var->index)));
-        }
-        else if(var->type == PREDICATE_VAR)
-        {
-            mapDclName.insert(std::make_pair(var->predVar.dcl, std::make_pair("P", var->index)));
-        }
-        else if(var->type == SURFACE_VAR)
-        {
-            mapDclName.insert(std::make_pair(var->stateVar.dcl, std::make_pair("T", var->index)));
-        }
-        else if(var->type == SAMPLER_VAR)
-        {
-            mapDclName.insert(std::make_pair(var->stateVar.dcl, std::make_pair("S", var->index)));
-        }
-    }
-
-    return (uint32_t) dclList.size();
+  }
 }
 
-uint32_t KernelDebugInfo::getVarIndex(G4_Declare* dcl)
-{
-    uint32_t retval = 0xffffffff;
-    for (uint32_t i = 0, size = varsMap.size(); i < size; i++)
-    {
-        if (dcl == varsMap[i]->dcl)
-        {
-            retval = i;
-            break;
-        }
+void insertData(const void *ptr, unsigned size, FILE *f) {
+  fwrite(ptr, size, 1, f);
+}
+
+void insertData(const void *ptr, unsigned size,
+                std::vector<unsigned char> &vec) {
+  for (unsigned i = 0; i < size; ++i) {
+    vec.push_back(*(((const unsigned char *)ptr) + i));
+  }
+}
+
+unsigned int populateMapDclName(
+    VISAKernelImpl *kernel,
+    std::map<G4_Declare *, std::pair<const char *, unsigned int>> &mapDclName) {
+  std::list<CISA_GEN_VAR *> dclList;
+  for (uint32_t ctr = 0; ctr < kernel->getGenVarCount(); ctr++) {
+    // Pre-defined gen vars are included in this list,
+    // but we dont want to emit them to debug info.
+    if (kernel->getGenVar((unsigned int)ctr)->index >=
+        kernel->getNumPredVars()) {
+      dclList.push_back(kernel->getGenVar((unsigned int)ctr));
     }
-    return retval;
-}
+  }
 
-template<class T>
-void emitDataName(const char* name, T& t)
-{
-    auto length = strlen(name);
-    // Length
-    insertData(&length, sizeof(uint8_t), t);
-    // Actual name
-    insertData(name, (uint32_t) (sizeof(uint8_t) * length), t);
-}
+  for (uint32_t ctr = 0; ctr < kernel->getAddrVarCount(); ctr++) {
+    dclList.push_back(kernel->getAddrVar((unsigned int)ctr));
+  }
 
-template<class T>
-void emitDataUInt32(uint32_t data, T& t)
-{
-    insertData(&data, sizeof(uint32_t), t);
-}
+  for (uint32_t ctr = 0; ctr < kernel->getPredVarCount(); ctr++) {
+    dclList.push_back(kernel->getPredVar((unsigned int)ctr));
+  }
 
-template<class T>
-void emitDataUInt16(uint16_t data, T& t)
-{
-    insertData(&data, sizeof(uint16_t), t);
-}
+  for (uint32_t ctr = 0; ctr < kernel->getSurfaceVarCount(); ctr++) {
+    dclList.push_back(kernel->getSurfaceVar((unsigned int)ctr));
+  }
 
-template<class T>
-void emitDataUInt8(uint8_t data, T& t)
-{
-    insertData(&data, sizeof(uint8_t), t);
-}
+  for (uint32_t ctr = 0; ctr < kernel->getSamplerVarCount(); ctr++) {
+    dclList.push_back(kernel->getSamplerVar((unsigned int)ctr));
+  }
 
-template<class T>
-void emitDataVarLiveInterval(VISAKernelImpl* visaKernel, LiveIntervalInfo* lrInfo, uint32_t i, uint16_t size, T& t)
-{
-    std::vector<std::pair<uint32_t, uint32_t>> lrs;
-    if (lrInfo != NULL)
-    {
-        lrInfo->getLiveIntervals(lrs);
+  auto start = dclList.begin();
+  auto end = dclList.end();
+
+  for (auto it = start; it != end; it++) {
+    CISA_GEN_VAR *var = (*it);
+
+    if (var->type == GENERAL_VAR) {
+      mapDclName.insert(
+          std::make_pair(var->genVar.dcl, std::make_pair("V", var->index)));
+    } else if (var->type == ADDRESS_VAR) {
+      mapDclName.insert(
+          std::make_pair(var->addrVar.dcl, std::make_pair("A", var->index)));
+    } else if (var->type == PREDICATE_VAR) {
+      mapDclName.insert(
+          std::make_pair(var->predVar.dcl, std::make_pair("P", var->index)));
+    } else if (var->type == SURFACE_VAR) {
+      mapDclName.insert(
+          std::make_pair(var->stateVar.dcl, std::make_pair("T", var->index)));
+    } else if (var->type == SAMPLER_VAR) {
+      mapDclName.insert(
+          std::make_pair(var->stateVar.dcl, std::make_pair("S", var->index)));
     }
-    uint16_t numLRs = (uint16_t)lrs.size();
-    emitDataUInt16(numLRs, t);
-    for (auto it : lrs)
-    {
-        const uint32_t start = (uint32_t)it.first;
-        const uint32_t end = (uint32_t)it.second;
+  }
 
-        if (size == 2)
-        {
-            emitDataUInt16((uint16_t)start, t);
-            emitDataUInt16((uint16_t)end, t);
-        }
-        else
-        {
-            emitDataUInt32(start, t);
-            emitDataUInt32(end, t);
-        }
-
-        auto& varsMap = visaKernel->getKernel()->getKernelDebugInfo()->getVarsMap();
-        const unsigned char virtualType = varsMap[i]->virtualType;
-        // Write virtual register type
-        emitDataUInt8((uint8_t)virtualType, t);
-
-        const unsigned char physicalType = varsMap[i]->physicalType;
-        // Write physical register type
-        emitDataUInt8((uint8_t)physicalType, t);
-
-        // If physical register assigned then write register number and
-        // sub-register number. Else write memory spill offset.
-        if (physicalType == VARMAP_PREG_FILE_MEMORY)
-        {
-            unsigned int memOffset = (unsigned int)varsMap[i]->Mapping.Memory.memoryOffset;
-            if (visaKernel->getKernel()->fg.getHasStackCalls() == false)
-            {
-                memOffset |= 0x80000000;
-            }
-            // Emit memory offset
-            emitDataUInt32((uint32_t)memOffset, t);
-        }
-        else
-        {
-            const unsigned int regNum = varsMap[i]->Mapping.Register.regNum;
-            const unsigned int subRegNum = varsMap[i]->Mapping.Register.subRegNum;
-
-            // Emit register number
-            emitDataUInt16((uint16_t)regNum, t);
-
-            // Emit sub-register number
-            emitDataUInt16((uint16_t)subRegNum, t);
-        }
-    }
+  return (uint32_t)dclList.size();
 }
 
-template<class T>
-void emitDataSubroutines(VISAKernelImpl* visaKernel, T& t)
-{
-    auto kernel = visaKernel->getKernel();
-    // map<Label, Written to t>
-    std::map<G4_BB*, bool> uniqueSubs;
+uint32_t KernelDebugInfo::getVarIndex(G4_Declare *dcl) {
+  uint32_t retval = 0xffffffff;
+  for (uint32_t i = 0, size = varsMap.size(); i < size; i++) {
+    if (dcl == varsMap[i]->dcl) {
+      retval = i;
+      break;
+    }
+  }
+  return retval;
+}
 
-    G4_BB* stopAt = nullptr;
-    // Detect number of sub-routines
-    for (auto bb : kernel->fg)
-    {
-        if (bb != kernel->fg.getEntryBB() &&
-            bb->size() > 0 &&
-            bb->front()->isLabel() &&
-            bb->front()->getLabel()->isFuncLabel())
-        {
-            // This is required for kernels because callees are
-            // stitched together in its flowgraph and BBs of
-            // callees shouldnt be analyzed here.
-            // TODO: This is not correct and should be fixed for
-            // stack call. Callee sub-routines have to be
-            // recursively traversed. Code layout doesnt guarantee
-            // if a sub-routine is part of current compilation unit.
-            //stopAt = bb;
-            //break;
-        }
+template <class T> void emitDataName(std::string_view name, T &t) {
+  auto length = (uint16_t)name.size();
+  // Length
+  insertData(&length, sizeof(uint16_t), t);
+  // Actual name
+  insertData(name.data(), (uint32_t)(sizeof(uint8_t) * length), t);
+}
 
-        if (bb->isEndWithCall() &&
-            !kernel->getKernelDebugInfo()->isFcallWithSaveRestore(bb->back()))
-        {
-            uniqueSubs.insert(std::make_pair(bb->Succs.front(), false));
-        }
+template <class T> void emitDataUInt32(uint32_t data, T &t) {
+  insertData(&data, sizeof(uint32_t), t);
+}
+
+template <class T> void emitDataUInt16(uint16_t data, T &t) {
+  insertData(&data, sizeof(uint16_t), t);
+}
+
+template <class T> void emitDataUInt8(uint8_t data, T &t) {
+  insertData(&data, sizeof(uint8_t), t);
+}
+
+template <class T>
+void emitDataVarLiveInterval(VISAKernelImpl *visaKernel,
+                             LiveIntervalInfo *lrInfo, uint32_t i,
+                             uint16_t size, T &t) {
+  // given lrs and saverestore, prepare assembled list of ranges to write out
+  KernelDebugInfo *dbgInfo = visaKernel->getKernel()->getKernelDebugInfo();
+
+  // start cisa index, end cisa index
+  std::vector<std::pair<uint32_t, uint32_t>> lrs;
+  if (lrInfo) {
+    lrInfo->getLiveIntervals(lrs);
+  }
+  uint16_t numLRs = (uint16_t)lrs.size();
+  std::sort(lrs.begin(), lrs.end(),
+            [](std::pair<uint32_t, uint32_t> &a,
+               std::pair<uint32_t, uint32_t> &b) { return a.first < b.first; });
+  emitDataUInt16(numLRs, t);
+  for (auto &it : lrs) {
+    const uint32_t start = (uint32_t)it.first;
+    const uint32_t end = (uint32_t)it.second;
+
+    if (size == 2) {
+      emitDataUInt16((uint16_t)start, t);
+      emitDataUInt16((uint16_t)end, t);
+    } else {
+      emitDataUInt32(start, t);
+      emitDataUInt32(end, t);
     }
 
-    emitDataUInt16((uint16_t) uniqueSubs.size(), t);
+    auto &varsMap = dbgInfo->getVarsMap();
+    const unsigned char virtualType = varsMap[i]->virtualType;
+    // Write virtual register type
+    emitDataUInt8((uint8_t)virtualType, t);
 
-    for (auto bb : kernel->fg)
-    {
-        G4_INST* firstInst = nullptr;
-        G4_INST* lastInst = nullptr;
-        unsigned int start = 0, end = 0;
-        G4_Declare* retval = nullptr;
-        G4_Label* subLabel = nullptr;
+    const unsigned char physicalType = varsMap[i]->physicalType;
+    // Write physical register type
+    emitDataUInt8((uint8_t)physicalType, t);
 
-        if (bb == stopAt)
-            break;
+    // If physical register assigned then write register number and
+    // sub-register number. Else write memory spill offset.
+    if (physicalType == VARMAP_PREG_FILE_MEMORY) {
+      unsigned int memOffset =
+          (unsigned int)varsMap[i]->Mapping.Memory.memoryOffset;
+      if (visaKernel->getKernel()->fg.getHasStackCalls() == false) {
+        memOffset |= 0x80000000;
+      }
+      // Emit memory offset
+      emitDataUInt32((uint32_t)memOffset, t);
+    } else {
+      const unsigned int regNum = varsMap[i]->Mapping.Register.regNum;
+      const unsigned int subRegNum = varsMap[i]->Mapping.Register.subRegNum;
 
-        if (bb->isEndWithCall())
-        {
-            auto subInfo = uniqueSubs.find(bb->Succs.front());
-            if (subInfo != uniqueSubs.end() &&
-                subInfo->second == false)
-            {
-                subInfo->second = true;
-                G4_BB* calleeBB = bb->Succs.front();
-                while (firstInst == NULL && calleeBB != NULL)
-                {
-                    if (calleeBB->size() > 0)
-                    {
-                        firstInst = calleeBB->front();
-                        start = firstInst->getCISAOff();
-                        subLabel = firstInst->getSrc(0)->asLabel();
-                    }
-                }
+      // Emit register number
+      emitDataUInt16((uint16_t)regNum, t);
 
-                calleeBB = bb->BBAfterCall()->Preds.front();
-                while (lastInst == NULL && calleeBB != NULL)
-                {
-                    if (calleeBB->size() > 0)
-                    {
-                        lastInst = calleeBB->back();
-                        end = lastInst->getCISAOff();
-                        MUST_BE_TRUE(lastInst->isReturn(), "Expecting to see G4_return as last inst in sub-routine");
-                        retval = lastInst->getSrc(0)->asSrcRegRegion()->getBase()->asRegVar()->getDeclare()->getRootDeclare();
-                    }
-
-                    calleeBB = calleeBB->Preds.front();
-                }
-                emitDataName(subLabel->getLabel(), t);
-                emitDataUInt32(start, t);
-                emitDataUInt32(end, t);
-
-                if (kernel->getKernelDebugInfo()->getLiveIntervalInfo(retval, false) != NULL)
-                {
-                    auto lv = kernel->getKernelDebugInfo()->getLiveIntervalInfo(retval, false);
-                    uint32_t idx = kernel->getKernelDebugInfo()->getVarIndex(retval);
-                    emitDataVarLiveInterval(visaKernel, lv, idx, sizeof(uint16_t), t);
-                }
-            }
-        }
+      // Emit sub-register number
+      emitDataUInt16((uint16_t)subRegNum, t);
     }
+  }
 }
 
-template<class T>
-void emitDataPhyRegSaveInfoPerIP(VISAKernelImpl* visaKernel, SaveRestoreManager& mgr, T& t)
-{
-    auto& srInfo = mgr.getSRInfo();
+template <class T>
+void emitFrameDescriptorOffsetLiveInterval(
+    LiveIntervalInfo *lrInfo, uint32_t memOffset,
+    T &t) {
+  // Used to emit fields of Frame Descriptor
+  // location = [start, end) @ BE_FP+offset
+  std::vector<std::pair<uint32_t, uint32_t>> lrs;
+  if (lrInfo)
+    lrInfo->getLiveIntervals(lrs);
+  else
+    return;
 
-    for (auto sr : srInfo)
-    {
-        if (sr.getInst()->getGenOffset() == UNDEFINED_GEN_OFFSET)
-        {
-            continue;
-        }
+  uint32_t start = 0, end = 0;
+  if (lrs.size() > 0) {
+    start = lrs.front().first;
+    end = lrs.back().second;
+  }
 
-        emitDataUInt32((uint32_t)sr.getInst()->getGenOffset() +
-            getBinInstSize(sr.getInst()), t);
-        emitDataUInt16((uint16_t) sr.saveRestoreMap.size(), t);
-        for (auto mapIt : sr.saveRestoreMap)
-        {
-            emitDataUInt16((uint16_t)mapIt.first * G4_GRF_REG_NBYTES, t);
-            emitDataUInt16((uint16_t)G4_GRF_REG_NBYTES, t);
+  std::sort(lrs.begin(), lrs.end(),
+            [](std::pair<uint32_t, uint32_t> &a,
+               std::pair<uint32_t, uint32_t> &b) { return a.first < b.first; });
 
-            if (mapIt.second.first == SaveRestoreInfo::RegOrMem::Reg)
-            {
-                emitDataUInt8((uint8_t)1, t);
-                emitDataUInt16((uint16_t)mapIt.second.second.regNum, t);
-                emitDataUInt16((uint16_t)0, t);
-            }
-            else if (mapIt.second.first == SaveRestoreInfo::RegOrMem::MemOffBEFP)
-            {
-                SaveRestoreInfo::RegMap tmp;
-                emitDataUInt8((uint8_t)0, t);
-                tmp = mapIt.second.second;
-                tmp.isAbs = 0;
-                uint32_t data = mapIt.second.second.memOff;
-                emitDataUInt32(data, t);
-            }
-            else if (mapIt.second.first == SaveRestoreInfo::RegOrMem::MemAbs)
-            {
-                SaveRestoreInfo::RegMap tmp;
-                emitDataUInt8((uint8_t)0, t);
-                tmp = mapIt.second.second;
-                tmp.isAbs = 1;
-                uint32_t data = mapIt.second.second.memOff;
-                emitDataUInt32(data, t);
-            }
-        }
-    }
+  emitDataUInt16(1, t);
+
+  emitDataUInt32(start, t);
+  emitDataUInt32(end, t);
+
+  emitDataUInt8((uint8_t)VARMAP_PREG_FILE_GRF, t);
+
+  emitDataUInt8((uint8_t)VARMAP_PREG_FILE_MEMORY, t);
+
+  emitDataUInt32(memOffset, t);
 }
 
-void SaveRestoreManager::sieveInstructions(CallerOrCallee c)
-{
-    // Remove entries that are not caller/callee
-    // save/restore.
-    for (auto& sr : srInfo)
-    {
-        for (auto entryIt = sr.saveRestoreMap.begin();
-            entryIt != sr.saveRestoreMap.end();
-            )
-        {
-            auto entry = (*entryIt);
+void populateUniqueSubs(G4_Kernel *kernel,
+                        std::unordered_map<G4_BB *, bool> &uniqueSubs) {
+  // Traverse kernel and populate all unique subs.
+  // Iterating over all BBs of kernel visits all
+  // subroutine call sites.
+  auto isStackObj =
+      kernel->fg.getHasStackCalls() || kernel->fg.getIsStackCallFunc();
+  for (auto bb : kernel->fg) {
+    if (&bb->getParent() != &kernel->fg)
+      continue;
 
-            bool removeEntry = true;
-            if (c == CallerOrCallee::Caller)
-            {
-                // r1 - r60
-                // Remove temp movs emitted for send header
-                // creation since they are not technically
-                // caller save
-                if (entry.first < CALLEE_SAVE_START &&
-                    entry.first >= CALLER_SAVE_START &&
-                    entry.second.first == SaveRestoreInfo::RegOrMem::MemOffBEFP)
-                {
-                    removeEntry = false;
-                }
-            }
-            else if (c == CallerOrCallee::Callee)
-            {
-                if (entry.first >= CALLEE_SAVE_START &&
-                    entry.second.first == SaveRestoreInfo::RegOrMem::MemOffBEFP)
-                {
-                    removeEntry = false;
-                }
-            }
-
-            if (removeEntry)
-            {
-                entryIt = sr.saveRestoreMap.erase(entryIt);
-                continue;
-            }
-
-            entryIt++;
-        }
+    if (bb->isEndWithCall()) {
+      if (!isStackObj || // definitely a subroutine since kernel has no stack
+                         // calls
+          (isStackObj && // a subroutine iff call dst != pre-defined reg as per
+                         // ABI
+           bb->back()
+                   ->getDst()
+                   ->getTopDcl()
+                   ->getRegVar()
+                   ->getPhyReg()
+                   ->asGreg()
+                   ->getRegNum() != kernel->stackCall.getFPSPGRF())) {
+        // This is a subroutine call
+        uniqueSubs[bb->Succs.front()] = false;
+      }
     }
+  }
+}
+
+template <class T> void emitDataSubroutines(VISAKernelImpl *visaKernel, T &t) {
+  auto kernel = visaKernel->getKernel();
+  // map<Label, Written to t>
+  std::unordered_map<G4_BB *, bool> uniqueSubs;
+
+  populateUniqueSubs(kernel, uniqueSubs);
+
+  emitDataUInt16((uint16_t)uniqueSubs.size(), t);
+
+  kernel->fg.setPhysicalPredSucc();
+  for (auto bb : kernel->fg) {
+    G4_INST *firstInst = nullptr;
+    G4_INST *lastInst = nullptr;
+    unsigned int start = 0, end = 0;
+    G4_Declare *retval = nullptr;
+    G4_Label *subLabel = nullptr;
+
+    if (bb->isEndWithCall()) {
+      auto subInfo = uniqueSubs.find(bb->Succs.front());
+      if (subInfo != uniqueSubs.end() && subInfo->second == false) {
+        subInfo->second = true;
+        G4_BB *calleeBB = bb->Succs.front();
+        while (firstInst == NULL && calleeBB != NULL) {
+          if (calleeBB->size() > 0) {
+            firstInst = calleeBB->front();
+            start = firstInst->getVISAId();
+            subLabel = firstInst->getSrc(0)->asLabel();
+          }
+        }
+
+        calleeBB = bb->BBAfterCall();
+        while (lastInst == NULL && calleeBB != NULL) {
+          calleeBB = calleeBB->Preds.front();
+
+          if (calleeBB->size() > 0) {
+            if (calleeBB->size() == 1 && calleeBB->front()->isLabel())
+              continue;
+
+            lastInst = calleeBB->back();
+            end = lastInst->getVISAId();
+            vISA_ASSERT(
+                lastInst->isReturn(),
+                "Expecting to see G4_return as last inst in sub-routine");
+            retval = lastInst->getSrc(0)
+                         ->asSrcRegRegion()
+                         ->getBase()
+                         ->asRegVar()
+                         ->getDeclare()
+                         ->getRootDeclare();
+          }
+        }
+        vISA_ASSERT(retval && subLabel, "All of the basic blocks are empty.");
+        auto sanitizeSubLabel = [&](const char *lbl) {
+          // VISA appends L_f#_ prefix to subroutines contained
+          // in stack call functions. This causes a mismatch
+          // with function name in llvm IR. When emitting VISA
+          // VISA debug info, we remove this prefix.
+          std::string newName = lbl;
+          if (visaKernel->getIsFunction()) {
+            // Sanity check for first char of prefix
+            if (newName.find("L_f") != 0)
+              return newName;
+            // Eliminate L_f
+            newName = newName.substr(3);
+            auto delim = newName.find('_');
+            newName = newName.substr(delim + 1);
+            return newName;
+          }
+          return newName;
+        };
+        emitDataName(sanitizeSubLabel(subLabel->getLabelName()), t);
+        emitDataUInt32(start, t);
+        emitDataUInt32(end, t);
+
+        if (kernel->getKernelDebugInfo()->getLiveIntervalInfo(retval, false) !=
+            NULL) {
+          auto lv =
+              kernel->getKernelDebugInfo()->getLiveIntervalInfo(retval, false);
+          uint32_t idx = kernel->getKernelDebugInfo()->getVarIndex(retval);
+          emitDataVarLiveInterval(visaKernel, lv, idx, sizeof(uint16_t), t);
+        } else {
+          emitDataUInt16(0, t);
+        }
+      }
+    }
+  }
+}
+
+template <class T>
+void emitDataPhyRegSaveInfoPerIP(VISAKernelImpl *visaKernel,
+                                 SaveRestoreManager &mgr, T &t) {
+  auto &srInfo = mgr.getSRInfo();
+  auto relocOffset =
+      visaKernel->getKernel()->getKernelDebugInfo()->getRelocOffset();
+  const IR_Builder *builder = visaKernel->getIRBuilder();
+
+  for (const auto &sr : srInfo) {
+    if (sr.getInst()->getGenOffset() == UNDEFINED_GEN_OFFSET) {
+      continue;
+    }
+
+    emitDataUInt32((uint32_t)sr.getInst()->getGenOffset() +
+                       getBinInstSize(sr.getInst()) - relocOffset,
+                   t);
+    emitDataUInt16((uint16_t)sr.saveRestoreMap.size(), t);
+    for (const auto &mapIt : sr.saveRestoreMap) {
+      emitDataUInt16((uint16_t)mapIt.first * builder->numEltPerGRF<Type_UB>(),
+                     t);
+      emitDataUInt16((uint16_t)builder->numEltPerGRF<Type_UB>(), t);
+
+      if (mapIt.second.first == SaveRestoreInfo::RegOrMem::Reg) {
+        emitDataUInt8((uint8_t)1, t);
+        emitDataUInt16((uint16_t)mapIt.second.second.regNum, t);
+        emitDataUInt16((uint16_t)0, t);
+      } else if (mapIt.second.first == SaveRestoreInfo::RegOrMem::MemOffBEFP) {
+        SaveRestoreInfo::RegMap tmp;
+        emitDataUInt8((uint8_t)0, t);
+        tmp = mapIt.second.second;
+        tmp.isAbs = 0;
+        uint32_t data = mapIt.second.second.memOff;
+        emitDataUInt32(data, t);
+      } else if (mapIt.second.first == SaveRestoreInfo::RegOrMem::MemAbs) {
+        SaveRestoreInfo::RegMap tmp;
+        emitDataUInt8((uint8_t)0, t);
+        tmp = mapIt.second.second;
+        tmp.isAbs = 1;
+        uint32_t data = mapIt.second.second.memOff;
+        emitDataUInt32(data, t);
+      }
+    }
+  }
+}
+
+void SaveRestoreManager::sieveInstructions(CallerOrCallee c) {
+  // Remove entries that are not caller/callee
+  // save/restore.
+  for (auto &sr : srInfo) {
+    for (auto entryIt = sr.saveRestoreMap.begin();
+         entryIt != sr.saveRestoreMap.end();) {
+      auto entry = (*entryIt);
+
+      bool removeEntry = true;
+      if (c == CallerOrCallee::Caller) {
+        // r1 - r60
+        // Remove temp movs emitted for send header
+        // creation since they are not technically
+        // caller save
+        if (entry.first < visaKernel->getKernel()->stackCall.calleeSaveStart() &&
+            entry.second.first == SaveRestoreInfo::RegOrMem::MemOffBEFP) {
+          removeEntry = false;
+        }
+      } else if (c == CallerOrCallee::Callee) {
+        if (entry.first >= visaKernel->getKernel()->stackCall.calleeSaveStart() &&
+            entry.second.first == SaveRestoreInfo::RegOrMem::MemOffBEFP) {
+          removeEntry = false;
+        }
+      }
+
+      if (removeEntry) {
+        entryIt = sr.saveRestoreMap.erase(entryIt);
+        continue;
+      }
+
+      entryIt++;
+    }
+  }
 
 #if _DEBUG
-    // Ensure ordering of elements is correct, ie ascending in key value
-    for (auto& sr : srInfo)
-    {
-        uint32_t prev = 0;
-        for (auto& item : sr.saveRestoreMap)
-        {
-            MUST_BE_TRUE(item.first >= prev, "Unexpected ordering in container");
-            prev = item.first;
-        }
+  // Ensure ordering of elements is correct, ie ascending in key value
+  for (auto &sr : srInfo) {
+    uint32_t prev = 0;
+    for (auto &item : sr.saveRestoreMap) {
+      vISA_ASSERT(item.first >= prev, "Unexpected ordering in container");
+      prev = item.first;
     }
+  }
 #endif
 
-    // Code below is to remove empty and duplicate entries
-    // from both caller and callee save code.
-    bool foundFirstNonEmpty = false;
-    bool onSecond = false;
-    SaveRestoreInfo prev;
+  // Code below is to remove empty and duplicate entries
+  // from both caller and callee save code.
+  bool foundFirstNonEmpty = false;
+  bool onSecond = false;
+  SaveRestoreInfo prev;
 
-    for (auto srIt = srInfo.begin();
-        srIt != srInfo.end();
-        )
-    {
-        auto& sr = (*srIt);
+  for (auto srIt = srInfo.begin(); srIt != srInfo.end();) {
+    auto &sr = (*srIt);
 
-        if (!foundFirstNonEmpty)
-        {
-            if (sr.saveRestoreMap.size() == 0)
-            {
-                srIt = srInfo.erase(srIt);
-                continue;
-            }
-            else
-            {
-                foundFirstNonEmpty = true;
-            }
-        }
-
-        if (onSecond)
-        {
-            // If this one and previous one are same, eliminate this entry
-            if (sr.isEqual(prev))
-            {
-                srIt = srInfo.erase(srIt);
-                continue;
-            }
-        }
-
-        prev = (*srIt);
-        onSecond = true;
-        srIt++;
+    if (!foundFirstNonEmpty) {
+      if (sr.saveRestoreMap.size() == 0) {
+        srIt = srInfo.erase(srIt);
+        continue;
+      } else {
+        foundFirstNonEmpty = true;
+      }
     }
+
+    if (onSecond) {
+      // If this one and previous one are same, eliminate this entry
+      if (sr.isEqual(prev)) {
+        srIt = srInfo.erase(srIt);
+        continue;
+      }
+    }
+
+    prev = (*srIt);
+    onSecond = true;
+    srIt++;
+  }
 }
 
-template<class T>
-void emitDataCallerSave(VISAKernelImpl* visaKernel, T& t)
-{
-    auto kernel = visaKernel->getKernel();
+template <class T> void emitDataCallerSave(VISAKernelImpl *visaKernel, T &t) {
+  auto kernel = visaKernel->getKernel();
 
-    uint16_t numCallerSaveEntries = 0;
-    // Compute total caller save entries to emit
-    for (auto bbs : kernel->fg)
-    {
-        if (kernel->getKernelDebugInfo()->isFcallWithSaveRestore(bbs->back()))
-        {
-            auto& callerSaveInsts = kernel->getKernelDebugInfo()->getCallerSaveInsts(bbs->back());
-            auto& callerRestoreInsts = kernel->getKernelDebugInfo()->getCallerRestoreInsts(bbs->back());
+  uint32_t numCallerSaveEntries = 0;
+  // Compute total caller save entries to emit
+  for (auto bbs : kernel->fg) {
+    if (bbs->size() > 0 &&
+        kernel->getKernelDebugInfo()->isFcallWithSaveRestore(bbs)) {
+      auto &callerSaveInsts =
+          kernel->getKernelDebugInfo()->getCallerSaveInsts(bbs);
+      auto &callerRestoreInsts =
+          kernel->getKernelDebugInfo()->getCallerRestoreInsts(bbs);
 
-            SaveRestoreManager mgr(visaKernel);
-            for (auto callerSave : callerSaveInsts)
-            {
-                mgr.addInst(callerSave);
-            }
+      SaveRestoreManager mgr(visaKernel);
+      for (auto callerSave : callerSaveInsts) {
+        mgr.addInst(callerSave);
+      }
 
-            for (auto callerRestore : callerRestoreInsts)
-            {
-                mgr.addInst(callerRestore);
-            }
+      for (auto callerRestore : callerRestoreInsts) {
+        mgr.addInst(callerRestore);
+      }
 
-            auto& srInfo = mgr.getSRInfo();
+      auto &srInfo = mgr.getSRInfo();
 
-            mgr.sieveInstructions(SaveRestoreManager::CallerOrCallee::Caller);
+      mgr.sieveInstructions(SaveRestoreManager::CallerOrCallee::Caller);
 
-            numCallerSaveEntries += (uint16_t) srInfo.size();
-            for (auto sr : srInfo)
-            {
-                if (sr.getInst()->getGenOffset() == UNDEFINED_GEN_OFFSET)
-                {
-                    numCallerSaveEntries--;
-                }
-            }
+      numCallerSaveEntries += (uint32_t)srInfo.size();
+      for (const auto &sr : srInfo) {
+        if (sr.getInst()->getGenOffset() == UNDEFINED_GEN_OFFSET) {
+          numCallerSaveEntries--;
         }
+      }
     }
+  }
 
-    emitDataUInt16(numCallerSaveEntries, t);
+  emitDataUInt32(numCallerSaveEntries, t);
 
-    if (numCallerSaveEntries > 0)
-    {
-        for (auto bbs : kernel->fg)
-        {
-            if (kernel->getKernelDebugInfo()->isFcallWithSaveRestore(bbs->back()))
-            {
-                auto& callerSaveInsts = kernel->getKernelDebugInfo()->getCallerSaveInsts(bbs->back());
-                auto& callerRestoreInsts = kernel->getKernelDebugInfo()->getCallerRestoreInsts(bbs->back());
+  if (numCallerSaveEntries > 0) {
+    for (auto bbs : kernel->fg) {
+      if (bbs->size() > 0 &&
+          kernel->getKernelDebugInfo()->isFcallWithSaveRestore(bbs)) {
+        auto &callerSaveInsts =
+            kernel->getKernelDebugInfo()->getCallerSaveInsts(bbs);
+        auto &callerRestoreInsts =
+            kernel->getKernelDebugInfo()->getCallerRestoreInsts(bbs);
 
-                SaveRestoreManager mgr(visaKernel);
-                for (auto callerSave : callerSaveInsts)
-                {
-                    mgr.addInst(callerSave);
-                }
-
-                for (auto callerRestore : callerRestoreInsts)
-                {
-                    mgr.addInst(callerRestore);
-                }
-
-                mgr.sieveInstructions(SaveRestoreManager::CallerOrCallee::Caller);
-
-                emitDataPhyRegSaveInfoPerIP(visaKernel, mgr, t);
-            }
+        SaveRestoreManager mgr(visaKernel);
+        for (auto callerSave : callerSaveInsts) {
+          mgr.addInst(callerSave);
         }
+
+        for (auto callerRestore : callerRestoreInsts) {
+          mgr.addInst(callerRestore);
+        }
+
+        mgr.sieveInstructions(SaveRestoreManager::CallerOrCallee::Caller);
+
+        emitDataPhyRegSaveInfoPerIP(visaKernel, mgr, t);
+      }
     }
+  }
 }
 
-template<class T>
-void emitDataCalleeSave(VISAKernelImpl* visaKernel, T& t)
-{
-    G4_Kernel* kernel = visaKernel->getKernel();
+template <class T> void emitDataCalleeSave(VISAKernelImpl *visaKernel, T &t) {
+  G4_Kernel *kernel = visaKernel->getKernel();
 
-    SaveRestoreManager mgr(visaKernel);
-    for (auto calleeSave : kernel->getKernelDebugInfo()->getCalleeSaveInsts())
-    {
-        mgr.addInst(calleeSave);
+  SaveRestoreManager mgr(visaKernel);
+  for (auto calleeSave : kernel->getKernelDebugInfo()->getCalleeSaveInsts()) {
+    mgr.addInst(calleeSave);
+  }
+
+  for (auto calleeRestore :
+       kernel->getKernelDebugInfo()->getCalleeRestoreInsts()) {
+    mgr.addInst(calleeRestore);
+  }
+
+  uint16_t numCalleeSaveEntries = 0;
+  auto &srInfo = mgr.getSRInfo();
+
+  mgr.sieveInstructions(SaveRestoreManager::CallerOrCallee::Callee);
+
+  numCalleeSaveEntries += (uint16_t)srInfo.size();
+  for (const auto &sr : srInfo) {
+    if (sr.getInst()->getGenOffset() == UNDEFINED_GEN_OFFSET) {
+      numCalleeSaveEntries--;
     }
+  }
 
-    for (auto calleeRestore : kernel->getKernelDebugInfo()->getCalleeRestoreInsts())
-    {
-        mgr.addInst(calleeRestore);
-    }
+  emitDataUInt16(numCalleeSaveEntries, t);
 
-    uint16_t numCalleeSaveEntries = 0;
-    auto& srInfo = mgr.getSRInfo();
-
-    mgr.sieveInstructions(SaveRestoreManager::CallerOrCallee::Callee);
-
-    numCalleeSaveEntries += (uint16_t) srInfo.size();
-    for (auto sr : srInfo)
-    {
-        if (sr.getInst()->getGenOffset() == UNDEFINED_GEN_OFFSET)
-        {
-            numCalleeSaveEntries--;
-        }
-    }
-
-    emitDataUInt16(numCalleeSaveEntries, t);
-
-    emitDataPhyRegSaveInfoPerIP(visaKernel, mgr, t);
+  emitDataPhyRegSaveInfoPerIP(visaKernel, mgr, t);
 }
 
-template<class T>
-void emitDataCallFrameInfo(VISAKernelImpl* visaKernel, T& t)
-{
-    // Compute both be fp of current frame and previous frame
-    auto kernel = visaKernel->getKernel();
+template <class T>
+void emitDataCallFrameInfo(VISAKernelImpl *visaKernel, T &t) {
+  // Compute both be fp of current frame and previous frame
+  auto kernel = visaKernel->getKernel();
 
-    auto frameSize = kernel->getKernelDebugInfo()->getFrameSize();
-    emitDataUInt16((uint16_t)frameSize, t);
+  auto frameSize = kernel->getKernelDebugInfo()->getFrameSize();
+  emitDataUInt16((uint16_t)frameSize, t);
 
-    auto befpDcl = kernel->getKernelDebugInfo()->getBEFP();
-    if (befpDcl)
-    {
-        auto befpLIInfo = kernel->getKernelDebugInfo()->getLiveIntervalInfo(befpDcl, false);
-        if (befpLIInfo)
-        {
-            emitDataUInt8((uint8_t)1, t);
-            uint32_t idx = kernel->getKernelDebugInfo()->getVarIndex(befpDcl);
-            emitDataVarLiveInterval(visaKernel, befpLIInfo, idx, sizeof(uint32_t), t);
-        }
-        else
-        {
-            emitDataUInt8((uint8_t)0, t);
-        }
+  auto befpDcl = kernel->getKernelDebugInfo()->getBEFP();
+  if (befpDcl) {
+    auto befpLIInfo =
+        kernel->getKernelDebugInfo()->getLiveIntervalInfo(befpDcl, false);
+    if (befpLIInfo) {
+      emitDataUInt8((uint8_t)1, t);
+      uint32_t idx =
+          kernel->getKernelDebugInfo()->getVarIndex(kernel->fg.framePtrDcl);
+      emitDataVarLiveInterval(visaKernel, befpLIInfo, idx, sizeof(uint32_t), t);
+    } else {
+      emitDataUInt8((uint8_t)0, t);
     }
-    else
-    {
-        emitDataUInt8((uint8_t)0, t);
-    }
+  } else {
+    emitDataUInt8((uint8_t)0, t);
+  }
 
-    auto callerfpdcl = kernel->getKernelDebugInfo()->getCallerBEFP();
-    if (callerfpdcl)
-    {
-        auto callerfpLIInfo = kernel->getKernelDebugInfo()->getLiveIntervalInfo(callerfpdcl, false);
-        if (callerfpLIInfo)
-        {
-            emitDataUInt8((uint8_t)1, t);
-            uint32_t idx = kernel->getKernelDebugInfo()->getVarIndex(callerfpdcl);
-            emitDataVarLiveInterval(visaKernel, callerfpLIInfo, idx, sizeof(uint32_t), t);
-        }
-        else
-        {
-            emitDataUInt8((uint8_t)0, t);
-        }
+  auto callerfpdcl = kernel->getKernelDebugInfo()->getCallerBEFP();
+  if (callerfpdcl) {
+    auto callerfpLIInfo =
+        kernel->getKernelDebugInfo()->getLiveIntervalInfo(callerfpdcl, false);
+    if (callerfpLIInfo) {
+      emitDataUInt8((uint8_t)1, t);
+      // Caller's be_fp is stored in frame descriptor
+      emitFrameDescriptorOffsetLiveInterval(
+          callerfpLIInfo, kernel->stackCall.offsets.BE_FP, t);
+    } else {
+      emitDataUInt8((uint8_t)0, t);
     }
-    else
-    {
-        emitDataUInt8((uint8_t)0, t);
-    }
+  } else {
+    emitDataUInt8((uint8_t)0, t);
+  }
 
-    auto fretVar = kernel->getKernelDebugInfo()->getFretVar();
-    if (fretVar)
-    {
-        auto fretVarLIInfo = kernel->getKernelDebugInfo()->getLiveIntervalInfo(fretVar, false);
-        if (fretVarLIInfo)
-        {
-            emitDataUInt8((uint8_t)1, t);
-            uint32_t idx = kernel->getKernelDebugInfo()->getVarIndex(fretVar);
-            emitDataVarLiveInterval(visaKernel, fretVarLIInfo, idx, sizeof(uint32_t), t);
-        }
-        else
-        {
-            emitDataUInt8((uint8_t)0, t);
-        }
+  auto fretVar = kernel->getKernelDebugInfo()->getFretVar();
+  if (fretVar) {
+    auto fretVarLIInfo =
+        kernel->getKernelDebugInfo()->getLiveIntervalInfo(fretVar, false);
+    if (fretVarLIInfo) {
+      emitDataUInt8((uint8_t)1, t);
+      emitFrameDescriptorOffsetLiveInterval(
+          fretVarLIInfo, kernel->stackCall.offsets.Ret_IP, t);
+    } else {
+      emitDataUInt8((uint8_t)0, t);
     }
-    else
-    {
-        emitDataUInt8((uint8_t)0, t);
-    }
+  } else {
+    emitDataUInt8((uint8_t)0, t);
+  }
 
-    emitDataCalleeSave(visaKernel, t);
+  auto *ceSaveInst =
+      instWithGenOffset(kernel->getKernelDebugInfo()->getCESaveInst());
+  if (kernel->getOption(vISA_storeCE) && ceSaveInst) {
+    uint16_t FPOffset = kernel->getKernelDebugInfo()->getCESaveOffset();
+    emitDataUInt16(FPOffset, t);
+    auto GenOffset = ceSaveInst->getGenOffset() + getBinInstSize(ceSaveInst) -
+                     kernel->getKernelDebugInfo()->getRelocOffset();
+    vISA_ASSERT(GenOffset <= std::numeric_limits<uint16_t>::max(),
+                "GenOffset is OOB");
+    emitDataUInt16((uint16_t)GenOffset, t);
+  } else {
+    emitDataUInt16(-1, t);
+    emitDataUInt16(0, t);
+  }
 
-    emitDataCallerSave(visaKernel, t);
+  emitDataCalleeSave(visaKernel, t);
+
+  emitDataCallerSave(visaKernel, t);
 }
 
 // compilationUnits has 1 kernel and stack call functions
 // referenced by it. In case stack call functions dont
 // exist in input, it only has a kernel.
-template<class T>
-void emitData(std::list<VISAKernelImpl*>& compilationUnits, T t)
-{
-    const unsigned int magic = DEBUG_MAGIC_NUMBER;
-    const unsigned int numKernels = (uint32_t) compilationUnits.size();
-    // Magic
-    emitDataUInt32((uint32_t)magic, t);
-    // Num Kernels
-    emitDataUInt16((uint16_t)numKernels, t);
-
-    auto cunitsItEnd = compilationUnits.end();
-    for(auto cunitsIt = compilationUnits.begin();
-        cunitsIt != cunitsItEnd;
-        cunitsIt++)
-    {
-        VISAKernelImpl* curKernel = (*cunitsIt);
-
-        emitDataName(curKernel->getName(), t);
-
-        uint32_t reloc_offset = 0;
-        if(curKernel->getIsKernel())
-        {
-            emitDataUInt32((uint32_t)reloc_offset, t);
-        }
-        else
-        {
-            reloc_offset = curKernel->getKernel()->getKernelDebugInfo()->getRelocOffset();
-            emitDataUInt32((uint32_t)reloc_offset, t);
-        }
-
-        // Emit CISA Offset:Gen Offset mapping
-        const unsigned int numElementsCISAOffsetMap = (uint32_t) curKernel->getKernel()->getKernelDebugInfo()->getMapCISAOffsetGenOffset().size();
-        // Num elements
-        emitDataUInt32((uint32_t)numElementsCISAOffsetMap, t);
-
-        // Emit out actual CISA Offset:Gen Offset mapping elements
-        for(unsigned int i = 0; i < numElementsCISAOffsetMap; i++)
-        {
-            const unsigned int cisaOffset = curKernel->getKernel()->getKernelDebugInfo()->getMapCISAOffsetGenOffset()[i].first;
-            const unsigned int genOffset = curKernel->getKernel()->getKernelDebugInfo()->getMapCISAOffsetGenOffset()[i].second -
-                (unsigned int)reloc_offset;
-
-            // Write cisa offset and gen offset
-            emitDataUInt32((uint32_t)cisaOffset, t);
-            emitDataUInt32((uint32_t)genOffset, t);
-        }
-
-        // Emit CISA index:Gen Offset mapping
-        const unsigned int numElementsCISAIndexMap = (uint32_t) curKernel->getKernel()->getKernelDebugInfo()->getMapCISAIndexGenOffset().size();
-        // Num elements
-        emitDataUInt32((uint32_t)numElementsCISAIndexMap, t);
-
-        // Emit out actual CISA index:Gen Offset mapping
-        for(unsigned int i = 0; i < numElementsCISAIndexMap; i++)
-        {
-            const unsigned int cisaIndex = curKernel->getKernel()->getKernelDebugInfo()->getMapCISAIndexGenOffset()[i].first;
-            const unsigned int genOffset = curKernel->getKernel()->getKernelDebugInfo()->getMapCISAIndexGenOffset()[i].second -
-                (unsigned int)reloc_offset;
-
-            // Write cisa index and gen offset
-            emitDataUInt32((uint32_t)cisaIndex, t);
-            emitDataUInt32((uint32_t)genOffset, t);
-        }
-
-        // All variables present in varMap need not be present in
-        // mapDclName. Only those variables seen when constructing
-        // symbol table will be added to mapDclName. So compute
-        // number of elements that will be written out.
-        unsigned int numItems = 0;
-        std::map<G4_Declare*, std::pair<const char*, unsigned int>> mapDclName;
-        // Compute items to write to debug info.
-        // Sum variables of all types present in symbol table
-        // created at build time, and subtract number of pre-
-        // defined variables.
-        populateMapDclName(curKernel, mapDclName);
-
-        const unsigned int numElementsVarMap = (uint32_t) curKernel->getKernel()->getKernelDebugInfo()->getVarsMap().size();
-
-        for(unsigned int i = 0; i < numElementsVarMap; i++)
-        {
-            G4_Declare* dcl = curKernel->getKernel()->getKernelDebugInfo()->getVarsMap()[i]->dcl;
-            if(mapDclName.find(dcl) == mapDclName.end())
-            {
-                continue;
-            }
-
-            numItems++;
-        }
-
-        // Emit out number of variable mapping items
-        emitDataUInt32((uint32_t)numItems, t);
-
-        // Emit out actual Virtual Register:Physical Register mapping elements
-        for(unsigned int i = 0; i < numElementsVarMap; i++)
-        {
-            G4_Declare* dcl = curKernel->getKernel()->getKernelDebugInfo()->getVarsMap()[i]->dcl;
-            if(mapDclName.find(dcl) == mapDclName.end())
-            {
-                continue;
-            }
-
-            const std::pair<const char*, unsigned int>& dclInfo = mapDclName.find(dcl)->second;
-            std::string varName(dclInfo.first);
-            // to_string support not present prior to gcc 4.6 and is a c++11 feature
-
-#if ANDROID
-            {
-                char t_char[128];
-                snprintf(t_char, sizeof(t_char), "%d", dclInfo.second);
-                varName += std::string(t_char);
-            }
-#elif defined(_MSC_VER) && _MSC_VER < 1700
-            varName += std::to_string((_ULonglong)dclInfo.second);
-#else
-            varName += std::to_string(dclInfo.second);
-#endif
-            emitDataName(varName.c_str(), t);
-
-            // Insert live-interval information
-            LiveIntervalInfo* lrInfo = curKernel->getKernel()->getKernelDebugInfo()->getLiveIntervalInfo(dcl, false);
-            emitDataVarLiveInterval(curKernel, lrInfo, i, sizeof(uint16_t), t);
-        }
-
-        // emit sub-routine data
-        emitDataSubroutines(curKernel, t);
-
-        emitDataCallFrameInfo(curKernel, t);
-    }
-}
-
-void emitDebugInfo(VISAKernelImpl* curKernel, std::string filename)
-{
-    std::list<VISAKernelImpl*> functions;
-    emitDebugInfo(curKernel, functions, filename);
-}
-
-extern "C" void* allocCodeBlock(size_t sz);
-
-void emitDebugInfoToMem(VISAKernelImpl* kernel, std::list<VISAKernelImpl*>& functions, void*& info, unsigned& size)
-{
-    std::vector<unsigned char>  vec;
-    std::list<VISAKernelImpl*> compilationUnits;
-    compilationUnits.push_back(kernel);
-    auto funcItEnd = functions.end();
-    for(auto funcIt = functions.begin();
-        funcIt != funcItEnd;
-        funcIt++)
-    {
-        if ((*funcIt)->getKernel()->getKernelDebugInfo()->getRelocOffset() != 0)
-        {
-            compilationUnits.push_back((*funcIt));
-        }
-    }
-
-    emitData<std::vector<unsigned char>&>(compilationUnits, vec);
-
-    info = allocCodeBlock(vec.size());
-    memcpy_s(info, vec.size(), vec.data(), vec.size());
-    size = (uint32_t) vec.size();
-}
-
-void emitDebugInfoToMem(VISAKernelImpl* curKernel, void*& info, unsigned& size)
-{
-    std::list<VISAKernelImpl*> compilationUnits;
-
-    emitDebugInfoToMem(curKernel, compilationUnits, info, size);
-}
-
-void* KernelDebugInfo::operator new(size_t sz, Mem_Manager& m)
-{
-    return m.alloc(sz);
-}
-
-KernelDebugInfo::KernelDebugInfo()
-{
-    visaKernel = nullptr;
-    saveCallerFP = nullptr;
-    restoreCallerFP = nullptr;
-    setupFP = nullptr;
-    restoreSP = nullptr;
-    frameSize = 0;
-    fretVar = nullptr;
-    reloc_offset = 0;
-    missingVISAIdsComputed = false;
-}
-
-void KernelDebugInfo::updateRelocOffset()
-{
-    // This function updates reloc_offset field of kernel
-    // reloc_offset field for kernels is 0.
-    // reloc_offset field for stack call function is set
-    // to byte offset of first gen binary instruction
-    // in binary buffer.
-
-    bool done = false;
-    BB_LIST_ITER bbItEnd = getKernel().fg.end();
-    for(auto bbIt = getKernel().fg.begin();
-        bbIt != bbItEnd && done == false;
-        bbIt++)
-    {
-        G4_BB* bb = (*bbIt);
-        INST_LIST_ITER instItEnd = bb->end();
-        for(auto instIt = bb->begin();
-            instIt != instItEnd;
-            instIt++)
-        {
-            G4_INST* inst = (*instIt);
-            if (inst->getGenOffset() != UNDEFINED_GEN_OFFSET)
-            {
-                reloc_offset = (uint32_t)inst->getGenOffset();
-                done = true;
-                break;
-            }
-        }
-    }
-}
-
-void emitDebugInfo(VISAKernelImpl* kernel, std::list<VISAKernelImpl*>& functions, std::string debugFileNameStr)
-{
-    std::list<VISAKernelImpl*> compilationUnits;
-    compilationUnits.push_back(kernel);
-    auto funcItEnd = functions.end();
-    for(auto funcIt = functions.begin();
-        funcIt != funcItEnd;
-        funcIt++)
-    {
-        if ((*funcIt)->getKernel()->getKernelDebugInfo()->getRelocOffset() != 0)
-        {
-            // Include compilation unit only if
-            // it is referenced, ie reloc_offset
-            // for gen binary is non-zero.
-            compilationUnits.push_back((*funcIt));
-        }
-    }
-#ifdef DEBUG_VERBOSE_ON
-    addCallFrameInfo(kernel);
-
-    for (auto& funcIt : functions)
-    {
-        addCallFrameInfo(funcIt);
-    }
-#endif
-
-    FILE* dbgFile = fopen(debugFileNameStr.c_str(), "wb+");
-
-    if(dbgFile == NULL)
-    {
-        std::cerr << "Error opening debug file " << debugFileNameStr << ". Not emitting debug info.\n";
-        return;
-    }
-
-    emitData(compilationUnits, dbgFile);
-
-    fclose(dbgFile);
-}
-
-void resetGenOffsets(G4_Kernel& kernel)
-{
-    // Iterate over all instructions in kernel and set gen
-    // offset of BinInst instance to 0.
-    auto bbItEnd = kernel.fg.end();
-    for(auto bbIt = kernel.fg.begin();
-        bbIt != bbItEnd;
-        bbIt++)
-    {
-        G4_BB* bb = (*bbIt);
-
-        auto instItEnd = bb->end();
-        for(auto instIt = bb->begin();
-            instIt != instItEnd;
-            instIt++)
-        {
-            G4_INST* inst = (*instIt);
-
-            if (inst->getGenOffset() != UNDEFINED_GEN_OFFSET)
-            {
-                inst->setGenOffset(UNDEFINED_GEN_OFFSET);
-            }
-        }
-    }
-}
-
-void updateDebugInfo(G4_Kernel& kernel, G4_INST* inst, LivenessAnalysis& liveAnalysis, LiveRange* lrs[], BitSet& live, DebugInfoState* state,
-    bool closeAllOpenIntervals)
-{
-    if (closeAllOpenIntervals && !state->getPrevInst())
-        return;
-
-    auto krnlDbgInfo = kernel.getKernelDebugInfo();
-
-    // Update live-intervals only when bits change in bit-vector.
-    // state parameter contains previous instruction and bit-vector.
-    for (unsigned int i = 0; i < liveAnalysis.getNumSelectedVar(); i += NUM_BITS_PER_ELT)
-    {
-        auto elt = live.getElt(i / NUM_BITS_PER_ELT);
-        auto prevElt = state->getPrevBitset() ? state->getPrevBitset()->getElt(i / NUM_BITS_PER_ELT) : 0;
-
-        if (elt != prevElt)
-        {
-            // Some variables have changed state in bit-vector, so update their states accordingly.
-            //
-            // If elt is set and prevElt is reset, it means the variable became live at current inst,
-            // If elt is reset and prevElt is set, it means the variable was killed at current inst
-            //
-            for (unsigned int j = 0; j < NUM_BITS_PER_ELT; j++)
-            {
-                unsigned char eltJ = (elt >> j) & 0x1;
-                unsigned char prevEltJ = (prevElt >> j) & 0x1;
-
-                if (eltJ == 1 && prevEltJ == 0)
-                {
-                    if (inst->getCISAOff() != UNMAPPABLE_VISA_INDEX)
-                    {
-                        // This check guarantees that for an open
-                        // interval, at least the same CISA offset
-                        // can be used to close it. If there is no
-                        // instruction with valid CISA offset
-                        // between open/close IR instruction, then
-                        // the interval will not be recorded.
-                        auto idx = (i + j);
-                        G4_Declare* dcl = lrs[idx]->getVar()->getDeclare();
-                        auto lr = krnlDbgInfo->getLiveIntervalInfo(dcl);
-
-                        lr->setStateOpen(inst->getCISAOff());
-                    }
-                }
-                else if (eltJ == 0 && prevEltJ == 1)
-                {
-                    auto idx = (i + j);
-                    G4_Declare* dcl = lrs[idx]->getVar()->getDeclare();
-
-                    auto lr = krnlDbgInfo->getLiveIntervalInfo(dcl);
-
-                    if (lr->getState() == LiveIntervalInfo::DebugLiveIntervalState::Open)
-                    {
-                        auto closeAt = state->getPrevInst()->getCISAOff();
-                        while (closeAt >= 1 &&
-                            krnlDbgInfo->isMissingVISAId(closeAt - 1))
-                        {
-                            closeAt--;
-                        }
-                        lr->setStateClosed(closeAt);
-                    }
-                }
-            }
-        }
-
-        if (closeAllOpenIntervals)
-        {
-            for (unsigned int j = 0; j < NUM_BITS_PER_ELT; j++)
-            {
-                unsigned char eltJ = (elt >> j) & 0x1;
-
-                if (eltJ)
-                {
-                    auto idx = (i + j);
-                    G4_Declare* dcl = lrs[idx]->getVar()->getDeclare();
-                    auto lr = krnlDbgInfo->getLiveIntervalInfo(dcl);
-
-                    if (lr->getState() == LiveIntervalInfo::DebugLiveIntervalState::Open)
-                    {
-                        uint32_t lastCISAOff = (inst->getCISAOff() != UNMAPPABLE_VISA_INDEX) ?
-                            inst->getCISAOff() : state->getPrevInst()->getCISAOff();
-
-                        while (lastCISAOff >= 1 &&
-                            krnlDbgInfo->isMissingVISAId(lastCISAOff - 1))
-                        {
-                            lastCISAOff--;
-                        }
-
-                        lr->setStateClosed(lastCISAOff);
-                    }
-                }
-            }
-        }
-    }
-
-    if (inst->getCISAOff() != UNMAPPABLE_VISA_INDEX &&
-        !inst->isPseudoKill())
-    {
-        state->setPrevBitset(live);
-        state->setPrevInst(inst);
-    }
-}
-
-void updateDebugInfo(G4_Kernel& kernel,  std::vector<LocalLiveRange*>& liveIntervals)
-{
-    for (auto lr : liveIntervals)
-    {
-        if (lr->getAssigned())
-        {
-            uint32_t start, end;
-            G4_INST* startInst = lr->getFirstRef(start);
-            G4_INST* endInst = lr->getLastRef(end);
-            start = startInst->getCISAOff();
-            end = endInst->getCISAOff();
-
-            auto lrInfo = kernel.getKernelDebugInfo()->getLiveIntervalInfo(lr->getTopDcl());
-            if (start != UNMAPPABLE_VISA_INDEX &&
-                end != UNMAPPABLE_VISA_INDEX)
-            {
-                lrInfo->addLiveInterval(start, end);
-            }
-        }
-    }
-}
-
-void updateDebugInfo(G4_Kernel& kernel, std::vector<std::tuple<G4_Declare*, G4_INST*, G4_INST*>> augmentationLiveIntervals)
-{
-    // Invoked via augmentation pass
-    for (auto& lr : augmentationLiveIntervals)
-    {
-        uint32_t start, end;
-        G4_INST* startInst = std::get<1>(lr);
-        G4_INST* endInst = std::get<2>(lr);
-        start = startInst->getCISAOff();
-        end = endInst->getCISAOff();
-
-        G4_Declare* topdcl = std::get<0>(lr);
-        while (std::get<0>(lr)->getAliasDeclare() != NULL)
-        {
-            topdcl = topdcl->getAliasDeclare();
-        }
-
-        auto lrInfo = kernel.getKernelDebugInfo()->getLiveIntervalInfo(topdcl);
-        if (start != UNMAPPABLE_VISA_INDEX &&
-            end != UNMAPPABLE_VISA_INDEX)
-        {
-            for (uint32_t i = start; i <= end; i++)
-            {
-                lrInfo->liveAt(i);
-            }
-        }
-    }
-}
-
-void updateDebugInfo(G4_Kernel& kernel, G4_Declare* dcl, uint32_t start, uint32_t end)
-{
-    auto lrInfo = kernel.getKernelDebugInfo()->getLiveIntervalInfo(dcl);
-    if (start != UNMAPPABLE_VISA_INDEX &&
-        end != UNMAPPABLE_VISA_INDEX)
-    {
-        lrInfo->addLiveInterval(start, end);
-    }
-}
-
-void updateDebugInfo(G4_Kernel& kernel, G4_Declare* dcl, uint32_t offset)
-{
-    auto lrInfo = kernel.getKernelDebugInfo()->getLiveIntervalInfo(dcl);
-    lrInfo->liveAt(offset);
-}
-
-uint32_t getBinInstSize(G4_INST* inst)
-{
-    uint32_t size = inst->isCompactedInst() ?
-        (BYTES_PER_INST / 2) : BYTES_PER_INST;
-
-    return size;
-}
-
-void KernelDebugInfo::computeDebugInfo(std::list<G4_BB*>& stackCallEntryBBs)
-{
-    updateMapping(stackCallEntryBBs);
-    updateRelocOffset();
-    if (reloc_offset > 0)
-    {
-        updateCallStackLiveIntervals();
-    }
-}
-
-void KernelDebugInfo::updateCallStackLiveIntervals()
-{
-    if (!getKernel().fg.getIsStackCallFunc() &&
-        !getKernel().fg.getHasStackCalls())
-    {
-        return;
-    }
+template <class T>
+void emitData(CISA_IR_Builder::KernelListTy &compilationUnits, T t) {
+  const unsigned int magic = DEBUG_MAGIC_NUMBER;
+  const unsigned int numKernels = (uint32_t)compilationUnits.size();
+  // Magic
+  emitDataUInt32((uint32_t)magic, t);
+  // Num Kernels
+  emitDataUInt16((uint16_t)numKernels, t);
+
+  auto cunitsItEnd = compilationUnits.end();
+  for (auto cunitsIt = compilationUnits.begin(); cunitsIt != cunitsItEnd;
+       cunitsIt++) {
+    VISAKernelImpl *curKernel = (*cunitsIt);
+
+    emitDataName(curKernel->getName(), t);
 
     uint32_t reloc_offset = 0;
-    uint32_t start = 0xffffffff, end = 0;
+    if (curKernel->getIsKernel()) {
+      emitDataUInt32((uint32_t)reloc_offset, t);
+    } else {
+      reloc_offset =
+          curKernel->getKernel()->getKernelDebugInfo()->getRelocOffset();
+      emitDataUInt32((uint32_t)reloc_offset, t);
+    }
 
-    // Update live-interval for following ranges:
-    // be_fp, caller_be_fp, retval
-    if (getKernel().fg.getIsStackCallFunc())
-    {
-        // Only stack call function has return variable
-        auto fretVar = getKernel().getKernelDebugInfo()->getFretVar();
-        auto fretVarLI = getKernel().getKernelDebugInfo()->getLiveIntervalInfo(fretVar);
-        fretVarLI->clearLiveIntervals();
+    // Emit CISA Offset:Gen Offset mapping
+    const unsigned int numElementsCISAOffsetMap =
+        (uint32_t)curKernel->getKernel()
+            ->getKernelDebugInfo()
+            ->getMapCISAOffsetGenOffset()
+            .size();
+    // Num elements
+    emitDataUInt32((uint32_t)numElementsCISAOffsetMap, t);
 
-        for (auto bbs : getKernel().fg)
-        {
-            for (auto insts : *bbs)
-            {
-                if (insts->getGenOffset() != UNDEFINED_GEN_OFFSET)
-                {
-                    reloc_offset = (reloc_offset == 0) ?
-                        (uint32_t)insts->getGenOffset() : reloc_offset;
-                }
+    // Emit out actual CISA Offset:Gen Offset mapping elements
+    for (unsigned int i = 0; i < numElementsCISAOffsetMap; i++) {
+      const auto &CisaOffset2Gen = curKernel->getKernel()
+                                       ->getKernelDebugInfo()
+                                       ->getMapCISAOffsetGenOffset()[i];
+      const unsigned int cisaOffset = CisaOffset2Gen.CisaByteOffset;
+      const unsigned int genOffset =
+          CisaOffset2Gen.GenOffset - (unsigned int)reloc_offset;
 
-                if (insts->isReturn() &&
-                    insts->getSrc(0)->asSrcRegRegion()->getBase()->asRegVar()->getDeclare()->getRootDeclare()
-                    == fretVar)
-                {
-                    end = (uint32_t)insts->getGenOffset();
-                    break;
-                }
-            }
-            if (end > 0)
-            {
-                break;
-            }
+      // Write cisa offset and gen offset
+      emitDataUInt32((uint32_t)cisaOffset, t);
+      emitDataUInt32((uint32_t)genOffset, t);
+    }
+
+    // Emit CISA index:Gen Offset mapping
+    const unsigned int numElementsCISAIndexMap =
+        (uint32_t)curKernel->getKernel()
+            ->getKernelDebugInfo()
+            ->getMapCISAIndexGenOffset()
+            .size();
+    // Num elements
+    emitDataUInt32((uint32_t)numElementsCISAIndexMap, t);
+
+    // Emit out actual CISA index:Gen Offset mapping
+    for (unsigned int i = 0; i < numElementsCISAIndexMap; i++) {
+      const auto &CisaIndex2Gen = curKernel->getKernel()
+                                      ->getKernelDebugInfo()
+                                      ->getMapCISAIndexGenOffset()[i];
+      const unsigned int cisaIndex = CisaIndex2Gen.CisaIndex;
+      const unsigned int genOffset =
+          CisaIndex2Gen.GenOffset - (unsigned int)reloc_offset;
+
+      // Write cisa index and gen offset
+      emitDataUInt32((uint32_t)cisaIndex, t);
+      emitDataUInt32((uint32_t)genOffset, t);
+    }
+
+    // All variables present in varMap need not be present in
+    // mapDclName. Only those variables seen when constructing
+    // symbol table will be added to mapDclName. So compute
+    // number of elements that will be written out.
+    unsigned int numItems = 0;
+    std::map<G4_Declare *, std::pair<const char *, unsigned int>> mapDclName;
+    // Compute items to write to debug info.
+    // Sum variables of all types present in symbol table
+    // created at build time, and subtract number of pre-
+    // defined variables.
+    populateMapDclName(curKernel, mapDclName);
+
+    const unsigned int numElementsVarMap = (uint32_t)curKernel->getKernel()
+                                               ->getKernelDebugInfo()
+                                               ->getVarsMap()
+                                               .size();
+
+    for (unsigned int i = 0; i < numElementsVarMap; i++) {
+      G4_Declare *dcl =
+          curKernel->getKernel()->getKernelDebugInfo()->getVarsMap()[i]->dcl;
+      if (mapDclName.find(dcl) == mapDclName.end()) {
+        continue;
+      }
+
+      numItems++;
+    }
+
+    // Emit out number of variable mapping items
+    emitDataUInt32((uint32_t)numItems, t);
+
+    // Emit out actual Virtual Register:Physical Register mapping elements
+    for (unsigned int i = 0; i < numElementsVarMap; i++) {
+      G4_Declare *dcl =
+          curKernel->getKernel()->getKernelDebugInfo()->getVarsMap()[i]->dcl;
+      if (mapDclName.find(dcl) == mapDclName.end()) {
+        continue;
+      }
+
+      const std::pair<const char *, unsigned int> &dclInfo =
+          mapDclName.find(dcl)->second;
+      std::string varName(dclInfo.first);
+      varName += std::to_string(dclInfo.second);
+      if (curKernel->getOptions()->getOption(vISA_UseFriendlyNameInDbg)) {
+        varName = dcl->getName();
+      }
+      emitDataName(varName.c_str(), t);
+
+      // Insert live-interval information
+      LiveIntervalInfo *lrInfo =
+          curKernel->getKernel()->getKernelDebugInfo()->getLiveIntervalInfo(
+              dcl, false);
+      emitDataVarLiveInterval(curKernel, lrInfo, i, sizeof(uint16_t), t);
+    }
+
+    // emit sub-routine data
+    emitDataSubroutines(curKernel, t);
+
+    emitDataCallFrameInfo(curKernel, t);
+  }
+}
+
+void emitDebugInfoToMem(VISAKernelImpl *kernel,
+                        CISA_IR_Builder::KernelListTy &functions, void *&info,
+                        unsigned &size) {
+  std::vector<unsigned char> vec;
+  CISA_IR_Builder::KernelListTy compilationUnits;
+  compilationUnits.push_back(kernel);
+  auto funcItEnd = functions.end();
+  for (auto funcIt = functions.begin(); funcIt != funcItEnd; funcIt++) {
+    if ((*funcIt)->getKernel()->getKernelDebugInfo()->getRelocOffset() != 0) {
+      compilationUnits.push_back((*funcIt));
+    }
+  }
+
+  emitData<std::vector<unsigned char> &>(compilationUnits, vec);
+
+  info = allocCodeBlock(vec.size());
+  memcpy_s(info, vec.size(), vec.data(), vec.size());
+  size = (uint32_t)vec.size();
+}
+
+KernelDebugInfo::KernelDebugInfo() : varNameMapAlloc(4096) {
+  visaKernel = nullptr;
+  saveCallerFP = nullptr;
+  restoreCallerFP = nullptr;
+  setupFP = nullptr;
+  restoreSP = nullptr;
+  frameSize = 0;
+  fretVar = nullptr;
+  reloc_offset = 0;
+  missingVISAIdsComputed = false;
+  saveCE = nullptr;
+  CEStoreOffset = 0;
+}
+
+void KernelDebugInfo::updateRelocOffset() {
+  // This function updates reloc_offset field of kernel
+  // reloc_offset field for kernels is 0.
+  // reloc_offset field for stack call function is set
+  // to byte offset of first gen binary instruction
+  // in binary buffer.
+
+  bool done = false;
+  BB_LIST_ITER bbItEnd = getKernel().fg.end();
+  for (auto bbIt = getKernel().fg.begin(); bbIt != bbItEnd && done == false;
+       bbIt++) {
+    G4_BB *bb = (*bbIt);
+    INST_LIST_ITER instItEnd = bb->end();
+    for (auto instIt = bb->begin(); instIt != instItEnd; instIt++) {
+      G4_INST *inst = (*instIt);
+      if (inst->getGenOffset() != UNDEFINED_GEN_OFFSET) {
+        reloc_offset = (uint32_t)inst->getGenOffset();
+        done = true;
+        break;
+      }
+    }
+  }
+}
+
+void emitDebugInfo(VISAKernelImpl *kernel,
+                   CISA_IR_Builder::KernelListTy &functions,
+                   std::string debugFileNameStr) {
+  CISA_IR_Builder::KernelListTy compilationUnits;
+  compilationUnits.push_back(kernel);
+  auto funcItEnd = functions.end();
+  for (auto funcIt = functions.begin(); funcIt != funcItEnd; funcIt++) {
+    if ((*funcIt)->getKernel()->getKernelDebugInfo()->getRelocOffset() != 0) {
+      // Include compilation unit only if
+      // it is referenced, ie reloc_offset
+      // for gen binary is non-zero.
+      compilationUnits.push_back((*funcIt));
+    }
+  }
+  VISA_DEBUG_VERBOSE({
+    addCallFrameInfo(kernel);
+
+    for (auto &funcIt : functions) {
+      addCallFrameInfo(funcIt);
+    }
+  });
+
+  FILE *dbgFile = fopen(debugFileNameStr.c_str(), "wb+");
+
+  if (dbgFile == NULL) {
+    std::cerr << "Error opening debug file " << debugFileNameStr
+              << ". Not emitting debug info.\n";
+    return;
+  }
+
+  emitData(compilationUnits, dbgFile);
+
+  fclose(dbgFile);
+}
+
+void resetGenOffsets(G4_Kernel &kernel) {
+  // Iterate over all instructions in kernel and set gen
+  // offset of BinInst instance to 0.
+  auto bbItEnd = kernel.fg.end();
+  for (auto bbIt = kernel.fg.begin(); bbIt != bbItEnd; bbIt++) {
+    G4_BB *bb = (*bbIt);
+
+    auto instItEnd = bb->end();
+    for (auto instIt = bb->begin(); instIt != instItEnd; instIt++) {
+      G4_INST *inst = (*instIt);
+
+      if (inst->getGenOffset() != UNDEFINED_GEN_OFFSET) {
+        inst->setGenOffset(UNDEFINED_GEN_OFFSET);
+      }
+    }
+  }
+}
+
+void updateDebugInfo(G4_Kernel &kernel, G4_INST *inst,
+                     const LivenessAnalysis &liveAnalysis,
+                     const LiveRangeVec& lrs,
+                     SparseBitVector &live, DebugInfoState *state,
+                     bool closeAllOpenIntervals) {
+  if (closeAllOpenIntervals && !state->getPrevInst())
+    return;
+
+  auto krnlDbgInfo = kernel.getKernelDebugInfo();
+
+  // Update live-intervals only when bits change in bit-vector.
+  // state parameter contains previous instruction and bit-vector.
+  for (unsigned i : live) {
+    bool prevEltI =
+        state->getPrevBitset() ? state->getPrevBitset()->test(i) : false;
+    if (!prevEltI) {
+      // Some variables have changed state in bit-vector, so update their states
+      // accordingly.
+      //
+      // If elt is set and prevElt is reset, it means the variable became live
+      // at current inst, If elt is reset and prevElt is set, it means the
+      // variable was killed at current inst
+      //
+      if (inst->getVISAId() != UNMAPPABLE_VISA_INDEX) {
+        // This check guarantees that for an open
+        // interval, at least the same CISA offset
+        // can be used to close it. If there is no
+        // instruction with valid CISA offset
+        // between open/close IR instruction, then
+        // the interval will not be recorded.
+        G4_Declare *dcl = lrs[i]->getVar()->getDeclare();
+        auto lr = krnlDbgInfo->getLiveIntervalInfo(dcl);
+
+        lr->setStateOpen(inst->getVISAId());
+      }
+    }
+    if (closeAllOpenIntervals) {
+      G4_Declare *dcl = lrs[i]->getVar()->getDeclare();
+      auto lr = krnlDbgInfo->getLiveIntervalInfo(dcl);
+
+      if (lr->getState() == LiveIntervalInfo::DebugLiveIntervalState::Open) {
+        uint32_t lastCISAOff = (inst->getVISAId() != UNMAPPABLE_VISA_INDEX)
+                                   ? inst->getVISAId()
+                                   : state->getPrevInst()->getVISAId();
+
+        while (lastCISAOff >= 1 &&
+               krnlDbgInfo->isMissingVISAId(lastCISAOff - 1)) {
+          lastCISAOff--;
         }
 
-        for (uint32_t i = 0; i <= end - reloc_offset; i++)
-        {
-            updateDebugInfo(*kernel, fretVar, i);
+        lr->setStateClosed(lastCISAOff);
+      }
+    }
+  }
+
+  if (state->getPrevBitset()) {
+    for (unsigned i : (*state->getPrevBitset())) {
+      if (!live.test(i)) {
+        G4_Declare *dcl = lrs[i]->getVar()->getDeclare();
+
+        auto lr = krnlDbgInfo->getLiveIntervalInfo(dcl);
+
+        if (lr->getState() == LiveIntervalInfo::DebugLiveIntervalState::Open) {
+          auto closeAt = state->getPrevInst()->getVISAId();
+          while (closeAt >= 1 && krnlDbgInfo->isMissingVISAId(closeAt - 1)) {
+            closeAt--;
+          }
+          lr->setStateClosed(closeAt);
         }
+      }
+    }
+  }
+
+  if (inst->getVISAId() != UNMAPPABLE_VISA_INDEX && !inst->isPseudoKill()) {
+    state->setPrevBitset(live);
+    state->setPrevInst(inst);
+  }
+}
+
+void updateDebugInfo(vISA::G4_Kernel &kernel,
+                     std::vector<vISA::LSLiveRange *> &liveIntervals) {
+  for (auto lr : liveIntervals) {
+    uint32_t start, end;
+    G4_INST *startInst = lr->getFirstRef(start);
+    G4_INST *endInst = lr->getLastRef(end);
+
+    if (!start || !end || !lr->isValid())
+      continue;
+
+    start = startInst->getVISAId();
+    end = endInst->getVISAId();
+
+    auto lrInfo =
+        kernel.getKernelDebugInfo()->getLiveIntervalInfo(lr->getTopDcl());
+    if (start != UNMAPPABLE_VISA_INDEX && end != UNMAPPABLE_VISA_INDEX) {
+      lrInfo->addLiveInterval(start, end);
+    }
+  }
+}
+
+void updateDebugInfo(G4_Kernel &kernel,
+                     std::vector<vISA::LocalLiveRange *> &liveIntervals) {
+  for (auto lr : liveIntervals) {
+    if (lr->getAssigned()) {
+      uint32_t start, end;
+      G4_INST *startInst = lr->getFirstRef(start);
+      G4_INST *endInst = lr->getLastRef(end);
+      start = startInst->getVISAId();
+      end = endInst->getVISAId();
+
+      auto lrInfo =
+          kernel.getKernelDebugInfo()->getLiveIntervalInfo(lr->getTopDcl());
+      if (start != UNMAPPABLE_VISA_INDEX && end != UNMAPPABLE_VISA_INDEX) {
+        lrInfo->addLiveInterval(start, end);
+      }
+    }
+  }
+}
+
+void updateDebugInfo(G4_Kernel &kernel,
+                     std::vector<std::tuple<G4_Declare *, G4_INST *, G4_INST *>>
+                         augmentationLiveIntervals) {
+  // Invoked via augmentation pass
+  for (auto &lr : augmentationLiveIntervals) {
+    uint32_t start, end;
+    G4_INST *startInst = std::get<1>(lr);
+    G4_INST *endInst = std::get<2>(lr);
+    start = startInst->getVISAId();
+    end = endInst->getVISAId();
+
+    G4_Declare *topdcl = std::get<0>(lr);
+    while (std::get<0>(lr)->getAliasDeclare() != NULL) {
+      topdcl = topdcl->getAliasDeclare();
     }
 
-    auto befp = getBEFP();
-    if (befp)
-    {
-        auto befpLIInfo = getLiveIntervalInfo(befp);
-        befpLIInfo->clearLiveIntervals();
-        auto befpSetupInst = getBEFPSetupInst();
-        if (befpSetupInst)
-        {
-            start = (uint32_t)befpSetupInst->getGenOffset() +
-                getBinInstSize(befpSetupInst);
-            auto spRestoreInst = getCallerSPRestoreInst();
-            if (spRestoreInst)
-            {
-                end = (uint32_t)spRestoreInst->getGenOffset();
-            }
-            for (uint32_t i = start - reloc_offset; i <= end - reloc_offset; i++)
-            {
-                updateDebugInfo(*kernel, befp, i);
-            }
+    auto lrInfo = kernel.getKernelDebugInfo()->getLiveIntervalInfo(topdcl);
+    if (start != UNMAPPABLE_VISA_INDEX && end != UNMAPPABLE_VISA_INDEX) {
+      lrInfo->addLiveInterval(start, end);
+    }
+  }
+}
+
+void updateDebugInfo(G4_Kernel &kernel, G4_Declare *dcl, uint32_t start,
+                     uint32_t end) {
+  auto lrInfo = kernel.getKernelDebugInfo()->getLiveIntervalInfo(dcl);
+  if (start != UNMAPPABLE_VISA_INDEX && end != UNMAPPABLE_VISA_INDEX) {
+    lrInfo->addLiveInterval(start, end);
+  }
+}
+
+void updateDebugInfo(G4_Kernel &kernel, G4_Declare *dcl, uint32_t offset) {
+  auto lrInfo = kernel.getKernelDebugInfo()->getLiveIntervalInfo(dcl);
+  lrInfo->liveAt(offset);
+}
+
+uint32_t getBinInstSize(G4_INST *inst) {
+  uint32_t size =
+      inst->isCompactedInst() ? (BYTES_PER_INST / 2) : BYTES_PER_INST;
+
+  return size;
+}
+
+void KernelDebugInfo::computeDebugInfo(std::list<G4_BB *> &stackCallEntryBBs) {
+  updateMapping(stackCallEntryBBs);
+  updateRelocOffset();
+  if (reloc_offset > 0) {
+    updateCallStackLiveIntervals();
+  } else {
+    updateCallStackMain();
+  }
+}
+
+void KernelDebugInfo::updateCallStackMain() {
+  if (!getKernel().fg.getHasStackCalls())
+    return;
+
+  // Set live-interval for BE_FP
+  auto befp = getBEFP();
+  if (befp) {
+    uint32_t start = 0;
+    if (auto *befpSetupInst = instWithGenOffset(getBEFPSetupInst())) {
+      start = (uint32_t)befpSetupInst->getGenOffset() +
+              (uint32_t)getBinInstSize(befpSetupInst);
+    }
+    updateDebugInfo(getKernel(), befp, start,
+                    mapCISAIndexGenOffset.back().GenOffset);
+  }
+}
+
+void KernelDebugInfo::updateCallStackLiveIntervals() {
+  if (!getKernel().fg.getIsStackCallFunc() &&
+      !getKernel().fg.getHasStackCalls()) {
+    return;
+  }
+
+  uint32_t reloc_offset = 0;
+  uint32_t start = 0xffffffff, end = 0;
+
+  // Update live-interval for following ranges:
+  // be_fp, caller_be_fp, retval
+  if (getKernel().fg.getIsStackCallFunc()) {
+    // Only stack call function has return variable
+    auto fretVar = getKernel().getKernelDebugInfo()->getFretVar();
+    auto fretVarLI =
+        getKernel().getKernelDebugInfo()->getLiveIntervalInfo(fretVar);
+    fretVarLI->clearLiveIntervals();
+
+    for (auto bbs : getKernel().fg) {
+      for (auto insts : *bbs) {
+        if (insts->getGenOffset() != UNDEFINED_GEN_OFFSET) {
+          reloc_offset = (uint32_t)insts->getGenOffset();
+          break;
         }
-
-        MUST_BE_TRUE(start != 0xffffffff, "Cannot update stack vars1");
-        MUST_BE_TRUE(end != 0, "Cannot update stack vars2");
+      }
+      if (reloc_offset > 0)
+        break;
     }
 
-    auto callerbefp = getCallerBEFP();
-    if (callerbefp)
-    {
-        auto callerbefpLIInfo = getLiveIntervalInfo(callerbefp);
-        callerbefpLIInfo->clearLiveIntervals();
-        auto callerbeSaveInst = getCallerBEFPSaveInst();
-        if (callerbeSaveInst)
-        {
-            auto callerbefpRestoreInst = getCallerBEFPRestoreInst();
-            MUST_BE_TRUE(callerbefpRestoreInst != nullptr,
-                "Instruction destroying caller be fp not found in epilog");
-            start = (uint32_t)callerbeSaveInst->getGenOffset() - reloc_offset +
-                getBinInstSize(callerbeSaveInst);
-            end = (uint32_t)callerbefpRestoreInst->getGenOffset() - reloc_offset;
-            for (uint32_t i = start;
-                i <= end;
-                i++)
-            {
-                updateDebugInfo(*kernel, callerbefp, i);
-            }
+    // Both ends have to be known to anchor the range. Leaving one of them at
+    // its initial value gives (0 - reloc_offset) as the trip count.
+    auto *befpSetupInst = instWithGenOffset(getBEFPSetupInst());
+    auto *callerBefpRestoreInst =
+        instWithGenOffset(getCallerBEFPRestoreInst());
+    if (befpSetupInst && callerBefpRestoreInst) {
+      // Frame descriptor can be addressed once once BE_FP is defined
+      uint32_t start = (uint32_t)befpSetupInst->getGenOffset() +
+                       getBinInstSize(befpSetupInst);
+      end = (uint32_t)callerBefpRestoreInst->getGenOffset();
+
+      vISA_ASSERT(end >= reloc_offset,
+                   "Failed to update live-interval for retval");
+      vISA_ASSERT(start >= reloc_offset, "Failed to update start for retval");
+      vISA_ASSERT(end >= start, "end less then start for retval");
+      vISA_ASSERT(end != 0xffffffff, "end uninitialized");
+      for (uint32_t i = start - reloc_offset; i <= end - reloc_offset; i++) {
+        updateDebugInfo(*kernel, fretVar, i);
+      }
+    }
+  }
+
+  auto befp = getBEFP();
+  if (befp) {
+    auto befpLIInfo = getLiveIntervalInfo(befp);
+    befpLIInfo->clearLiveIntervals();
+    auto *befpSetupInst = instWithGenOffset(getBEFPSetupInst());
+    auto *spRestoreInst = instWithGenOffset(getCallerSPRestoreInst());
+    if (befpSetupInst && spRestoreInst) {
+      start = (uint32_t)befpSetupInst->getGenOffset() - reloc_offset +
+              getBinInstSize(befpSetupInst);
+      end = (uint32_t)spRestoreInst->getGenOffset() - reloc_offset;
+      for (uint32_t i = start; i <= end; i++) {
+        updateDebugInfo(*kernel, befp, i);
+      }
+    }
+
+    vISA_ASSERT(start != 0xffffffff, "Cannot update stack vars1");
+    vISA_ASSERT(end != 0, "Cannot update stack vars2");
+    vISA_ASSERT(end != 0xffffffff, "end uninitialized");
+  }
+
+  auto callerbefp = getCallerBEFP();
+  if (callerbefp && befp) {
+    // callerbefp is stored in FDE. BE_FP is needed to access
+    // FDE. Therefore:
+    // 1. Caller BP_FP location can be emitted only if BE_FP is valid
+    // 2. Caller BE_FP location is valid only after BE_FP is updated
+    //     in current frame
+    auto callerbefpLIInfo = getLiveIntervalInfo(callerbefp);
+    callerbefpLIInfo->clearLiveIntervals();
+    auto *callerbeSaveInst = instWithGenOffset(getCallerBEFPSaveInst());
+    if (callerbeSaveInst) {
+      vISA_ASSERT(getCallerBEFPRestoreInst() != nullptr,
+                   "Instruction destroying caller be fp not found in epilog");
+      auto *callerbefpRestoreInst =
+          instWithGenOffset(getCallerBEFPRestoreInst());
+      if (callerbefpRestoreInst) {
+        // Guarantee that start of FDE live-range is same as or after BE_FP
+        // of current frame is initialized
+        start = std::max(start,
+                         (uint32_t)callerbeSaveInst->getGenOffset() -
+                             reloc_offset + getBinInstSize(callerbeSaveInst));
+        end = (uint32_t)callerbefpRestoreInst->getGenOffset() - reloc_offset;
+        for (uint32_t i = start; i <= end; i++) {
+          updateDebugInfo(*kernel, callerbefp, i);
         }
+      }
     }
+  }
 }
 
-void KernelDebugInfo::addCallerSaveInst(G4_INST* fcall, G4_INST* inst)
-{
-    auto it = callerSaveRestore.find(fcall);
-    if (it == callerSaveRestore.end())
-    {
-        SaveRestore empty;
-        callerSaveRestore.insert(std::make_pair(fcall, empty));
-        it = callerSaveRestore.find(fcall);
-    }
+void KernelDebugInfo::updateExpandedIntrinsic(G4_InstIntrinsic *spillOrFill,
+                                              INST_LIST &insts) {
+  // This function looks up all caller/callee save code added.
+  // Once it finds "spillOrFill", it adds inst to it. This is
+  // because VISA now uses spill/fill intrinsics to model
+  // save/restore. These intrinsics are expanded after RA is
+  // done. So this method gets invoked after RA is done and
+  // when intrinsics are expanded.
 
-    (*it).second.first.push_back(inst);
-}
+  auto cacheIt = isSaveRestoreInst.find(spillOrFill);
 
-void KernelDebugInfo::addCallerRestoreInst(G4_INST* fcall, G4_INST* inst)
-{
-    auto it = callerSaveRestore.find(fcall);
-    if (it == callerSaveRestore.end())
-    {
-        SaveRestore empty;
-        callerSaveRestore.insert(std::make_pair(fcall, empty));
-        it = callerSaveRestore.find(fcall);
+  if (cacheIt == isSaveRestoreInst.end()) {
+    if (spillOrFill == getCallerBEFPRestoreInst()) {
+      // caller be fp restore is a fill intrinsic that reads from FDE. it is
+      // expanded to a regular fill instruction. so update the pointer to new
+      // instruction.
+      setCallerBEFPRestoreInst(insts.back());
     }
 
-    (*it).second.second.push_back(inst);
-}
-
-void KernelDebugInfo::addCalleeSaveInst(G4_INST* inst)
-{
-    calleeSaveRestore.first.push_back(inst);
-}
-
-void KernelDebugInfo::addCalleeRestoreInst(G4_INST* inst)
-{
-    calleeSaveRestore.second.push_back(inst);
-}
-
-std::vector<G4_INST*>& KernelDebugInfo::getCallerSaveInsts(G4_INST* fcall)
-{
-    auto it = callerSaveRestore.find(fcall);
-    return it->second.first;
-}
-
-std::vector<G4_INST*>& KernelDebugInfo::getCallerRestoreInsts(G4_INST* fcall)
-{
-    auto it = callerSaveRestore.find(fcall);
-    return it->second.second;
-}
-
-std::vector<G4_INST*>& KernelDebugInfo::getCalleeSaveInsts()
-{
-    return calleeSaveRestore.first;
-}
-
-std::vector<G4_INST*>& KernelDebugInfo::getCalleeRestoreInsts()
-{
-    return calleeSaveRestore.second;
-}
-
-bool KernelDebugInfo::isFcallWithSaveRestore(G4_INST* inst)
-{
-    // Debug emission happens after binary encoding
-    // at which point all fcalls are converted to
-    // calls. So G4_INST::isFCall() will always
-    // be false
-    bool retval = false;
-    auto it = callerSaveRestore.find(inst);
-    if (it != callerSaveRestore.end())
-    {
-        retval = true;
+    if (spillOrFill == getCallerSPRestoreInst()) {
+      setCallerSPRestoreInst(insts.back());
     }
 
-    return retval;
+    if (spillOrFill == getCallerBEFPSaveInst()) {
+      setCallerBEFPSaveInst(insts.back());
+    }
+
+    if (spillOrFill == getCESaveInst()) {
+      for (auto *inst : insts) {
+        if (inst->isSend()) {
+          setSaveCEInst(inst);
+        }
+      }
+    }
+    return;
+  }
+
+  // We use isSaveRestoreInst map to determine if target spillOrFill instruction is part of
+  // callee/callerSaveRestore and is it in save or restore vector.
+  auto &[save, restore] = (cacheIt->second.bb == nullptr)
+                              ? calleeSaveRestore
+                              : callerSaveRestore[cacheIt->second.bb];
+  auto &target = (cacheIt->second.isSave) ? save : restore;
+
+  for (auto it = target.begin(); it != target.end(); ++it) {
+    if ((*it) == spillOrFill) {
+      target.insert(it, insts.begin(), insts.end());
+      return;
+    }
+  }
 }
 
-bool KernelDebugInfo::isFCallInst(G4_INST* inst)
-{
-    if (!inst)
-        return false;
-
-    if (callerSaveRestore.find(inst) == callerSaveRestore.end())
-        return false;
-    return true;
+void KernelDebugInfo::addCallerSaveInst(G4_BB *fcallBB, G4_INST *inst) {
+  callerSaveRestore[fcallBB].first.push_back(inst);
+  if (inst->isIntrinsic()) {
+    isSaveRestoreInst.insert({inst, {true, fcallBB}});
+  }
 }
 
-void KernelDebugInfo::setFCallInst(G4_INST* fcall)
-{
-    SaveRestore sr;
-    callerSaveRestore.insert(std::make_pair(fcall, sr));
+void KernelDebugInfo::addCallerRestoreInst(G4_BB *fcallBB, G4_INST *inst) {
+  callerSaveRestore[fcallBB].second.push_back(inst);
+  if (inst->isIntrinsic()) {
+    isSaveRestoreInst.insert({inst, {false, fcallBB}});
+  }
+}
+
+void KernelDebugInfo::addCalleeSaveInst(G4_INST *inst) {
+  calleeSaveRestore.first.push_back(inst);
+  if (inst->isIntrinsic()) {
+    isSaveRestoreInst.insert({inst, {true, nullptr}});
+  }
+}
+
+void KernelDebugInfo::addCalleeRestoreInst(G4_INST *inst) {
+  calleeSaveRestore.second.push_back(inst);
+  if (inst->isIntrinsic()) {
+    isSaveRestoreInst.insert({inst, {false, nullptr}});
+  }
+}
+
+std::vector<G4_INST *> &KernelDebugInfo::getCallerSaveInsts(G4_BB *fcallBB) {
+  return callerSaveRestore[fcallBB].first;
+}
+
+std::vector<G4_INST *> &KernelDebugInfo::getCallerRestoreInsts(G4_BB *fcallBB) {
+  return callerSaveRestore[fcallBB].second;
+}
+
+std::vector<G4_INST *> &KernelDebugInfo::getCalleeSaveInsts() {
+  return calleeSaveRestore.first;
+}
+
+std::vector<G4_INST *> &KernelDebugInfo::getCalleeRestoreInsts() {
+  return calleeSaveRestore.second;
+}
+
+bool KernelDebugInfo::isFcallWithSaveRestore(G4_BB *bb) {
+  // Debug emission happens after binary encoding
+  // at which point all fcalls are converted to
+  // calls. So G4_INST::isFCall() will always
+  // be false
+  bool retval = false;
+  auto it = callerSaveRestore.find(bb);
+  if (it != callerSaveRestore.end()) {
+    retval = true;
+  }
+
+  return retval;
 }
 
 // Compute extra instructions in insts over oldInsts list and
 // return a new list.
-INST_LIST KernelDebugInfo::getDeltaInstructions(G4_BB* bb)
-{
-    INST_LIST deltaInsts;
-    for (auto instIt = bb->begin(); instIt != bb->end(); instIt++)
-        deltaInsts.push_back(*instIt);
-
-    for (auto oldInstsIt : oldInsts)
-    {
-        deltaInsts.remove(oldInstsIt);
+INST_LIST KernelDebugInfo::getDeltaInstructions(G4_BB *bb) {
+  INST_LIST deltaInsts;
+  for (auto *inst : bb->getInstList()) {
+    if (oldInsts.count(inst) == 0) {
+      deltaInsts.push_back(inst);
     }
+  }
 
-    return deltaInsts;
+  return deltaInsts;
 }
 
-void SaveRestoreManager::addInst(G4_INST* inst)
-{
-    SaveRestoreInfo newSVInfo;
-    srInfo.push_back(newSVInfo);
-    if (srInfo.size() > 1)
-    {
-        // Copy over from previous
-        // so emitted data is
-        // cumulative per IP.
-        srInfo[srInfo.size() - 1].saveRestoreMap = srInfo[srInfo.size() - 2].saveRestoreMap;
-    }
+void SaveRestoreManager::addInst(G4_INST *inst) {
+  const IR_Builder &builder = inst->getBuilder();
+  srInfo.emplace_back();
+  if (srInfo.size() > 1) {
+    // Copy over from previous
+    // so emitted data is
+    // cumulative per IP.
+    srInfo[srInfo.size() - 1].saveRestoreMap =
+        srInfo[srInfo.size() - 2].saveRestoreMap;
+  }
 
-    if (inst->opcode() == G4_add &&
-        inst->getSrc(1) &&
-        inst->getSrc(1)->isImm() &&
-        inst->getSrc(0) &&
-        inst->getSrc(0)->isSrcRegRegion() &&
-        GetTopDclFromRegRegion(inst->getSrc(0)) == visaKernel->getKernel()->fg.builder->getBEFP())
-    {
-        memOffset = (int32_t)inst->getSrc(1)->asImm()->getImm();
-        regWithMemOffset = inst->getDst()->getLinearizedStart() / G4_GRF_REG_NBYTES;
+  auto *kernel = visaKernel->getKernel();
+
+  if (inst->opcode() == G4_add && inst->getSrc(1) && inst->getSrc(1)->isImm() &&
+      inst->getSrc(0) && inst->getSrc(0)->isSrcRegRegion() &&
+      GetTopDclFromRegRegion(inst->getSrc(0)) ==
+          kernel->fg.builder->getBEFP()) {
+    memOffset = (int32_t)inst->getSrc(1)->asImm()->getImm();
+    regWithMemOffset =
+        inst->getDst()->getLinearizedStart() / builder.numEltPerGRF<Type_UB>();
+    absOffset = false;
+  }
+
+  if (inst->opcode() == G4_mov && inst->getSrc(0) && inst->getSrc(0)->isImm() &&
+      inst->getExecSize() == g4::SIMD1 && inst->getDst() &&
+      inst->getDst()->getLinearizedStart() % builder.numEltPerGRF<Type_UB>() ==
+          8) {
+    memOffset = (int32_t)inst->getSrc(0)->asImm()->getImm();
+    regWithMemOffset =
+        inst->getDst()->getLinearizedStart() / builder.numEltPerGRF<Type_UB>();
+    absOffset = true;
+  }
+
+  if (inst->isSend()) {
+    auto *sendInst = inst->asSendInst();
+    if (GlobalRA::LSCUsesImmOff(*kernel->fg.builder) &&
+        sendInst->getMsgDesc()->isLSC() &&
+        sendInst->getMsgDesc()->isScratch() &&
+        (inst->getSrc(0)->getLinearizedStart() /
+         builder.numEltPerGRF<Type_UB>()) ==
+            kernel->stackCall.getSpillHeaderGRF()) {
+      // Spill offset is inlined in LSC message as:
+      // GlobalRA::SPILL_FILL_IMMOFF_MAX + Inlined offset in LSC
+      auto bias = GlobalRA::SPILL_FILL_IMMOFF_MAX;
+      // Refer to comments in GraphColor.h about bias used for
+      // SPILL_FILL_IMMOFF_MAX and SPILL_FILL_IMMOFF_MAX_EFF64b.
+      if (builder.isEfficient64bEnabled()) {
+        vISA_ASSERT(inst->isSendg(), "expecting sendg");
+        bias = 0;
+      }
+
+      auto msgDesc = inst->asSendInst()->getMsgDesc();
+      auto off = msgDesc->getOffset();
+      if (off) {
+        memOffset = (bias + off.value().immOff);
         absOffset = false;
+        regWithMemOffset = inst->getSrc(0)->getLinearizedStart() /
+                           builder.numEltPerGRF<Type_UB>();
+      }
     }
+  }
 
-    if (inst->opcode() == G4_mov &&
-        inst->getSrc(0) &&
-        inst->getSrc(0)->isImm() &&
-        inst->getExecSize() == 1 &&
-        inst->getDst() &&
-        inst->getDst()->getLinearizedStart() % G4_GRF_REG_NBYTES == 8)
-    {
-        memOffset = (int32_t)inst->getSrc(0)->asImm()->getImm();
-        regWithMemOffset = inst->getDst()->getLinearizedStart() / G4_GRF_REG_NBYTES;
-        absOffset = true;
-    }
-
-    srInfo.back().update(inst, memOffset, regWithMemOffset, absOffset);
+  srInfo.back().update(inst, memOffset, regWithMemOffset, absOffset);
 }
 
-void SaveRestoreManager::emitAll()
-{
-    for (auto it : srInfo)
-    {
-#ifdef DEBUG_VERBOSE_ON
-        it.getInst()->emit(std::cerr);
-#endif
-        DEBUG_VERBOSE("\n");
+void SaveRestoreManager::emitAll() {
+  VISA_DEBUG_VERBOSE({
+    for (auto it : srInfo) {
+      it.getInst()->emit(std::cout);
+      std::cout << "\n";
 
-        for (auto mapIt : it.saveRestoreMap)
-        {
-            DEBUG_VERBOSE("\tr" << mapIt.first << ".0 (8):d saved to ");
-            if (mapIt.second.first == SaveRestoreInfo::RegOrMem::Reg)
-            {
-                DEBUG_VERBOSE("r" << mapIt.second.second.regNum << ".0 (8):d\n");
-            }
-            else if (mapIt.second.first == SaveRestoreInfo::RegOrMem::MemAbs)
-            {
-                DEBUG_VERBOSE("mem at offset " << mapIt.second.second.offset << " bytes (abs)\n");
-            }
-            else if (mapIt.second.first == SaveRestoreInfo::RegOrMem::MemOffBEFP)
-            {
-                DEBUG_VERBOSE("mem at offset " << mapIt.second.second.offset << " bytes (off befp)\n");
-            }
+      for (auto mapIt : it.saveRestoreMap) {
+        std::cout << "\tr" << mapIt.first << ".0 (8):d saved to ";
+        if (mapIt.second.first == SaveRestoreInfo::RegOrMem::Reg) {
+          std::cout << "r" << mapIt.second.second.regNum << ".0 (8):d\n";
+        } else if (mapIt.second.first == SaveRestoreInfo::RegOrMem::MemAbs) {
+          std::cout << "mem at offset " << mapIt.second.second.offset
+                    << " bytes (abs)\n";
+        } else if (mapIt.second.first ==
+                   SaveRestoreInfo::RegOrMem::MemOffBEFP) {
+          std::cout << "mem at offset " << mapIt.second.second.offset
+                    << " bytes (off befp)\n";
         }
+      }
     }
+  });
 }
 
-void SaveRestoreInfo::update(G4_INST* inst, int32_t memOffset, uint32_t regWithMemOffset, bool isOffAbs)
-{
-    i = inst;
+void SaveRestoreInfo::update(G4_INST *inst, int32_t memOffset,
+                             uint32_t regWithMemOffset, bool isOffAbs) {
+  i = inst;
+  const IR_Builder &builder = inst->getBuilder();
 
-    if (inst->getDst() &&
-        inst->getDst()->isDstRegRegion())
-    {
-        auto dstreg = inst->getDst()->getLinearizedStart() / G4_GRF_REG_NBYTES;
+  if (inst->getDst() && inst->getDst()->isDstRegRegion()) {
+    auto dstreg =
+        inst->getDst()->getLinearizedStart() / builder.numEltPerGRF<Type_UB>();
 
-        // Remove any item in map that is saved as storage for some other reg.
-        for (auto mapIt : saveRestoreMap)
-        {
-            if (mapIt.second.first == RegOrMem::Reg &&
-                mapIt.second.second.regNum == dstreg)
-            {
-                DEBUG_VERBOSE("Removed r" << mapIt.second.second.regNum << ".0 (8):d\n");
-                saveRestoreMap.erase(mapIt.first);
-                break;
-            }
-        }
+    // Remove any item in map that is saved as storage for some other reg.
+    for (const auto &[key, value] : saveRestoreMap) {
+      if (value.first == RegOrMem::Reg && value.second.regNum == dstreg) {
+        DEBUG_VERBOSE("Removed r" << dstreg << ".0 (8):d\n");
+        saveRestoreMap.erase(key);
+        break;
+      }
+    }
+  }
+
+  if (inst->opcode() == G4_mov && inst->getDst()->isDstRegRegion() &&
+      inst->getSrc(0)->isSrcRegRegion()) {
+    unsigned int srcreg, dstreg;
+    srcreg =
+        inst->getSrc(0)->getLinearizedStart() / builder.numEltPerGRF<Type_UB>();
+    dstreg =
+        inst->getDst()->getLinearizedStart() / builder.numEltPerGRF<Type_UB>();
+
+    bool done = false;
+    auto it = saveRestoreMap.find(dstreg);
+    if (it != saveRestoreMap.end() && it->second.first == RegOrMem::Reg &&
+        it->second.second.regNum == srcreg) {
+      saveRestoreMap.erase(it);
+      done = true;
+      DEBUG_VERBOSE("Restored r" << dstreg << ".0 (8):d from r" << srcreg
+                                 << ".0 (8):d\n");
     }
 
-    if (inst->opcode() == G4_mov &&
-        inst->getDst()->isDstRegRegion() &&
-        inst->getSrc(0)->isSrcRegRegion())
-    {
-        unsigned int srcreg, dstreg;
-        srcreg = inst->getSrc(0)->getLinearizedStart() / G4_GRF_REG_NBYTES;
-        dstreg = inst->getDst()->getLinearizedStart() / G4_GRF_REG_NBYTES;
+    if (done == false) {
+      auto it = saveRestoreMap.find(srcreg);
+      if (it == saveRestoreMap.end()) {
+        // Entry not found so update map
+        RegMap mapping;
+        mapping.regNum = dstreg;
 
-        bool done = false;
-        for (auto mapIt : saveRestoreMap)
-        {
-            if (mapIt.second.first == RegOrMem::Reg &&
-                mapIt.second.second.regNum == srcreg &&
-                mapIt.first == dstreg)
-            {
-                saveRestoreMap.erase(mapIt.first);
-                done = true;
-                DEBUG_VERBOSE("Restored r" << dstreg << ".0 (8):d from r" << srcreg << ".0 (8):d\n");
-                break;
-            }
-        }
+        saveRestoreMap.insert(
+            std::make_pair(srcreg, std::make_pair(RegOrMem::Reg, mapping)));
 
-        if (done == false)
-        {
-            auto it = saveRestoreMap.find(srcreg);
-            if (it == saveRestoreMap.end())
-            {
-                // Entry not found so update map
-                RegMap mapping;
-                mapping.regNum = dstreg;
-
-                saveRestoreMap.insert(std::make_pair(srcreg, std::make_pair(RegOrMem::Reg, mapping)));
-
-                DEBUG_VERBOSE("Saved r" << srcreg << ".0 (8):d to r" << dstreg << ".0 (8):d\n");
-            }
-        }
+        DEBUG_VERBOSE("Saved r" << srcreg << ".0 (8):d to r" << dstreg
+                                << ".0 (8):d\n");
+      }
     }
-    else if (inst->isSend())
-    {
-        // send/read, send/write
-        // sends/read, sends/write
-        MUST_BE_TRUE(inst->getMsgDesc()->isScratchRW() == false,
-            "Not expecting scratch msg in save/restore code");
-        if (inst->getMsgDesc()->isDataPortWrite())
-        {
-            uint32_t srcreg, extsrcreg = 0;
-            srcreg = inst->getSrc(0)->getLinearizedStart() / G4_GRF_REG_NBYTES;
-            if (inst->getMsgDesc()->extMessageLength() > 0)
-            {
-                extsrcreg = inst->getSrc(1)->getLinearizedStart()/G4_GRF_REG_NBYTES;
-            }
+  } else if (inst->isSend()) {
+    // send/read, send/write
+    // sends/read, sends/write
+    if (inst->getMsgDesc()->isWrite()) {
+      uint32_t srcreg, extsrcreg = 0;
+      srcreg = inst->getSrc(0)->getLinearizedStart() /
+               builder.numEltPerGRF<Type_UB>();
+      if (inst->getMsgDesc()->getSrc1LenRegs() > 0) {
+        extsrcreg = inst->getSrc(1)->getLinearizedStart() /
+                    builder.numEltPerGRF<Type_UB>();
+      }
 
-            MUST_BE_TRUE(memOffset != 0xffff, "Invalid mem offset");
-            MUST_BE_TRUE(regWithMemOffset == srcreg, "Send src not initialized with offset");
+      vISA_ASSERT(memOffset != 0xffff, "Invalid mem offset");
+      vISA_ASSERT(regWithMemOffset == srcreg,
+                   "Send src not initialized with offset");
 
-            std::vector<uint32_t> payloadRegs;
-            for (uint32_t i = 1; i < inst->getMsgDesc()->MessageLength(); i++)
-            {
-                payloadRegs.push_back(i + srcreg);
-            }
-            for (uint32_t i = 0; i < inst->getMsgDesc()->extMessageLength(); i++)
-            {
-                payloadRegs.push_back(i + extsrcreg);
-            }
+      std::vector<uint32_t> payloadRegs;
+      for (uint32_t i = 1; i < (uint32_t)inst->getMsgDesc()->getSrc0LenRegs();
+           i++) {
+        payloadRegs.push_back(i + srcreg);
+      }
+      for (uint32_t i = 0; i < (uint32_t)inst->getMsgDesc()->getSrc1LenRegs();
+           i++) {
+        payloadRegs.push_back(i + extsrcreg);
+      }
 
-            for (uint32_t i = 0; i < payloadRegs.size(); i++)
-            {
-                uint32_t payloadReg = payloadRegs[i];
-                RegMap m;
-                m.offset = (int32_t)((memOffset * G4_GRF_REG_NBYTES/2) + (i * G4_GRF_REG_NBYTES));
-                m.isAbs = isOffAbs;
-                saveRestoreMap.insert(std::make_pair(payloadReg,
-                    std::make_pair(isOffAbs ? RegOrMem::MemAbs : RegOrMem::MemOffBEFP, m)));
+      for (uint32_t i = 0; i < payloadRegs.size(); i++) {
+        uint32_t payloadReg = payloadRegs[i];
+        RegMap m;
+        // Memory offset for LSC is already in bytes so no need of scaling.
+        // Prior to LSC, we used OWord messages for load/store where offset
+        // is in OW units.
+        if (inst->getMsgDesc()->isLSC())
+          m.offset = memOffset + (i * builder.numEltPerGRF<Type_UB>());
+        else
+          m.offset = ((memOffset * 16) + (i * builder.numEltPerGRF<Type_UB>()));
 
-#ifdef DEBUG_VERBOSE_ON
-                const char* offstr = isOffAbs ? "(abs)" : "(off besp)";
+        vISA_ASSERT(m.offset <
+                        static_cast<int32_t>(inst->getBuilder()
+                                                 .kernel.getKernelDebugInfo()
+                                                 ->getFrameSize()),
+                    "offset cannot exceed frame size");
 
-                DEBUG_VERBOSE("Saved r" << payloadReg << ".0 (8):d to mem at offset "
-                    << m.offset << " bytes" << offstr << "\n");
-#endif
-            }
+        m.isAbs = isOffAbs;
+        saveRestoreMap.insert(std::make_pair(
+            payloadReg,
+            std::make_pair(isOffAbs ? RegOrMem::MemAbs : RegOrMem::MemOffBEFP,
+                           m)));
+
+        const char *offstr = isOffAbs ? "(abs)" : "(off besp)";
+        (void)offstr;
+        DEBUG_VERBOSE("Saved r" << payloadReg << ".0 (8):d to mem at offset "
+                                << m.offset << " bytes" << offstr << "\n");
+      }
+    } else if (inst->getMsgDesc()->isRead()) {
+      [[maybe_unused]] uint32_t srcreg, dstreg;
+      srcreg = inst->getSrc(0)->getLinearizedStart() /
+               builder.numEltPerGRF<Type_UB>();
+      dstreg = inst->getDst()->getLinearizedStart() /
+               builder.numEltPerGRF<Type_UB>();
+
+      vISA_ASSERT(memOffset != 0xffff, "Invalid mem offset");
+      vISA_ASSERT(regWithMemOffset == srcreg,
+                   "Send src not initialized with offset");
+
+      auto responselen = inst->getMsgDesc()->getDstLenRegs();
+      int32_t startoff;
+      if (inst->getMsgDesc()->isLSC())
+        startoff = memOffset;
+      else
+        startoff = memOffset * 16;
+
+      for (auto reg = dstreg; reg < (responselen + dstreg); reg++) {
+        int32_t offsetForReg =
+            startoff + ((reg - dstreg) * builder.numEltPerGRF<Type_UB>());
+
+        auto it = saveRestoreMap.find(reg);
+        if (it != saveRestoreMap.end() &&
+            (it->second.first == RegOrMem::MemAbs ||
+             it->second.first == RegOrMem::MemOffBEFP) &&
+            it->second.second.offset == offsetForReg) {
+          const char *offstr =
+              (it->second.first == RegOrMem::MemAbs) ? "abs" : "off befp";
+          (void)offstr;
+          DEBUG_VERBOSE("Restored r" << reg << ".0 (8):d from mem offset "
+                                     << offsetForReg << " bytes (" << offstr
+                                     << ")\n");
+          saveRestoreMap.erase(it);
         }
-        else if (inst->getMsgDesc()->isDataPortRead())
-        {
-            uint32_t srcreg, dstreg;
-            srcreg = inst->getSrc(0)->getLinearizedStart() / G4_GRF_REG_NBYTES;
-            dstreg = inst->getDst()->getLinearizedStart() / G4_GRF_REG_NBYTES;
-
-            MUST_BE_TRUE(memOffset != 0xffff, "Invalid mem offset");
-            MUST_BE_TRUE(regWithMemOffset == srcreg, "Send src not initialized with offset");
-
-            auto responselen = inst->getMsgDesc()->ResponseLength();
-            int32_t startoff;
-            startoff = memOffset * G4_GRF_REG_NBYTES / 2;
-
-            for (auto reg = dstreg; reg < (responselen + dstreg); reg++)
-            {
-                int32_t offsetForReg = startoff + ((reg - dstreg) * G4_GRF_REG_NBYTES);
-
-                for (auto mapIt : saveRestoreMap)
-                {
-                    if (mapIt.first == reg &&
-                        (mapIt.second.first == RegOrMem::MemAbs ||
-                        mapIt.second.first == RegOrMem::MemOffBEFP) &&
-                        mapIt.second.second.offset == offsetForReg)
-                    {
-                        saveRestoreMap.erase(mapIt.first);
-
-#ifdef DEBUG_VERBOSE_ON
-                        const char* offstr = RegOrMem::MemAbs ? "abs" : "off befp";
-                        DEBUG_VERBOSE("Restored r" << reg << ".0 (8):d from mem offset " <<
-                            offsetForReg << " bytes (" << offstr << ")\n");
-#endif
-                        break;
-                    }
-                }
-            }
-        }
+      }
     }
+  }
 }
 
 #ifdef DEBUG_VERBOSE
-void dumpLiveInterval(LiveIntervalInfo* lv)
-{
-    std::vector<std::pair<unsigned int, unsigned int>> v;
-    lv->getLiveIntervals(v);
-    for (auto it : v)
-    {
-        std::cerr << "(" << it.first << ", " << it.second << ")\n";
-    }
+void dumpLiveInterval(LiveIntervalInfo *lv) {
+  std::vector<std::pair<unsigned int, unsigned int>> v;
+  lv->getLiveIntervals(v);
+  for (const auto &it : v) {
+    std::cerr << "(" << it.first << ", " << it.second << ")\n";
+  }
 }
 
-void emitSubRoutineInfo(VISAKernelImpl* visaKernel)
-{
-    auto kernel = visaKernel->getKernel();
+void emitSubRoutineInfo(VISAKernelImpl *visaKernel) {
+  auto kernel = visaKernel->getKernel();
 
-    for (auto bb : kernel->fg)
-    {
-        G4_INST* firstInst = nullptr;
-        G4_INST* lastInst = nullptr;
-        unsigned int start = 0, end = 0;
-        G4_Declare* retval = nullptr;
-        G4_Label* subLabel = nullptr;
-        if (bb->isEndWithCall())
-        {
-            G4_BB* calleeBB = bb->Succs.front();
-            while (firstInst == NULL && calleeBB != NULL)
-            {
-                if (calleeBB->size() > 0)
-                {
-                    firstInst = calleeBB->front();
-                    start = firstInst->getCISAOff();
-                    subLabel = firstInst->getSrc(0)->asLabel();
-                }
-            }
-
-            calleeBB = bb->BBAfterCall()->Preds.front();
-            while (lastInst == NULL && calleeBB != NULL)
-            {
-                if (calleeBB->size() > 0)
-                {
-                    lastInst = calleeBB->back();
-                    end = lastInst->getCISAOff();
-                    MUST_BE_TRUE(lastInst->isReturn(), "Expecting to see G4_return as last inst in sub-routine");
-                    retval = lastInst->getSrc(0)->asSrcRegRegion()->getBase()->asRegVar()->getDeclare()->getRootDeclare();
-                }
-
-                calleeBB = calleeBB->Preds.front();
-            }
-            std::cerr << "Func info id " << subLabel->getLabel() << "\n";
-            std::cerr << "First inst " << start << ", last inst " << end << "\n";
-            std::cerr << "Return value in dcl " << retval->getName() << "\n";
-
-            if (kernel->getKernelDebugInfo()->getLiveIntervalInfo(retval, false) != NULL)
-            {
-                std::cerr << "Found live-interval for retval range\n";
-                auto lv = kernel->getKernelDebugInfo()->getLiveIntervalInfo(retval, false);
-                dumpLiveInterval(lv);
-                std::cerr << "\n";
-            }
+  // Is there a single entry point for debugInfo?
+  kernel->fg.setPhysicalPredSucc();
+  for (auto bb : kernel->fg) {
+    G4_INST *firstInst = nullptr;
+    G4_INST *lastInst = nullptr;
+    unsigned int start = 0, end = 0;
+    G4_Declare *retval = nullptr;
+    G4_Label *subLabel = nullptr;
+    if (bb->isEndWithCall()) {
+      G4_BB *calleeBB = bb->Succs.front();
+      while (firstInst == NULL && calleeBB != NULL) {
+        if (calleeBB->size() > 0) {
+          firstInst = calleeBB->front();
+          start = firstInst->getVISAId();
+          subLabel = firstInst->getSrc(0)->asLabel();
         }
-    }
-}
+      }
 
-void emitBEFP(VISAKernelImpl* visaKernel)
-{
-    // Compute both be fp of current frame and previous frame
-    auto kernel = visaKernel->getKernel();
-    auto befpDcl = kernel->getKernelDebugInfo()->getBEFP();
-    if (befpDcl &&
-        kernel->getKernelDebugInfo()->getLiveIntervalInfo(befpDcl, false))
-    {
-        std::cerr << "Found befp dcl at " << befpDcl->getName() << "\n";
-        dumpLiveInterval(kernel->getKernelDebugInfo()->getLiveIntervalInfo(befpDcl, false));
-        std::cerr << "\n";
-    }
-
-    auto befpSetup = kernel->getKernelDebugInfo()->getBEFPSetupInst();
-    if (befpSetup)
-    {
-        std::cerr << "befp setup inst found:\n";
-        befpSetup->emit(std::cerr);
-        std::cerr << "\n";
-    }
-
-    auto spRestore = kernel->getKernelDebugInfo()->getCallerSPRestoreInst();
-    if (spRestore)
-    {
-        std::cerr << "sp restore inst found:\n";
-        spRestore->emit(std::cerr);
-        std::cerr << "\n";
-    }
-
-    auto callerfpdcl = kernel->getKernelDebugInfo()->getCallerBEFP();
-    if (callerfpdcl &&
-        kernel->getKernelDebugInfo()->getLiveIntervalInfo(callerfpdcl, false))
-    {
-        std::cerr << "Found caller befp dcl at " << callerfpdcl->getName() << "\n";
-        dumpLiveInterval(kernel->getKernelDebugInfo()->getLiveIntervalInfo(callerfpdcl, false));
-        std::cerr << "\n";
-    }
-
-    auto fretVar = kernel->getKernelDebugInfo()->getFretVar();
-    if (fretVar &&
-        kernel->getKernelDebugInfo()->getLiveIntervalInfo(fretVar, false))
-    {
-        std::cerr << "fretvar " << fretVar->getName() << "\n";
-        dumpLiveInterval(kernel->getKernelDebugInfo()->getLiveIntervalInfo(fretVar, false));
-        std::cerr << "\n";
-    }
-
-    auto frameSize = kernel->getKernelDebugInfo()->getFrameSize();
-    std::cerr << "frame size = " << frameSize << " bytes" << "\n";
-}
-
-void emitCallerSaveInfo(VISAKernelImpl* visaKernel)
-{
-    auto kernel = visaKernel->getKernel();
-
-    for (auto bbs : kernel->fg)
-    {
-        if (kernel->getKernelDebugInfo()->isFcallWithSaveRestore(bbs->back()))
-        {
-            auto& callerSaveInsts = kernel->getKernelDebugInfo()->getCallerSaveInsts(bbs->back());
-            auto& callerRestoreInsts = kernel->getKernelDebugInfo()->getCallerRestoreInsts(bbs->back());
-
-            std::cerr << "Caller save for ";
-            bbs->back()->emit(std::cerr);
-            std::cerr << "\n";
-
-            SaveRestoreManager mgr(visaKernel);
-            for (auto callerSave : callerSaveInsts)
-            {
-                mgr.addInst(callerSave);
-            }
-
-            for (auto callerRestore : callerRestoreInsts)
-            {
-                mgr.addInst(callerRestore);
-            }
-
-            mgr.emitAll();
-
-            std::cerr << "\n";
+      calleeBB = bb->BBAfterCall()->Preds.front();
+      while (lastInst == NULL && calleeBB != NULL) {
+        if (calleeBB->size() > 0) {
+          lastInst = calleeBB->back();
+          end = lastInst->getVISAId();
+          vISA_ASSERT(
+              lastInst->isReturn(),
+              "Expecting to see G4_return as last inst in sub-routine");
+          retval = lastInst->getSrc(0)
+                       ->asSrcRegRegion()
+                       ->getBase()
+                       ->asRegVar()
+                       ->getDeclare()
+                       ->getRootDeclare();
         }
+
+        calleeBB = calleeBB->Preds.front();
+      }
+      vISA_ASSERT(retval && subLabel, "All of the basic blocks are empty.");
+      std::cerr << "Func info id " << subLabel->getLabelName() << "\n";
+      std::cerr << "First inst " << start << ", last inst " << end << "\n";
+      std::cerr << "Return value in dcl " << retval->getName() << "\n";
+
+      if (kernel->getKernelDebugInfo()->getLiveIntervalInfo(retval, false) !=
+          NULL) {
+        std::cerr << "Found live-interval for retval range\n";
+        auto lv =
+            kernel->getKernelDebugInfo()->getLiveIntervalInfo(retval, false);
+        dumpLiveInterval(lv);
+        std::cerr << "\n";
+      }
     }
+  }
 }
 
-void emitCalleeSaveInfo(VISAKernelImpl* visaKernel)
-{
-    G4_Kernel* kernel = visaKernel->getKernel();
-
-    std::cerr << "\nCallee save:\n";
-    SaveRestoreManager mgr(visaKernel);
-    for (auto calleeSave : kernel->getKernelDebugInfo()->getCalleeSaveInsts())
-    {
-        mgr.addInst(calleeSave);
-    }
-
-    for (auto calleeRestore : kernel->getKernelDebugInfo()->getCalleeRestoreInsts())
-    {
-        mgr.addInst(calleeRestore);
-    }
-
-    mgr.emitAll();
-
+void emitBEFP(VISAKernelImpl *visaKernel) {
+  // Compute both be fp of current frame and previous frame
+  auto kernel = visaKernel->getKernel();
+  auto befpDcl = kernel->getKernelDebugInfo()->getBEFP();
+  if (befpDcl &&
+      kernel->getKernelDebugInfo()->getLiveIntervalInfo(befpDcl, false)) {
+    std::cerr << "Found befp dcl at " << befpDcl->getName() << "\n";
+    dumpLiveInterval(
+        kernel->getKernelDebugInfo()->getLiveIntervalInfo(befpDcl, false));
     std::cerr << "\n";
-}
+  }
 
-void dumpCFG(VISAKernelImpl* visaKernel)
-{
-    G4_Kernel* kernel = visaKernel->getKernel();
-    auto reloc_offset = 0;
-    bool done = false;
-
-    for (auto bbs : kernel->fg)
-    {
-        for (auto insts : *bbs)
-        {
-            if (insts->getGenOffset() != UNDEFINED_GEN_OFFSET)
-            {
-                if (!done)
-                {
-                    reloc_offset = (uint32_t)insts->getGenOffset();
-                    done = true;
-                }
-                std::cerr << insts->getGenOffset() - reloc_offset;
-            }
-            std::cerr << "\t";
-            insts->emit(std::cerr);
-            std::cerr << "\n";
-        }
-    }
-}
-
-void addCallFrameInfo(VISAKernelImpl* kernel)
-{
-    std::cerr << "\n\n\n";
-
-    if (kernel->getKernel()->fg.getIsStackCallFunc())
-    {
-        std::cerr << "Stack call function " << kernel->getKernel()->getName() << "\n";
-    }
-    else
-    {
-        std::cerr << "Kernel " << kernel->getKernel()->getName() << "\n";
-    }
+  auto befpSetup = kernel->getKernelDebugInfo()->getBEFPSetupInst();
+  if (befpSetup) {
+    std::cerr << "befp setup inst found:\n";
+    befpSetup->emit(std::cerr);
     std::cerr << "\n";
+  }
 
-    emitSubRoutineInfo(kernel);
+  auto spRestore = kernel->getKernelDebugInfo()->getCallerSPRestoreInst();
+  if (spRestore) {
+    std::cerr << "sp restore inst found:\n";
+    spRestore->emit(std::cerr);
+    std::cerr << "\n";
+  }
 
-    emitBEFP(kernel);
+  auto callerfpdcl = kernel->getKernelDebugInfo()->getCallerBEFP();
+  if (callerfpdcl &&
+      kernel->getKernelDebugInfo()->getLiveIntervalInfo(callerfpdcl, false)) {
+    std::cerr << "Found caller befp dcl at " << callerfpdcl->getName() << "\n";
+    dumpLiveInterval(
+        kernel->getKernelDebugInfo()->getLiveIntervalInfo(callerfpdcl, false));
+    std::cerr << "\n";
+  }
 
-    emitCallerSaveInfo(kernel);
+  auto fretVar = kernel->getKernelDebugInfo()->getFretVar();
+  if (fretVar &&
+      kernel->getKernelDebugInfo()->getLiveIntervalInfo(fretVar, false)) {
+    std::cerr << "fretvar " << fretVar->getName() << "\n";
+    dumpLiveInterval(
+        kernel->getKernelDebugInfo()->getLiveIntervalInfo(fretVar, false));
+    std::cerr << "\n";
+  }
 
-    emitCalleeSaveInfo(kernel);
+  auto frameSize = kernel->getKernelDebugInfo()->getFrameSize();
+  std::cerr << "frame size = " << frameSize << " bytes"
+            << "\n";
+}
 
-    dumpCFG(kernel);
+void emitCallerSaveInfo(VISAKernelImpl *visaKernel) {
+  auto kernel = visaKernel->getKernel();
+
+  for (auto bbs : kernel->fg) {
+    if (bbs->size() > 0 &&
+        kernel->getKernelDebugInfo()->isFcallWithSaveRestore(bbs)) {
+      auto &callerSaveInsts =
+          kernel->getKernelDebugInfo()->getCallerSaveInsts(bbs);
+      auto &callerRestoreInsts =
+          kernel->getKernelDebugInfo()->getCallerRestoreInsts(bbs);
+
+      std::cerr << "Caller save for ";
+      bbs->back()->emit(std::cerr);
+      std::cerr << "\n";
+
+      SaveRestoreManager mgr(visaKernel);
+      for (auto callerSave : callerSaveInsts) {
+        mgr.addInst(callerSave);
+      }
+
+      for (auto callerRestore : callerRestoreInsts) {
+        mgr.addInst(callerRestore);
+      }
+
+      mgr.emitAll();
+
+      std::cerr << "\n";
+    }
+  }
+}
+
+void emitCalleeSaveInfo(VISAKernelImpl *visaKernel) {
+  G4_Kernel *kernel = visaKernel->getKernel();
+
+  std::cerr << "\nCallee save:\n";
+  SaveRestoreManager mgr(visaKernel);
+  for (auto calleeSave : kernel->getKernelDebugInfo()->getCalleeSaveInsts()) {
+    mgr.addInst(calleeSave);
+  }
+
+  for (auto calleeRestore :
+       kernel->getKernelDebugInfo()->getCalleeRestoreInsts()) {
+    mgr.addInst(calleeRestore);
+  }
+
+  mgr.emitAll();
+
+  std::cerr << "\n";
+}
+
+void dumpCFG(VISAKernelImpl *visaKernel) {
+  G4_Kernel *kernel = visaKernel->getKernel();
+  auto reloc_offset = 0;
+  bool done = false;
+
+  for (auto bbs : kernel->fg) {
+    for (auto insts : *bbs) {
+      if (insts->getGenOffset() != UNDEFINED_GEN_OFFSET) {
+        if (!done) {
+          reloc_offset = (uint32_t)insts->getGenOffset();
+          done = true;
+        }
+        std::cerr << insts->getGenOffset() - reloc_offset;
+      }
+      std::cerr << "\t";
+      insts->emit(std::cerr);
+      std::cerr << "\n";
+    }
+  }
+}
+
+void addCallFrameInfo(VISAKernelImpl *kernel) {
+  std::cerr << "\n\n\n";
+
+  if (kernel->getKernel()->fg.getIsStackCallFunc()) {
+    std::cerr << "Stack call function " << kernel->getKernel()->getName()
+              << "\n";
+  } else {
+    std::cerr << "Kernel " << kernel->getKernel()->getName() << "\n";
+  }
+  std::cerr << "\n";
+
+  emitSubRoutineInfo(kernel);
+
+  emitBEFP(kernel);
+
+  emitCallerSaveInfo(kernel);
+
+  emitCalleeSaveInfo(kernel);
+
+  dumpCFG(kernel);
 }
 #endif
 
-LiveIntervalInfo* KernelDebugInfo::getLiveIntervalInfo(G4_Declare* dcl, bool createIfNULL)
-{
-    dcl = dcl->getRootDeclare();
+LiveIntervalInfo *KernelDebugInfo::getLiveIntervalInfo(G4_Declare *dcl,
+                                                       bool createIfNULL) {
+  dcl = dcl->getRootDeclare();
 
-    LiveIntervalInfo* lr = NULL;
-    auto it = debugInfoLiveIntervalMap.find(dcl);
-    if (it == debugInfoLiveIntervalMap.end())
-    {
-        if (createIfNULL)
-        {
-            lr = new (kernel->fg.mem) LiveIntervalInfo();
-            debugInfoLiveIntervalMap.insert(std::make_pair(dcl, lr));
+  LiveIntervalInfo *lr = nullptr;
+  auto it = debugInfoLiveIntervalMap.find(dcl);
+  if (it == debugInfoLiveIntervalMap.end()) {
+    if (createIfNULL) {
+      lr = new (LIIAllocator) LiveIntervalInfo();
+      debugInfoLiveIntervalMap.insert(std::make_pair(dcl, lr));
+    }
+  } else {
+    lr = it->second;
+  }
+
+  return lr;
+}
+
+void LiveIntervalInfo::getLiveIntervals(
+    std::vector<std::pair<uint32_t, uint32_t>> &intervals) {
+  for (auto &&it : liveIntervals) {
+    intervals.push_back(it);
+  }
+}
+
+void LiveIntervalInfo::addLiveInterval(uint32_t start, uint32_t end) {
+  if (liveIntervals.size() == 0) {
+    liveIntervals.emplace_back(start, end);
+  } else if (start - liveIntervals.back().second <= 1) {
+    liveIntervals.back().second = end;
+  } else if (liveIntervals.back().second < start) {
+    liveIntervals.emplace_back(start, end);
+  } else if (liveIntervals.front().first >= start &&
+             liveIntervals.back().second <= end) {
+    liveIntervals.clear();
+    liveIntervals.emplace_back(start, end);
+  } else {
+    bool inserted = false;
+    uint32_t newEnd = end;
+    for (auto liveIt = liveIntervals.begin(); liveIt != liveIntervals.end();) {
+      auto &lr = (*liveIt);
+
+      if (!inserted) {
+        if (lr.first <= start && lr.second >= newEnd) {
+          inserted = true;
+          break;
+        } else if (lr.first <= start && lr.second > start &&
+                   lr.second <= newEnd) {
+          // Extend existing sub-interval
+          lr.second = newEnd;
+          inserted = true;
+          ++liveIt;
+          continue;
+        } else if ((start - lr.second) <= 1u) {
+          lr.second = newEnd;
+          inserted = true;
+          ++liveIt;
+          continue;
+        } else if (lr.first > start) {
+          // Insert new sub-interval
+          liveIntervals.insert(liveIt, std::make_pair(start, newEnd));
+          inserted = true;
+          continue;
         }
-    }
-    else
-    {
-        lr = it->second;
+      } else {
+        if (lr.first > newEnd)
+          break;
+        else if (lr.first == newEnd) {
+          newEnd = lr.second;
+          auto newLRIt = liveIt;
+          --newLRIt;
+          (*newLRIt).second = newEnd;
+          liveIt = liveIntervals.erase(liveIt);
+          continue;
+        } else if (lr.second <= newEnd) {
+          liveIt = liveIntervals.erase(liveIt);
+          continue;
+        } else if (lr.first < newEnd && lr.second > newEnd) {
+          auto newLRIt = liveIt;
+          --newLRIt;
+          (*newLRIt).second = lr.second;
+          liveIntervals.erase(liveIt);
+          break;
+        }
+      }
+      ++liveIt;
     }
 
-    return lr;
+    if (!inserted) {
+      if (start - liveIntervals.back().second <= 1)
+        liveIntervals.back().second = end;
+      else
+        liveIntervals.emplace_back(start, end);
+    }
+  }
+}
+
+void LiveIntervalInfo::liveAt(uint32_t cisaOff) {
+  if (cisaOff == UNMAPPABLE_VISA_INDEX)
+    return;
+
+  // Now iterate over all intervals and check which one should
+  // be extended. If none, start a new one.
+  bool added = false;
+  auto prev = liveIntervals.begin();
+
+  for (auto it = liveIntervals.begin(), itEnd = liveIntervals.end();
+       it != itEnd; prev = it++) {
+    auto &item = (*it);
+
+    if (added) {
+      // Check whether prev and current one can be merged
+      if (((*prev).second == item.first) ||
+          ((*prev).second == item.first - 1)) {
+        prev->second = item.second;
+        it = liveIntervals.erase(it);
+        break;
+      } else {
+        break;
+      }
+    }
+
+    if (item.first == cisaOff + 1) {
+      item.first = cisaOff;
+      added = true;
+      break;
+    }
+
+    if (item.second == cisaOff - 1) {
+      item.second = cisaOff;
+      added = true;
+      continue;
+    }
+
+    if (!added && item.first <= cisaOff && item.second >= cisaOff) {
+      added = true;
+      break;
+    }
+
+    if (item.first > cisaOff) {
+      liveIntervals.insert(it, std::make_pair(cisaOff, cisaOff));
+      added = true;
+      break;
+    }
+  }
+
+  if (!added) {
+    liveIntervals.push_back(std::make_pair(cisaOff, cisaOff));
+  }
 }
 
 // TODO: Check result in presence of spill code and stack calling convention

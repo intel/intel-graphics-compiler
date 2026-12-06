@@ -1,42 +1,37 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
-
-#include "../include/BiF_Definitions.cl"
+#include "../include/BiF_Definitions.h"
 #include "spirv.h"
 
-GENERATE_VECTOR_FUNCTIONS_1ARG( trunc, float, float )
+INLINE
+float OVERLOADABLE trunc(float x) { return __spirv_ocl_trunc(x); }
+
+#ifdef cl_khr_fp16
+INLINE
+half OVERLOADABLE trunc(half x) { return __spirv_ocl_trunc(x); }
+#endif
+
+#if defined(cl_khr_fp64)
+INLINE
+double OVERLOADABLE trunc(double x) { return __spirv_ocl_trunc(x); }
+#endif
+
+GENERATE_VECTOR_FUNCTIONS_1ARG(trunc, float, float)
 
 #if defined(cl_khr_fp64)
 
-GENERATE_VECTOR_FUNCTIONS_1ARG( trunc, double, double )
+GENERATE_VECTOR_FUNCTIONS_1ARG(trunc, double, double)
 
 #endif // defined(cl_khr_fp64)
 
 #if defined(cl_khr_fp16)
 
-GENERATE_VECTOR_FUNCTIONS_1ARG( trunc, half, half )
+GENERATE_VECTOR_FUNCTIONS_1ARG(trunc, half, half)
 
 #endif // defined(cl_khr_fp16)

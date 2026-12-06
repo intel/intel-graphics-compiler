@@ -1,28 +1,10 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+============================= end_copyright_notice ===========================*/
 
 #include "ocl_igc_interface/fcl_ocl_device_ctx.h"
 #include "ocl_igc_interface/impl/fcl_ocl_device_ctx_impl.h"
@@ -34,34 +16,70 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 #include "cif/export/library_api.h"
 
+#ifndef WIN32
+jmp_buf sig_jmp_buf;
+#else
+#include <excpt.h>
+#endif
+
 #include "cif/macros/enable.h"
 
 namespace IGC {
 
-void CIF_GET_INTERFACE_CLASS(FclOclDeviceCtx, 1)::SetOclApiVersion(uint32_t oclVersion){
-    CIF_GET_PIMPL()->MiscOptions.OclApiVersion = oclVersion;
+void CIF_GET_INTERFACE_CLASS(FclOclDeviceCtx, 1)::SetOclApiVersion(uint32_t oclVersion) {
+  CIF_GET_PIMPL()->MiscOptions.OclApiVersion = oclVersion;
 }
 
 CodeType::CodeType_t CIF_GET_INTERFACE_CLASS(FclOclDeviceCtx, 2)::GetPreferredIntermediateRepresentation() {
   return CodeType::spirV;
 }
 
-FclOclTranslationCtxBase *CIF_GET_INTERFACE_CLASS(FclOclDeviceCtx, 1)::CreateTranslationCtxImpl(CIF::Version_t ver,
-                                                                                                  CodeType::CodeType_t inType,
-                                                                                                  CodeType::CodeType_t outType){
-    return CIF_GET_PIMPL()->CreateTranslationCtx(ver, inType, outType);
+FclOclTranslationCtxBase *
+CIF_GET_INTERFACE_CLASS(FclOclDeviceCtx, 1)::CreateTranslationCtxImpl(CIF::Version_t ver, CodeType::CodeType_t inType,
+                                                                      CodeType::CodeType_t outType) {
+  EX_GUARD_BEGIN
+  return CIF_GET_PIMPL()->CreateTranslationCtx(ver, inType, outType);
+  EX_GUARD_END
 }
 
-FclOclTranslationCtxBase *CIF_PIMPL(FclOclDeviceCtx)::CreateTranslationCtx(CIF::Version_t version, CodeType::CodeType_t inType, CodeType::CodeType_t outType)
-{
-    if(false == CIF_PIMPL(FclOclTranslationCtx)::SupportsTranslation(inType, outType)){
-        return nullptr;
-    }
-    return CIF::InterfaceCreator<FclOclTranslationCtx>::CreateInterfaceVer(version, version, this, inType, outType);
+FclOclTranslationCtxBase *CIF_PIMPL(FclOclDeviceCtx)::CreateTranslationCtx(CIF::Version_t version,
+                                                                           CodeType::CodeType_t inType,
+                                                                           CodeType::CodeType_t outType) {
+  if (false == CIF_PIMPL(FclOclTranslationCtx)::SupportsTranslation(inType, outType)) {
+    return nullptr;
+  }
+  return CIF::InterfaceCreator<FclOclTranslationCtx>::CreateInterfaceVer(version, version, this, inType, outType);
 }
 
+FclOclTranslationCtxBase *CIF_GET_INTERFACE_CLASS(FclOclDeviceCtx, 3)::CreateTranslationCtxImpl(
+    CIF::Version_t ver, CodeType::CodeType_t inType, CodeType::CodeType_t outType, CIF::Builtins::BufferSimple *err) {
+  EX_GUARD_BEGIN
+  return CIF_GET_PIMPL()->CreateTranslationCtx(ver, inType, outType, err);
+  EX_GUARD_END
 }
+
+FclOclTranslationCtxBase *CIF_PIMPL(FclOclDeviceCtx)::CreateTranslationCtx(CIF::Version_t version,
+                                                                           CodeType::CodeType_t inType,
+                                                                           CodeType::CodeType_t outType,
+                                                                           CIF::Builtins::BufferSimple *err) {
+  if (false == CIF_PIMPL(FclOclTranslationCtx)::SupportsTranslation(inType, outType)) {
+    return nullptr;
+  }
+  return CIF::InterfaceCreator<FclOclTranslationCtx>::CreateInterfaceVer(version, version, this, inType, outType, err);
+}
+
+PlatformBase *CIF_GET_INTERFACE_CLASS(FclOclDeviceCtx, 4)::GetPlatformHandleImpl(CIF::Version_t ver) {
+  return CIF_GET_PIMPL()->GetPlatformHandle(ver);
+}
+
+} // namespace IGC
 
 CIF_EXPORT_ENTRY_POINTS_STATIC(IGC::FclOclDeviceCtx);
 
 #include "cif/macros/disable.h"
+
+#if defined(WIN32)
+int ex_filter(unsigned int code, struct _EXCEPTION_POINTERS *ep) { return EXCEPTION_EXECUTE_HANDLER; }
+#else
+void signalHandler(int sig, siginfo_t *info, void *ucontext) { longjmp(sig_jmp_buf, sig); }
+#endif

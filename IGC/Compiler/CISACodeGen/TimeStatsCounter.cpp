@@ -1,28 +1,10 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2019-2023 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+============================= end_copyright_notice ===========================*/
 
 #include "Compiler/CISACodeGen/TimeStatsCounter.h"
 #include "Compiler/IGCPassSupport.h"
@@ -35,86 +17,73 @@ using namespace llvm;
 using namespace IGC;
 
 namespace {
-    class TimeStatsCounter : public FunctionPass {
-        CodeGenContext* ctx;
-        COMPILE_TIME_INTERVALS interval;
-        TimeStatsCounterStartEndMode mode;
-        std::string igcPass;
-        TimeStatsCounterType type;
+// Legacy Pass Manager wrapper.
+class TimeStatsCounterLPM : public ModulePass {
+public:
+  static char ID;
 
-    public:
-        static char ID;
+  TimeStatsCounterLPM() : ModulePass(ID) { initializeTimeStatsCounterLPMPass(*PassRegistry::getPassRegistry()); }
 
-        TimeStatsCounter() : FunctionPass(ID) {
-            initializeTimeStatsCounterPass(*PassRegistry::getPassRegistry());
-        }
+  TimeStatsCounterLPM(CodeGenContext *_ctx, COMPILE_TIME_INTERVALS _interval, TimeStatsCounterStartEndMode _mode)
+      : ModulePass(ID), m_impl(_ctx, _interval, _mode) {
+    initializeTimeStatsCounterLPMPass(*PassRegistry::getPassRegistry());
+  }
 
-        TimeStatsCounter(CodeGenContext* _ctx, COMPILE_TIME_INTERVALS _interval, TimeStatsCounterStartEndMode _mode) : FunctionPass(ID) {
-            initializeTimeStatsCounterPass(*PassRegistry::getPassRegistry());
-            ctx = _ctx;
-            interval = _interval;
-            mode = _mode;
-            type = STATS_COUNTER_ENUM_TYPE;
-        }
+  TimeStatsCounterLPM(CodeGenContext *_ctx, const std::string &_igcPass, TimeStatsCounterStartEndMode _mode)
+      : ModulePass(ID), m_impl(_ctx, _igcPass, _mode) {
+    initializeTimeStatsCounterLPMPass(*PassRegistry::getPassRegistry());
+  }
 
-        TimeStatsCounter(CodeGenContext* _ctx, std::string _igcPass, TimeStatsCounterStartEndMode _mode) : FunctionPass(ID) {
-            initializeTimeStatsCounterPass(*PassRegistry::getPassRegistry());
-            ctx = _ctx;
-            mode = _mode;
-            igcPass = _igcPass;
-            type = STATS_COUNTER_LLVM_PASS;
-        }
+  virtual void getAnalysisUsage(llvm::AnalysisUsage &AU) const override { AU.setPreservesAll(); }
 
-        bool runOnFunction(Function&) override;
+  bool runOnModule(Module &) override { return m_impl.run(); }
 
-    private:
-
-    };
+private:
+  TimeStatsCounter m_impl;
+};
 } // End anonymous namespace
 
-FunctionPass* IGC::createTimeStatsCounterPass(CodeGenContext* _ctx, COMPILE_TIME_INTERVALS _interval, TimeStatsCounterStartEndMode _mode) {
-    return new TimeStatsCounter(_ctx, _interval, _mode);
+ModulePass *IGC::createTimeStatsCounterPass(CodeGenContext *_ctx, COMPILE_TIME_INTERVALS _interval,
+                                            TimeStatsCounterStartEndMode _mode) {
+  return new TimeStatsCounterLPM(_ctx, _interval, _mode);
 }
 
-FunctionPass* IGC::createTimeStatsIGCPass(CodeGenContext* _ctx, std::string _igcPass, TimeStatsCounterStartEndMode _mode)
-{
-    return new TimeStatsCounter(_ctx, _igcPass, _mode);
+ModulePass *IGC::createTimeStatsIGCPass(CodeGenContext *_ctx, const std::string &_igcPass,
+                                        TimeStatsCounterStartEndMode _mode) {
+  return new TimeStatsCounterLPM(_ctx, _igcPass, _mode);
 }
 
-char TimeStatsCounter::ID = 0;
+char TimeStatsCounterLPM::ID = 0;
 
-#define PASS_FLAG     "time-stats-counter"
-#define PASS_DESC     "TimeStatsCounter Start/Stop"
+#define PASS_FLAG "time-stats-counter"
+#define PASS_DESC "TimeStatsCounter Start/Stop"
 #define PASS_CFG_ONLY false
 #define PASS_ANALYSIS false
 namespace IGC {
-    IGC_INITIALIZE_PASS_BEGIN(TimeStatsCounter, PASS_FLAG, PASS_DESC, PASS_CFG_ONLY, PASS_ANALYSIS)
-        IGC_INITIALIZE_PASS_END(TimeStatsCounter, PASS_FLAG, PASS_DESC, PASS_CFG_ONLY, PASS_ANALYSIS)
+IGC_INITIALIZE_PASS_BEGIN(TimeStatsCounterLPM, PASS_FLAG, PASS_DESC, PASS_CFG_ONLY, PASS_ANALYSIS)
+IGC_INITIALIZE_PASS_END(TimeStatsCounterLPM, PASS_FLAG, PASS_DESC, PASS_CFG_ONLY, PASS_ANALYSIS)
+} // namespace IGC
+
+bool TimeStatsCounter::run() {
+  if (type == STATS_COUNTER_ENUM_TYPE) {
+    if (mode == STATS_COUNTER_START) {
+      COMPILER_TIME_START(ctx, interval);
+    } else {
+      COMPILER_TIME_END(ctx, interval);
+    }
+  } else {
+    if (mode == STATS_COUNTER_START) {
+      COMPILER_TIME_PASS_START(ctx, igcPass);
+    } else {
+      COMPILER_TIME_PASS_END(ctx, igcPass);
+    }
+  }
+  return false;
 }
 
-bool TimeStatsCounter::runOnFunction(Function& F) {
-    if (type == STATS_COUNTER_ENUM_TYPE)
-    {
-        if (mode == STATS_COUNTER_START)
-        {
-            COMPILER_TIME_START(ctx, interval);
-        }
-        else
-        {
-            COMPILER_TIME_END(ctx, interval);
-        }
-    }
-    else
-    {
-        if (mode == STATS_COUNTER_START)
-        {
-            COMPILER_TIME_PASS_START(ctx, igcPass);
-        }
-        else
-        {
-            COMPILER_TIME_PASS_END(ctx, igcPass);
-        }
-    }
-    return true;
+#if LLVM_VERSION_MAJOR >= 16
+llvm::PreservedAnalyses IGC::TimeStatsCounterNPM::run(llvm::Module &M, llvm::ModuleAnalysisManager &AM) {
+  m_impl.run();
+  return llvm::PreservedAnalyses::all();
 }
-
+#endif // LLVM_VERSION_MAJOR >= 16

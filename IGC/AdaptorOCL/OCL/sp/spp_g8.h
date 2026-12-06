@@ -1,115 +1,94 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
+#ifndef SPP_G8_H
+#define SPP_G8_H
 
 #pragma once
 
 #include <memory>
-#include "../util/BinaryStream.h"
+#include "OCL/util/BinaryStream.h"
 #include "usc.h"
-#include "sp_g8.h"
+#include "zebin_builder.hpp"
+#include "CommonMacros.h"
+#include "Compiler/CISACodeGen/CShaderProgram.hpp"
 
-namespace IGC
-{
-    class OpenCLProgramContext;
-    class CShaderProgram;
-    class COCLBTILayout;
-    struct SOpenCLProgramInfo;
-    struct SProgramOutput;
-};
+namespace llvm {
+class Twine;
+namespace json {
+class Array;
+}
+} // namespace llvm
 
-namespace cmc
-{
-    class CMKernel;
-};
+namespace IGC {
+class OpenCLProgramContext;
+class CodeGenContext;
+class CShaderProgram;
+class COCLBTILayout;
+struct SOpenCLProgramInfo;
+struct SProgramOutput;
+}; // namespace IGC
 
-namespace iOpenCL
-{
+namespace iOpenCL {
 
-struct KernelData
-{
-    Util::BinaryStream* kernelBinary = nullptr;
-    Util::BinaryStream* kernelDebugData = nullptr;
-};
-
-// This is the base class to create an OpenCL ELF binary with patch tokens.
-// It owns BinaryStreams allocated.
+// This is the base class to create an OpenCL ELF binary.
 class CGen8OpenCLProgramBase : DisallowCopy {
 public:
-    explicit CGen8OpenCLProgramBase(PLATFORM platform);
-    virtual ~CGen8OpenCLProgramBase();
+  explicit CGen8OpenCLProgramBase(PLATFORM platform);
+  virtual ~CGen8OpenCLProgramBase();
+  CGen8OpenCLProgramBase(const CGen8OpenCLProgramBase &) = delete;
+  CGen8OpenCLProgramBase &operator=(const CGen8OpenCLProgramBase &) = delete;
 
-    RETVAL GetProgramBinary(Util::BinaryStream& programBinary,
-        unsigned pointerSizeInBytes);
+  USC::SSystemThreadKernelOutput *m_pSystemThreadKernelOutput = nullptr;
 
-    RETVAL GetProgramDebugData(Util::BinaryStream& programDebugData);
+  PLATFORM getPlatform() const { return m_Platform; }
 
-    void CreateProgramScopePatchStream(const IGC::SOpenCLProgramInfo& programInfo);
-
-    // Used to store per-kernel binary streams and kernelInfo
-    std::vector<KernelData> m_KernelBinaries;
-
-    USC::SSystemThreadKernelOutput* m_pSystemThreadKernelOutput = nullptr;
-
-    PLATFORM getPlatform() const { return m_Platform; }
+public:
+  // GetZEBinary - get ZE binary object
+  virtual void GetZEBinary(llvm::raw_pwrite_stream &programBinary, unsigned pointerSizeInBytes) {
+    IGC_UNUSED(programBinary);
+    IGC_UNUSED(pointerSizeInBytes);
+  }
 
 protected:
-    PLATFORM m_Platform;
-    CGen8OpenCLStateProcessor m_StateProcessor;
-    Util::BinaryStream* m_ProgramScopePatchStream = nullptr;
+  PLATFORM m_Platform;
+  std::unique_ptr<llvm::json::Array> elfMapEntries;
+
+  void addElfKernelMapping(const std::string &elfFileName, const std::string &kernelName);
+  bool createElfKernelMapFile(const llvm::Twine &FilePath);
+  bool dumpElfKernelMapFile(IGC::CodeGenContext *Ctx = nullptr);
 };
 
-class CGen8OpenCLProgram : public CGen8OpenCLProgramBase
-{
+class CGen8OpenCLProgram : public CGen8OpenCLProgramBase {
 public:
-    CGen8OpenCLProgram(PLATFORM platform, IGC::OpenCLProgramContext &context);
+  CGen8OpenCLProgram(PLATFORM platform, const IGC::OpenCLProgramContext &context);
 
-    ~CGen8OpenCLProgram();
+  ~CGen8OpenCLProgram();
+  CGen8OpenCLProgram(const CGen8OpenCLProgram &) = delete;
+  CGen8OpenCLProgram &operator=(const CGen8OpenCLProgram &) = delete;
 
-    void CreateKernelBinaries();
+  /// getZEBinary - create and get ZE Binary
+  /// if spv and spvSize are given, a .spv section will be created in the output ZEBinary
+  bool GetZEBinary(llvm::raw_pwrite_stream &programBinary, unsigned pointerSizeInBytes, const char *spv,
+                   uint32_t spvSize, const char *metrics, uint32_t metricsSize, const char *buildOptions,
+                   uint32_t buildOptionsSize, const uint32_t *specConstantsIds, const uint64_t *specConstantsValues,
+                   uint32_t specConstantsSize);
 
-    // Used to track the kernel info from CodeGen
-    std::vector<IGC::CShaderProgram*> m_ShaderProgramList;
+  // Used to track the kernel info from CodeGen
+  std::vector<IGC::CShaderProgram::UPtr> m_ShaderProgramList;
+
+  // invoked when the current module is deleted to avoid dangling Function ptr.
+  void clearBeforeRetry();
 
 private:
-    IGC::OpenCLProgramContext* m_pContext = nullptr;
+  const IGC::OpenCLProgramContext &m_Context;
 };
 
-class CGen8CMProgram : public CGen8OpenCLProgramBase {
-public:
-    explicit CGen8CMProgram(PLATFORM platform);
-    ~CGen8CMProgram();
+} // namespace iOpenCL
 
-    // Produce the final ELF binary with the given CM kernels
-    // in OpenCL format.
-    void CreateKernelBinaries();
-
-    // CM kernel list.
-    std::vector<cmc::CMKernel*> m_kernels;
-
-    // Data structure to create patch token based binaries.
-    std::unique_ptr<IGC::SOpenCLProgramInfo> m_programInfo;
-};
-}
+#endif // SPP_G8_H

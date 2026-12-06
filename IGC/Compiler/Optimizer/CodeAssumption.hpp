@@ -1,91 +1,105 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2018-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
 #pragma once
 #include "Compiler/MetaDataUtilsWrapper.h"
 #include "Compiler/CodeGenContextWrapper.hpp"
 
 #include "common/LLVMWarningsPush.hpp"
-#include "llvm/PassSupport.h"
+#include <llvm/Pass.h>
 #include "llvm/IR/Instructions.h"
 #include <llvm/IR/Function.h>
 #include "llvm/IR/Module.h"
+#include <llvm/IR/PassManager.h>
 #include <llvm/Analysis/AssumptionCache.h>
 #include "common/LLVMWarningsPop.hpp"
 
-namespace IGC
-{
-    // forward decl
-    namespace IGCMD {
-        class MetaDataUtils;
-    }
-
-    //
-    // CodeAssumption inserts llvm.assume to make sure some of code's
-    // attributes holds. For example, OCL's get_global_id() will be
-    // always positive, so we insert llvm.assume for its return value.
-    // This llvm.assume will help value tracking (verifying whether an
-    // value is positive or not). Currently, value tracking is used
-    // by StatelessToStateful optimization.
-    //
-    class CodeAssumption : public llvm::ModulePass {
-    public:
-        static char ID;
-
-        CodeAssumption() : ModulePass(ID), m_changed(false) {}
-
-        bool runOnModule(llvm::Module&) override;
-
-        void getAnalysisUsage(llvm::AnalysisUsage& AU) const override {
-            AU.setPreservesCFG();
-            AU.addRequired<MetaDataUtilsWrapper>();
-            AU.addRequired<CodeGenContextWrapper>();
-        }
-
-        // APIs used directly
-        static bool addAssumption(
-            llvm::Function* F,
-            llvm::AssumptionCache* AC);
-
-        static bool IsSGIdUniform(IGCMD::MetaDataUtils* pMDU, ModuleMetaData* modMD, llvm::Function* F);
-
-    private:
-        bool m_changed;
-
-        IGCMD::MetaDataUtils* m_pMDUtils;
-
-        // Simple change to help uniform analysis (later).
-        void uniformHelper(llvm::Module* M);
-
-        // Add llvm.assume to assist other optimization such statelessToStateful
-        void addAssumption(llvm::Module* M);
-
-        // helpers
-        static bool isPositiveIndVar(
-            llvm::PHINode* PN,
-            const llvm::DataLayout* DL,
-            llvm::AssumptionCache* AC);
-    };
+namespace IGC {
+// forward decl
+namespace IGCMD {
+class MetaDataUtils;
 }
+
+//
+// CodeAssumption inserts llvm.assume to make sure some of code's
+// attributes holds. For example, OCL's get_global_id() will be
+// always positive, so we insert llvm.assume for its return value.
+// This llvm.assume will help value tracking (verifying whether an
+// value is positive or not). Currently, value tracking is used
+// by StatelessToStateful optimization.
+//
+// Shared implementation. Holds the logic and is used by both the legacy and the
+// new-pass-manager wrappers below; it is not itself an llvm::Pass.
+class CodeAssumption {
+public:
+  CodeAssumption() {}
+  ~CodeAssumption() {}
+
+  static llvm::StringRef getPassName() { return "CodeAssumption"; }
+
+  bool run(llvm::Module &M, IGCMD::MetaDataUtils *pMdUtils, ModuleMetaData *pModMD);
+
+  // APIs used directly
+  static bool addAssumption(llvm::Function *F, llvm::AssumptionCache *AC);
+
+  static bool IsSGIdUniform(IGCMD::MetaDataUtils *pMDU, ModuleMetaData *modMD, llvm::Function *F);
+
+private:
+  bool m_changed{};
+
+  IGCMD::MetaDataUtils *m_pMDUtils = nullptr;
+  ModuleMetaData *m_modMD = nullptr;
+
+  // Simple change to help uniform analysis (later).
+  void uniformHelper(llvm::Module *M);
+
+  // Add llvm.assume to assist other optimization such statelessToStateful
+  void addAssumption(llvm::Module *M);
+
+  // helpers
+  static bool isPositiveIndVar(llvm::PHINode *PN, const llvm::DataLayout *DL, llvm::AssumptionCache *AC);
+};
+
+// Legacy Pass Manager wrapper.
+class CodeAssumptionLPM : public llvm::ModulePass {
+public:
+  static char ID;
+
+  CodeAssumptionLPM() : ModulePass(ID) {}
+
+  llvm::StringRef getPassName() const override { return CodeAssumption::getPassName(); }
+
+  bool runOnModule(llvm::Module &M) override {
+    return m_impl.run(M, getAnalysis<MetaDataUtilsWrapper>().getMetaDataUtils(),
+                      getAnalysis<MetaDataUtilsWrapper>().getModuleMetaData());
+  }
+
+  void getAnalysisUsage(llvm::AnalysisUsage &AU) const override {
+    AU.setPreservesCFG();
+    AU.addRequired<MetaDataUtilsWrapper>();
+    AU.addRequired<CodeGenContextWrapper>();
+  }
+
+private:
+  CodeAssumption m_impl;
+};
+
+#if LLVM_VERSION_MAJOR >= 16
+// New Pass Manager wrapper. name() returns the legacy pass argument so that
+// PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
+class CodeAssumptionNPM : public llvm::PassInfoMixin<CodeAssumptionNPM> {
+public:
+  llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
+  static llvm::StringRef name() { return "igc-codeassumption"; }
+  static bool isRequired() { return true; }
+
+private:
+  CodeAssumption m_impl;
+};
+#endif // LLVM_VERSION_MAJOR >= 16
+} // namespace IGC

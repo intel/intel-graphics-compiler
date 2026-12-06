@@ -1,28 +1,11 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
 #pragma once
 #include "Compiler/CISACodeGen/CISACodeGen.h"
 #include "Compiler/CISACodeGen/helper.h"
@@ -37,301 +20,353 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include <llvm/ADT/MapVector.h>
 #include <llvm/Analysis/LoopInfo.h>
 #include <llvm/IR/DataLayout.h>
+#include <llvm/IR/Instructions.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/Instructions.h"
+#include "llvmWrapper/IR/InstVisitor.h"
 
-namespace llvm
-{
-    class Value;
-    class PHINode;
-    class Function;
-    class BasicBlock;
-    class GenIntrinsicInst;
-}
+namespace llvm {
+class Value;
+class PHINode;
+class Function;
+class BasicBlock;
+class GenIntrinsicInst;
+} // namespace llvm
 
-namespace IGC
-{
+namespace IGC {
 
-    struct SSource
-    {
-        llvm::Value* value;
-        VISA_Type type;      // Set if source needs to be bit-casted to different type.
-        e_modifier mod;
-        int elementOffset;
-        int SIMDOffset;
-        unsigned char region[3];
-        bool region_set;
-        e_instance instance;
-        bool fromConstantPool;
+struct SSource {
+  llvm::Value *value;
+  VISA_Type type; // Set if source needs to be bit-casted to different type.
+  e_modifier mod;
+  int elementOffset;
+  int SIMDOffset;
+  unsigned char region[3];
+  bool region_set;
+  e_instance instance;
+  bool fromConstantPool;
 
-        SSource() : value(nullptr), type(VISA_Type::ISA_TYPE_NUM), mod(EMOD_NONE), elementOffset(0), SIMDOffset(0), region_set(false), instance(EINSTANCE_UNSPECIFIED), fromConstantPool(false)
-        {
-        }
-    };
+  SSource()
+      : value(nullptr), type(VISA_Type::ISA_TYPE_NUM), mod(EMOD_NONE), elementOffset(0), SIMDOffset(0),
+        region_set(false), instance(EINSTANCE_UNSPECIFIED), fromConstantPool(false) {}
+};
 
-    struct DstModifier
-    {
-        SSource* flag;
-        bool invertFlag;
-        bool sat;
-        e_predMode predMode;
-        DstModifier() :
-            flag(nullptr), invertFlag(false)
-            , sat(false), predMode(EPRED_NORMAL)
-        {
-        }
-    };
-    class EmitPass;
-    class CShader;
+struct DstModifier {
+  SSource *flag;
+  bool invertFlag;
+  bool sat;
+  e_predMode predMode;
+  DstModifier() : flag(nullptr), invertFlag(false), sat(false), predMode(EPRED_NORMAL) {}
+};
+class EmitPass;
+class CShader;
 
-    struct Pattern
-    {
-        virtual void Emit(EmitPass* pass, const DstModifier& modifier) = 0;
-        virtual ~Pattern() {}
-    };
+struct Pattern {
+  virtual void Emit(EmitPass *pass, const DstModifier &modifier) = 0;
+  virtual ~Pattern() {}
 
-    struct SDAG
-    {
-        SDAG(Pattern* pattern, llvm::Instruction* root) : m_pattern(pattern), m_root(root)
-        {
+  // Does the pattern allow destination saturation?
+  virtual bool supportsSaturate() { return true; }
+};
 
-        }
-        Pattern* m_pattern;
-        llvm::Instruction* m_root;
-    };
+struct SDAG {
+  SDAG(Pattern *pattern, llvm::Instruction *root) : m_pattern(pattern), m_root(root) {}
+  Pattern *m_pattern;
+  llvm::Instruction *m_root;
+};
 
-    struct SDestination
-    {
-        llvm::Instruction* inst;
-        llvm::Value* predicate;
-        e_modifier mod;
-        bool inversePredicate;
-        bool uniform;
-    };
+struct SDestination {
+  llvm::Instruction *inst;
+  llvm::Value *predicate;
+  e_modifier mod;
+  bool inversePredicate;
+  bool uniform;
+};
 
-    struct SBasicBlock
-    {
-        using reverse_iterator = std::vector<SDAG>::reverse_iterator;
+struct SBasicBlock {
+  using reverse_iterator = std::vector<SDAG>::reverse_iterator;
 
-        ~SBasicBlock() {}
-        uint id;
-        llvm::BasicBlock* bb;
-        std::vector<SDAG> m_dags;
-    };
+  ~SBasicBlock() {}
+  uint id;
+  llvm::BasicBlock *bb;
+  std::vector<SDAG> m_dags;
 
-    class CodeGenPatternMatch : public llvm::FunctionPass, public llvm::InstVisitor<CodeGenPatternMatch>
-    {
-    private:
-        CodeGenPatternMatch(CodeGenPatternMatch&) = delete;
-        CodeGenPatternMatch& operator =(CodeGenPatternMatch&) = delete;
+  //
+  // Caching some variables for re-use, mostly within the same BB.
+  //
+  // caches the active lane mask (a flag variable) for the current instance in this BB
+  // this is currently set only when we enable the A64 WA
+  CVariable *m_activeMask = nullptr; // flag var
+  CVariable *m_numActiveLanes = nullptr; // general var, #lanes for the entire dispatch size.
 
-    public:
+  // caches combined current+next sources for SimdShuffleDown intrinsic
+  typedef std::pair<llvm::Value *, llvm::Value *> SimdShuffleDownSrcTy;
+  std::map<SimdShuffleDownSrcTy, CVariable *> m_simdShuffleDownSrc;
 
-        CodeGenPatternMatch();
+  void clearCaching() {
+    m_activeMask = nullptr;
+    m_numActiveLanes = nullptr;
+    m_simdShuffleDownSrc.clear();
+  }
+};
 
-        ~CodeGenPatternMatch();
+class CodeGenPatternMatch : public llvm::FunctionPass, public IGCLLVM::InstVisitor<CodeGenPatternMatch> {
+private:
+  CodeGenPatternMatch(CodeGenPatternMatch &) = delete;
+  CodeGenPatternMatch &operator=(CodeGenPatternMatch &) = delete;
 
-        virtual void getAnalysisUsage(llvm::AnalysisUsage& AU) const override
-        {
-            AU.addRequired<llvm::DominatorTreeWrapperPass>();
-            AU.addRequired<llvm::LoopInfoWrapperPass>();
-            AU.addRequired<WIAnalysis>();
-            AU.addRequired<LiveVarsAnalysis>();
-            AU.addRequired<MetaDataUtilsWrapper>();
-            AU.addRequired<PositionDepAnalysis>();
-            AU.addRequired<CodeGenContextWrapper>();
-            AU.setPreservesAll();
-        }
+public:
+  CodeGenPatternMatch();
 
-        virtual bool runOnFunction(llvm::Function& F) override;
+  ~CodeGenPatternMatch();
 
-        virtual llvm::StringRef getPassName() const override {
-            return "CodeGenPatternMatchPass";
-        }
+  virtual void getAnalysisUsage(llvm::AnalysisUsage &AU) const override {
+    AU.addRequired<llvm::DominatorTreeWrapperPass>();
+    AU.addRequired<llvm::PostDominatorTreeWrapperPass>();
+    AU.addRequired<llvm::LoopInfoWrapperPass>();
+    AU.addRequired<WIAnalysis>();
+    AU.addRequired<LiveVarsAnalysis>();
+    AU.addRequired<MetaDataUtilsWrapper>();
+    AU.addRequired<PositionDepAnalysis>();
+    AU.addRequired<CodeGenContextWrapper>();
+    AU.setPreservesAll();
+  }
 
-        void visitCastInst(llvm::CastInst& I);
-        void visitBinaryOperator(llvm::BinaryOperator& I);
-        void visitCmpInst(llvm::CmpInst& I);
-        void visitPHINode(llvm::PHINode& I);
-        void visitUnaryInstruction(llvm::UnaryInstruction& I);
-        void visitCallInst(llvm::CallInst& I);
-        void visitIntrinsicInst(llvm::IntrinsicInst& I);
-        void visitSelectInst(llvm::SelectInst& I);
-        void visitBitCastInst(llvm::BitCastInst& I);
-        void visitIntToPtrInst(llvm::IntToPtrInst& I);
-        void visitPtrToIntInst(llvm::PtrToIntInst& I);
-        void visitAddrSpaceCast(llvm::AddrSpaceCastInst& I);
-        void visitInstruction(llvm::Instruction& I);
-        void visitExtractElementInst(llvm::ExtractElementInst& I);
-        void visitLoadInst(llvm::LoadInst& I);
-        void visitStoreInst(llvm::StoreInst& I);
-        void visitFPToSIInst(llvm::FPToSIInst& I);
-        void visitFPToUIInst(llvm::FPToUIInst& I);
-        void visitDbgInfoIntrinsic(llvm::DbgInfoIntrinsic& I);
-        void visitExtractValueInst(llvm::ExtractValueInst& I);
-        void visitBranchInst(llvm::BranchInst& I);
+  virtual bool runOnFunction(llvm::Function &F) override;
 
-    public:
-        void CodeGenBlock(llvm::BasicBlock* bb);
-        void CodeGenNode(llvm::DomTreeNode* node);
+  virtual void releaseMemory() override;
 
-        void ForceIsolate(llvm::Value* val) { m_forceIsolates.insert(val); }
-        bool IsForceIsolated(llvm::Value* val) { return (m_forceIsolates.count(val) > 0) ? true : false; }
+  virtual llvm::StringRef getPassName() const override { return "CodeGenPatternMatchPass"; }
 
-        SSource GetSource(llvm::Value* v, bool modifier, bool regioning);
-        SSource GetSource(llvm::Value* value, e_modifier mod, bool regioning);
-        bool GetRegionModifier(SSource& mod, llvm::Value*& source, bool regioning);
-        bool BitcastSearch(SSource& mod, llvm::Value*& source, bool broadcast);
+  void visitCastInst(llvm::CastInst &I);
+  void visitBinaryOperator(llvm::BinaryOperator &I);
+  void visitCmpInst(llvm::CmpInst &I);
+  void visitPHINode(llvm::PHINode &I);
+  void visitUnaryInstruction(llvm::UnaryInstruction &I);
+  void visitCallInst(llvm::CallInst &I);
+  void visitIntrinsicInst(llvm::IntrinsicInst &I);
+  void visitSelectInst(llvm::SelectInst &I);
+  void visitBitCastInst(llvm::BitCastInst &I);
+  void visitIntToPtrInst(llvm::IntToPtrInst &I);
+  void visitPtrToIntInst(llvm::PtrToIntInst &I);
+#if LLVM_VERSION_MAJOR >= 22
+  void visitPtrToAddrInst(llvm::PtrToAddrInst &I);
+#endif // LLVM_VERSION_MAJOR >= 22
+  void visitAddrSpaceCast(llvm::AddrSpaceCastInst &I);
+  void visitInstruction(llvm::Instruction &I);
+  void visitExtractElementInst(llvm::ExtractElementInst &I);
+  void visitLoadInst(llvm::LoadInst &I);
+  void visitStoreInst(llvm::StoreInst &I);
+  void visitFPToSIInst(llvm::FPToSIInst &I);
+  void visitFPToUIInst(llvm::FPToUIInst &I);
+  void visitDbgInfoIntrinsic(llvm::DbgInfoIntrinsic &I);
+  void visitExtractValueInst(llvm::ExtractValueInst &I);
+  void visitCondBrInst(IGCLLVM::CondBrInst &I);
+  void visitUncondBrInst(IGCLLVM::UncondBrInst &I);
 
-        void MarkAsSource(llvm::Value* v);
+public:
+  void CodeGenBlock(llvm::BasicBlock *bb);
+  void CodeGenNode(llvm::DomTreeNode *node);
 
-        bool MatchFMA(llvm::IntrinsicInst& I);
-        bool MatchFrc(llvm::BinaryOperator& I);
-        bool MatchPredAdd(llvm::BinaryOperator& I);
-        bool MatchSimpleAdd(llvm::BinaryOperator& I);
-        bool MatchMad(llvm::BinaryOperator& I);
-        bool MatchLrp(llvm::BinaryOperator& I);
-        bool MatchCmpSext(llvm::Instruction& I);
-        bool MatchModifier(llvm::Instruction& I, bool SupportSrc0Mod = true);
-        bool MatchSingleInstruction(llvm::Instruction& I);
-        bool MatchBranch(llvm::BranchInst& I);
-        bool MatchShuffleBroadCast(llvm::GenIntrinsicInst& I);
-        bool MatchWaveShuffleIndex(llvm::GenIntrinsicInst& I);
-        bool MatchRegisterRegion(llvm::GenIntrinsicInst& I);
+  void ForceIsolate(llvm::Value *val) { m_forceIsolates.insert(val); }
+  bool IsForceIsolated(llvm::Value *val) { return (m_forceIsolates.count(val) > 0) ? true : false; }
 
-        Pattern* Match(llvm::Instruction& inst);
-        bool MatchAbsNeg(llvm::Instruction& I);
-        bool MatchSatModifier(llvm::Instruction& I);
-        bool MatchPredicate(llvm::SelectInst& I);
-        bool MatchSelectModifier(llvm::SelectInst& I);
-        bool MatchPow(llvm::IntrinsicInst& I);
-        bool MatchCondModifier(llvm::CmpInst& I);
-        bool MatchBoolOp(llvm::BinaryOperator& I);
-        bool MatchRotate(llvm::Instruction& I);
-        bool MatchLogicAlu(llvm::BinaryOperator& I);
-        bool MatchRsqrt(llvm::BinaryOperator& I);
-        bool MatchLoadStorePointer(llvm::Instruction& I, llvm::Value& ptrVal);
-        bool MatchBlockReadWritePointer(llvm::GenIntrinsicInst& I);
-        bool MatchURBRead(llvm::GenIntrinsicInst& I);
-        bool MatchGradient(llvm::GenIntrinsicInst& I);
-        bool MatchSampleDerivative(llvm::GenIntrinsicInst& I);
-        bool MatchDbgInstruction(llvm::DbgInfoIntrinsic& I);
-        bool MatchAvg(llvm::Instruction& I);
+  SSource GetSource(llvm::Value *v, bool modifier, bool regioning, bool isSampleDerivative);
+  SSource GetSource(llvm::Value *value, e_modifier mod, bool regioning, bool isSampleDerivative);
+  bool GetRegionModifier(SSource &mod, llvm::Value *&source, bool regioning);
+  bool BitcastSearch(SSource &mod, llvm::Value *&source, bool broadcast);
 
-        bool MatchMinMax(llvm::SelectInst& I);
-        bool MatchFullMul32(llvm::Instruction& I);
-        bool MatchMulAdd16(llvm::Instruction& I);
-        bool MatchFPToIntegerWithSaturation(llvm::Instruction& I);
-        std::tuple<llvm::Value*, unsigned, VISA_Type> isFPToIntegerSatWithExactConstant(llvm::CastInst* I);
-        std::tuple<llvm::Value*, unsigned, VISA_Type> isFPToSignedIntSatWithInexactConstant(llvm::SelectInst* I);
-        std::tuple<llvm::Value*, unsigned, VISA_Type> isFPToUnsignedIntSatWithInexactConstant(llvm::SelectInst* I);
-        bool MatchIntegerSatModifier(llvm::SelectInst& I);
-        std::tuple<llvm::Value*, bool, bool> isIntegerSatTrunc(llvm::SelectInst*);
+  void MarkAsSource(llvm::Value *v, bool isSampleDerivative);
 
-        bool MatchSIToFPZExt(llvm::SIToFPInst* S2FI);
+  bool MatchFMA(llvm::IntrinsicInst &I);
+  bool MatchFrc(llvm::BinaryOperator &I);
+  bool MatchFloor(llvm::BinaryOperator &I);
+  bool MatchPredAdd(llvm::BinaryOperator &I);
+  bool MatchSimpleAdd(llvm::BinaryOperator &I);
+  bool MatchFMad(llvm::BinaryOperator &I);
+  bool MatchIMad(llvm::BinaryOperator &I);
+  bool MatchLrp(llvm::BinaryOperator &I);
+  bool MatchCmpSext(llvm::Instruction &I);
+  bool MatchUnpack4i8(llvm::Instruction &I);
+  bool MatchZExtByteLoad(llvm::Instruction &I);
+  bool MatchPack4i8(llvm::Instruction &I);
+  bool MatchRepack4i8(llvm::BitCastInst &I);
+  bool MatchBinaryUnpack4i8(llvm::Instruction &I);
+  bool MatchModifier(llvm::Instruction &I, bool SupportSrc0Mod = true);
+  bool MatchSingleInstruction(llvm::Instruction &I);
+  bool MatchCanonicalizeInstruction(llvm::Instruction &I);
+  bool MatchBranch(llvm::Instruction &I);
+  bool MatchShuffleBroadCast(llvm::GenIntrinsicInst &I);
+  bool MatchWaveShuffleIndex(llvm::GenIntrinsicInst &I);
+  bool MatchWaveInstruction(llvm::GenIntrinsicInst &I);
+  bool MatchRegisterRegion(llvm::GenIntrinsicInst &I);
 
-        bool matchAddPair(llvm::ExtractValueInst*);
-        bool matchSubPair(llvm::ExtractValueInst*);
-        bool matchMulPair(llvm::ExtractValueInst*);
-        bool matchPtrToPair(llvm::ExtractValueInst*);
+  Pattern *Match(llvm::Instruction &inst);
+  bool MatchAbsNeg(llvm::Instruction &I);
+  bool MatchFloatingPointSatModifier(llvm::Instruction &I);
+  bool MatchIntegerSatModifier(llvm::Instruction &I);
+  bool MatchSelectModifier(llvm::SelectInst &I);
+  bool MatchPow(llvm::IntrinsicInst &I);
+  bool MatchCondModifier(llvm::CmpInst &I);
+  bool MatchBoolOp(llvm::BinaryOperator &I);
+  bool MatchFunnelShiftRotate(llvm::IntrinsicInst &I);
+  bool MatchImmOffsetLSC(llvm::Instruction &I);
+  bool MatchBitwiseI64Halves(llvm::Instruction &I);
+  bool MatchPackI64(llvm::Instruction &I);
+  bool MatchPackPair(llvm::Instruction &I);
+  bool MatchPackBfnI64(llvm::Instruction &I);
+  bool MatchBfn(llvm::Instruction &I);
+  bool MatchCmpSelect(llvm::SelectInst &I);
+  bool MatchAdd3(llvm::Instruction &I);
+  bool MatchDpas(llvm::GenIntrinsicInst &I);
+  bool MatchDp4a(llvm::GenIntrinsicInst &I);
+  bool MatchLogicAlu(llvm::BinaryOperator &I);
+  bool MatchRsqrt(llvm::BinaryOperator &I);
+  bool MatchArcpFdiv(llvm::BinaryOperator &I);
+  bool MatchLoadStoreAtomicsStatelessUniformBase(llvm::Instruction &I);
+  bool MatchLoadStoreAtomicsStatefulEff64(llvm::GenIntrinsicInst *I);
+  bool MatchBlockReadWritePointer(llvm::GenIntrinsicInst &I);
+  bool MatchGradient(llvm::GenIntrinsicInst &I);
+  bool MatchSampleLoadStoreAtomicTypedEff64(llvm::GenIntrinsicInst &I);
+  bool MatchSample(llvm::GenIntrinsicInst &I);
+  bool MatchDbgInstruction(llvm::DbgInfoIntrinsic &I);
+  bool MatchAvg(llvm::Instruction &I);
 
-        void AddPattern(Pattern* P)
-        {
-            m_currentPattern = P;
-        }
+  bool MatchMinMax(llvm::SelectInst &I);
+  bool MatchFullMul32(llvm::Instruction &I);
+  bool MatchMulAdd16(llvm::Instruction &I);
+  bool MatchFPToIntegerWithSaturation(llvm::Instruction &I);
+  std::tuple<llvm::Value *, unsigned, VISA_Type> isFPToIntegerSatWithExactConstant(llvm::CastInst *I);
+  std::tuple<llvm::Value *, unsigned, VISA_Type> isFPToSignedIntSatWithInexactConstant(llvm::SelectInst *I);
+  std::tuple<llvm::Value *, unsigned, VISA_Type> isFPToUnsignedIntSatWithInexactConstant(llvm::SelectInst *I);
+  bool MatchIntegerTruncSatModifier(llvm::SelectInst &I);
+  bool MatchShrSatModifier(llvm::SelectInst &I);
+  std::tuple<llvm::Value *, bool, bool> isIntegerSatTrunc(llvm::SelectInst *);
 
-        void SetSrcModifier(unsigned int sourceIndex, e_modifier mod);
-        void SetPatternRoot(llvm::Instruction& inst);
-        void CreateBasicBlocks(llvm::Function* pLLVMFunc);
-        uint GetBlockId(llvm::BasicBlock* bb);
-        void HandleSubspanUse(llvm::Value* v);
-        void HandleSampleDerivative(llvm::GenIntrinsicInst& I);
-        bool IsSubspanUse(llvm::Value* v);
-        bool HasUseOutsideLoop(llvm::Value* v);
-        bool NeedVMask();
+  bool MatchSIToFPZExt(llvm::SIToFPInst *S2FI);
+  bool MatchFPExtOfFPTrunc(llvm::FPExtInst &I);
 
-        //helper function
-        bool NeedInstruction(llvm::Instruction& I);
-        bool SIMDConstExpr(llvm::Instruction* v);
-        bool IsConstOrSimdConstExpr(llvm::Value* C);
+  bool matchAddPair(llvm::ExtractValueInst *);
+  bool matchSubPair(llvm::ExtractValueInst *);
+  bool matchMulPair(llvm::ExtractValueInst *);
+  bool matchMulPairToI64(llvm::BitCastInst &I);
+  bool matchPtrToPair(llvm::ExtractValueInst *);
+  bool matchWideMul64Pair(llvm::Instruction &I);
 
-        // Place a constant Val into the constant pool. This constant should be
-        // available in basic block UseBlock.
-        void AddToConstantPool(llvm::BasicBlock* UseBlock, llvm::Value* Val);
+  bool MatchUnmaskedRegionBoundary(llvm::Instruction &I, bool start);
 
-        bool canEmitAsUniformBool(const llvm::Value* Val) const
-        {
-            return UniformBools.count(Val) > 0;
-        }
+  bool MatchInsertToStruct(llvm::InsertValueInst *);
+  bool MatchExtractFromStruct(llvm::ExtractValueInst *);
+  std::optional<std::pair<llvm::Value *, unsigned>> matchStateIndex(llvm::Value *resourcePtr, bool sampler = false);
 
-        bool isUniform(const llvm::Value* V) const
-        {
-            return m_WI && (m_WI->whichDepend(V) == WIAnalysis::UNIFORM);
-        };
+  void AddPattern(Pattern *P) { m_currentPattern = P; }
 
-    public:
-        llvm::DenseSet<llvm::Instruction*>       m_usedInstructions;
-        bool                  m_rootIsSubspanUse;
-        llvm::DenseSet<llvm::Value*>             m_subSpanUse;
-        llvm::SmallPtrSet<llvm::Value*, 8>       m_forceIsolates;
-        std::map<llvm::BasicBlock*, SBasicBlock*> m_blockMap;
-        SBasicBlock* m_blocks;
-        uint                  m_numBlocks;
-        llvm::DenseMap<llvm::Instruction*, bool> m_IsSIMDConstExpr;
+  void SetSrcModifier(unsigned int sourceIndex, e_modifier mod);
+  void SetPatternRoot(llvm::Instruction &inst);
+  void CreateBasicBlocks(llvm::Function *pLLVMFunc);
+  uint GetBlockId(llvm::BasicBlock *bb);
+  void HandleSubspanUse(llvm::Value *v, bool isSampleSource);
+  void HandleSampleDerivative(llvm::GenIntrinsicInst &I);
+  bool IsSubspanUse(llvm::Value *v);
+  bool IsSourceOfSample(llvm::Value *v);
+  bool IsSourceOfSampleUnderCF(llvm::Value *v);
+  bool IsPHISourceOfSampleUnderCF(llvm::Value *v);
+  bool HasUseOutsideLoop(llvm::Value *v);
+  bool NeedVMask();
 
-        // Where we put the constant initialization.
-        llvm::MapVector<llvm::Constant*, llvm::BasicBlock*> ConstantPlacement;
+  // helper function
+  bool NeedInstruction(llvm::Instruction &I);
+  bool SIMDConstExpr(llvm::Instruction *v);
+  bool IsConstOrSimdConstExpr(llvm::Value *C);
+  bool FlushesDenormsOnOutput(llvm::Instruction &I);
+  bool FlushesDenormsOnInput(llvm::Instruction &I);
+  bool ContractionAllowed(llvm::Instruction &I) const;
 
-        typedef std::pair<llvm::ExtractValueInst*, llvm::ExtractValueInst*> PairOutputTy;
-        typedef llvm::DenseMap<llvm::Value*, PairOutputTy> PairOutputMapTy;
-        PairOutputMapTy PairOutputMap;
+  // Place a constant Val into the constant pool. This constant should be
+  // available in basic block UseBlock.
+  void AddToConstantPool(llvm::BasicBlock *UseBlock, llvm::Value *Val);
 
-        llvm::Instruction* m_root;
-        Pattern* m_currentPattern;
+  bool canEmitAsUniformBool(const llvm::Value *Val) const { return UniformBools.count(Val) > 0; }
 
-        CPlatform             m_Platform;
-        bool                  m_AllowContractions;
-        bool                  m_NeedVMask;
-        bool                  m_samplertoRenderTargetEnable;
-    public:
-        static char ID;
+  bool isUniform(const llvm::Value *V) const { return m_WI && (m_WI->isUniform(V)); };
 
-    private:
-        CodeGenContext* m_ctx; // Caching codegen context, valid only within runOnFunction().
-        llvm::DominatorTree* DT;
-        llvm::LoopInfo* LI;
-        const llvm::DataLayout* m_DL;
-        WIAnalysis* m_WI;
-        LiveVars* m_LivenessInfo;
-        PositionDepAnalysis* m_PosDep;
-        llvm::BumpPtrAllocator m_allocator;
-        // The set of boolean values stored as predicates of a single element.
-        // Otherwise, they are expanded to the SIMD size.
-        llvm::DenseSet<const llvm::Value*> UniformBools;
+  bool supportsLSCImmediateGlobalBaseOffset();
 
-        // Find bool values that will be emitted as uniform variables.
-        // Otherwise they will be expanded to the SIMD size, by default.
-        void gatherUniformBools(llvm::Value* Val);
-    };
+public:
+  llvm::DenseSet<llvm::Instruction *> m_usedInstructions;
+  bool m_rootIsSubspanUse;
+  llvm::DenseSet<llvm::Value *> m_subSpanUse;
+  llvm::DenseSet<llvm::Value *> m_sampleSource;
+  llvm::DenseSet<llvm::Value *> m_sampleUnderCFsource;
+  llvm::DenseSet<llvm::Value *> m_sampleUnderCFPHIsource;
+  llvm::SmallPtrSet<llvm::Value *, 8> m_forceIsolates;
+  std::map<llvm::BasicBlock *, SBasicBlock *> m_blockMap;
+  SBasicBlock *m_blocks;
+  uint m_numBlocks;
+  llvm::DenseMap<llvm::Instruction *, bool> m_IsSIMDConstExpr;
 
-    //helper
-    bool GetModifier(llvm::Instruction& modifier, e_modifier& mod, llvm::Value*& source);
-    bool GetModifier(llvm::Value& modifier, e_modifier& mod, llvm::Value*& source);
-    bool IsNegate(llvm::BinaryOperator& modifier, llvm::Value*& negateSource);
-    bool IsZero(llvm::Value* v);
-    bool isAbs(llvm::Value* abs, e_modifier& mod, llvm::Value*& source);
-    bool isSat(llvm::Instruction* sat, llvm::Value*& source);
-    bool isOne(llvm::Value* zero);
-    bool isMinOrMax(llvm::Value* inst, llvm::Value*& source0, llvm::Value*& source1, bool& isMin, bool& isUnsigned);
-    bool isCandidateForConstantPool(llvm::Value * val);
-    e_modifier CombineModifier(e_modifier mod1, e_modifier mod2);
+  // Where we put the constant initialization.
+  llvm::MapVector<llvm::Constant *, llvm::BasicBlock *> ConstantPlacement;
 
-    static uint GetNbSources(llvm::Instruction& v)
-    {
-        if (llvm::CallInst * intrin = llvm::dyn_cast<llvm::CallInst>(&v))
-        {
-            return intrin->getNumArgOperands();
-        }
-        return v.getNumOperands();
-    }
+  typedef std::pair<llvm::ExtractValueInst *, llvm::ExtractValueInst *> PairOutputTy;
+  typedef llvm::DenseMap<llvm::Value *, PairOutputTy> PairOutputMapTy;
+  PairOutputMapTy PairOutputMap;
+  typedef llvm::DenseMap<llvm::GenIntrinsicInst *, llvm::Instruction *> WidePairMapTy;
+  WidePairMapTy WidePairMap;
+
+  llvm::Instruction *m_root;
+  Pattern *m_currentPattern;
+
+  CPlatform m_Platform;
+  bool m_AllowContractions;
+  bool m_NeedVMask;
+  bool m_samplertoRenderTargetEnable;
+
+public:
+  static char ID;
+
+private:
+  CodeGenContext *m_ctx; // Caching codegen context, valid only within runOnFunction().
+  llvm::DominatorTree *DT;
+  llvm::PostDominatorTree *PDT;
+  llvm::LoopInfo *LI;
+  const llvm::DataLayout *m_DL;
+  WIAnalysis *m_WI;
+  LiveVars *m_LivenessInfo;
+  PositionDepAnalysis *m_PosDep;
+  llvm::BumpPtrAllocator m_allocator;
+  // The set of boolean values stored as predicates of a single element.
+  // Otherwise, they are expanded to the SIMD size.
+  llvm::DenseSet<const llvm::Value *> UniformBools;
+  llvm::DenseMap<const llvm::BinaryOperator *, bool> NecessaryMulCandidates;
+  llvm::DenseMap<llvm::Loop *, llvm::SmallVector<llvm::BasicBlock *, 4>> LoopExitingBlocksCache;
+  llvm::DenseMap<const llvm::Constant *, unsigned> VectorConstantUseCounts;
+  unsigned getVectorConstantUseCount(const llvm::Function &F, const llvm::Constant *C);
+
+  // Find bool values that will be emitted as uniform variables.
+  // Otherwise they will be expanded to the SIMD size, by default.
+  void gatherUniformBools(llvm::Value *Val);
+
+  // Return true if it is dbg related instruction
+  bool IsDbgInst(llvm::Instruction &inst) const;
+
+  bool CanMatchMad(llvm::BinaryOperator &I) const;
+
+  bool IsMulCandidateForIMad(llvm::BinaryOperator *Mul, llvm::BinaryOperator *I);
+};
+
+// helper
+bool GetModifier(llvm::Instruction &modifier, e_modifier &mod, llvm::Value *&source);
+bool GetModifier(llvm::Value &modifier, e_modifier &mod, llvm::Value *&source);
+bool IsNegate(llvm::Instruction *modifier, llvm::Value *&negateSource);
+bool IsZero(llvm::Value *v);
+bool isAbs(llvm::Value *abs, e_modifier &mod, llvm::Value *&source);
+bool isSat(llvm::Instruction *sat, llvm::Value *&source, bool &isUnsigned);
+bool isOne(llvm::Value *zero);
+bool isMinOrMax(llvm::Value *inst, llvm::Value *&source0, llvm::Value *&source1, bool &isMin, bool &isUnsigned);
+bool isMax(llvm::Value *max, llvm::Value *&source0, llvm::Value *&source1);
+bool isMin(llvm::Value *min, llvm::Value *&source0, llvm::Value *&source1);
+bool isCandidateForConstantPool(llvm::Value *val);
+e_modifier CombineModifier(e_modifier mod1, e_modifier mod2);
 
 } // namespace IGC

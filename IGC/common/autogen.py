@@ -1,236 +1,252 @@
-#!/usr/bin/env python
-
-#===================== begin_copyright_notice ==================================
-
-#Copyright (c) 2017 Intel Corporation
-
-#Permission is hereby granted, free of charge, to any person obtaining a
-#copy of this software and associated documentation files (the
-#"Software"), to deal in the Software without restriction, including
-#without limitation the rights to use, copy, modify, merge, publish,
-#distribute, sublicense, and/or sell copies of the Software, and to
-#permit persons to whom the Software is furnished to do so, subject to
-#the following conditions:
-
-#The above copyright notice and this permission notice shall be included
-#in all copies or substantial portions of the Software.
-
-#THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-#OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-#MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-#IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-#CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-#TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-#SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-#======================= end_copyright_notice ==================================
+# ========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2017-2023 Intel Corporation
+#
+# SPDX-License-Identifier: MIT
+#
+# =========================== end_copyright_notice =============================
 
 import os
 import sys
 import errno
+import re
+from typing import List, Tuple, TextIO, Callable, Generator
 
-# usage: autogen.py <path_to_MDFrameWork.h> <path_to_MDNodeFuncs.gen>
-__MDFrameWorkFile__ = sys.argv[1]
-__genFile__         = sys.argv[2]
+class DeclHeader:
+    # line contains the entire string of the line the decl was found on
+    line: str
+    # declName is just the identifier name
+    declName: str
+    # declName is just the identifier name
+    namespace: str
+    # fields contains a list of all the names of the fields in the structure
+    fields: List[str]
 
-__genDir__ = os.path.dirname(__genFile__)
-if not os.path.exists(__genDir__):
-    try:
-        os.makedirs(__genDir__)
-    except OSError as err:
-        # In case of a race to create this directory...
-        if err.errno != errno.EEXIST:
-            raise
+    def __init__(self, line: str, namespace: str, declName: str, fields: List[str]):
+        self.line      = line
+        self.namespace = namespace
+        self.declName  = declName
+        self.fields    = fields
 
-output = open(__genFile__, 'w')
-inputFile = open(__MDFrameWorkFile__, 'r')
+enumNames: List[DeclHeader] = []
+structureNames: List[DeclHeader] = []
 
-enumNames = []
-structureNames = []
-structDataMembers = []
+def parseCmdArgs() -> Tuple[str, str]:
+    if (len(sys.argv) != 3):
+        sys.exit("usage: autogen.py <path_to_MDFrameWork.h> <path_to_MDNodeFuncs.gen>")
 
-with inputFile as file:
-    insideIGCNameSpace = False
-    for line in file:
-        line = line.split("//")[0]
-        if line.find("namespace IGC") != -1:
-            line = line.split("//")[0]
-            while line.find("{") == -1:
-                line = next(file, None)
-            insideIGCNameSpace = True
-        if insideIGCNameSpace:
-            line = line.split("//")[0]
-            if line.find("struct") != -1:
-                words = line.split()
-                structureNames.append(words[1])
-                while line.find("};") == -1:
-                    line = next(file, None)
-                    line = line.split("//")[0]
-                line = next(file, None)
-            if line.find("enum") != -1:
-                words = line.split()
-                enumNames.append(words[1])
-                while line.find("};") == -1:
-                    line = next(file, None)
-                    line = line.split("//")[0]
-                line = next(file, None)
-                line = line.split("//")[0]
-            if line.find("};") != -1:
-                insideIGCNameSpace = False
+    __MDFrameWorkFile__ = sys.argv[1]
+    __genFile__         = sys.argv[2]
 
-def skipLine(line):
-    return False
+    if not os.path.isfile(__MDFrameWorkFile__):
+        sys.exit(f"Could not find the file {__MDFrameWorkFile__}")
 
-def storeVars(line):
-    vars = line.split()
-    for i in range(1, len(vars)):
-        res = vars[i].split(",")
-        for j in range(0, len(res)):
-            if(res[j] != '' and res[j]!= ';' and res[j].find("ModuleMetaData") == -1 and res[j].find("FunctionMetaData") == -1):
-                if(i != len(vars)-1):
-                    structDataMembers.append(res[j] + ';')
-                else:
-                    if(j != len(res)-1):
-                        structDataMembers.append(res[j] + ";")
-                    else:
-                        structDataMembers.append(res[j])
+    __genDir__ = os.path.dirname(__genFile__)
+    if not os.path.exists(__genDir__):
+        try:
+            os.makedirs(__genDir__)
+        except OSError as err:
+            if err.errno != errno.EEXIST:
+                sys.exit(f"Failed to create the directory {__genDir__}")
 
+    return __MDFrameWorkFile__ , __genFile__
 
-def extractVars(line):
-    vars = line.split()
-    if(line.find("std::vector") != -1 or line.find("std::map") != -1 or line.find("std::array") != -1):
-        structDataMembers.append(vars[len(vars)-1])
+def extractStructField(line: str, declHeader: DeclHeader):
+    if line.strip() == '':
         return
-    if line.find("=") != -1:
-        structDataMembers.append(vars[vars.index("=")-1]+";")
-    elif(line.find(",")) == -1:
-        if len(vars) == 2:
-            structDataMembers.append(vars[1])
-        else:
-            if(len(vars) == 3):
-                structDataMembers.append(vars[len(vars)-1])
-    else:
-        storeVars(line)
-
-def extractEnumVal(line):
     vars = line.split()
-    if (len(vars) == 0) or (line.find("{") != -1):
+    if "=" in line:
+        declHeader.fields.append(vars[vars.index("=") - 1] + ";")
+    else:
+        declHeader.fields.append(vars[-1])
+
+def extractEnumVal(line: str, declHeader: DeclHeader):
+    vars = line.split()
+    if len(vars) == 0 or "{" in line:
         return
 
     val = vars[0]
     if val[-1] == ',':
         val = val[:-1]
 
-    structDataMembers.append(val)
+    declHeader.fields.append(val)
 
-def printCalls(structName):
-    output.write("    Metadata* v[] = \n")
-    output.write("    { \n")
-    output.write("        MDString::get(module->getContext(), name),\n")
-    for item in structDataMembers:
-        item = item[:-1]
-        p =  '"{}"'.format(item)
-        output.write("        CreateNode(" + structName + "Var" + "." + item + ", module, "+ p + "),\n")
-    output.write("    };\n")
-    output.write("    MDNode* node = MDNode::get(module->getContext(), v);\n")
-    output.write("    return node;\n")
+def lines(s: str) -> Generator[str, None, None]:
+    for line in s.split('\n'):
+        yield line
 
-
-def printEnumCalls(EnumName):
-    output.write("    StringRef enumName;\n")
-    output.write("    switch("+ EnumName+ "Var)\n")
-    output.write("    {\n")
-    for item in structDataMembers:
-        output.write("        case IGC::"+ item + ":\n"  )
-        output.write("            enumName = \"" + item + "\";\n" )
-        output.write("            break;\n" )
-    output.write("    }\n")
-    output.write("    Metadata* v[] = \n")
-    output.write("    { \n")
-    output.write("        MDString::get(module->getContext(), name),\n")
-    output.write("        MDString::get(module->getContext(), enumName),\n")
-    output.write("    };\n")
-    output.write("    MDNode* node = MDNode::get(module->getContext(), v);\n")
-    output.write("    return node;\n")
-
-
-def printReadCalls(structName):
-     for item in structDataMembers:
-        item = item[:-1]
-        p =  '"{}"'.format(item)
-        output.write("    readNode(" + structName + "Var" + "." + item + ", node ," + p + ");\n")
-
-def printEnumReadCalls(enumName):
-    output.write("    StringRef s = cast<MDString>(node->getOperand(1))->getString();\n")
-    output.write("    "+ enumName + "Var = StringSwitch<IGC::" + enumName + ">(s)\n")
-    for item in structDataMembers:
-        output.write("        .Case(\""+ item + "\", IGC::"+ item + ")\n")
-    output.write("        .Default((IGC::" + enumName + ")(0));\n")
-
-def emitCodeBlock(names, declType, fmtFn, extractFn, printFn):
-    for item in names:
-        foundStruct = False
-        insideStruct = False
-        findStructDecl = "{} {}".format(declType, item)
-        inputFile = open(__MDFrameWorkFile__, 'r')
-        with inputFile as file:
-            for line in file:
+def parseHeader(fileContents: str):
+    namespace = ""
+    pcount = 0
+    file = lines(fileContents)
+    for line in file:
+        line = line.split("//")[0]
+        if "namespace" in line:
+            words = line.split()
+            while "{" not in line:
+                line = next(file, None)
+                if line is None:
+                    sys.exit('missing opening brace!')
+            namespace = words[1] if len(words) > 1 else ""
+            pcount += 1
+        blockType = re.search("struct|enum", line)
+        if blockType:
+            words = line.split()
+            idx = 2 if blockType[0] == 'enum' and ('class' in words or 'struct' in words) else 1
+            foundDecl = DeclHeader(line, namespace, words[idx], [])
+            opcount = pcount
+            namesList = structureNames
+            extractFunc = extractStructField
+            if blockType[0] == 'enum':
+                namesList = enumNames
+                extractFunc = extractEnumVal
+            while True:
+                line = next(file, None)
+                if line is None:
+                    sys.exit(f"EOF reached with unclosed enum or struct, check formatting")
                 line = line.split("//")[0]
-                if line.find(findStructDecl) != -1:
-                    foundStruct = True
-                    output.write(fmtFn(item))
-                    output.write("{\n")
-                if foundStruct:
-                    line = line.split("//")[0]
-                    while line.find("{") == -1:
-                        line = next(file, None)
-                        line = line.split("//")[0]
-                    insideStruct = True
-                if insideStruct:
-                    line = line.split("//")[0]
-                    if line.find("};") != -1:
-                        inputFile.close()
-                        continue
-                    else:
-                        if not skipLine(line):
-                            line = line.split("//")[0]
-                            while line.find("};") == -1:
-                                extractFn(line)
-                                line = next(file, None)
-                                while skipLine(line):
-                                    line = next(file, None)
-                                line = line.split("//")[0]
-                            printFn(item)
-                            del structDataMembers[:]
-                            foundStruct = False
-                            insideStruct = False
-        output.write("}\n\n")
+                pcount += line.count("{") - line.count("}")
+                if pcount <= opcount:
+                    break
+                extractFunc(re.sub("{|}","", line), foundDecl)
+            assert pcount == opcount, f"Unexpected struct/enum ending, check formatting"
+            namesList.append(foundDecl)
+        elif "}" in line and "};" not in line:
+            insideIGCNameSpace = False
+            pcount -= 1
+    assert pcount == 0, f"EOF reached, with unclosed namespace, check formatting"
 
-def emitEnumCreateNode():
-    def fmtFn(item):
-        return "MDNode* CreateNode(IGC::" + item + " " + item + "Var" +", Module* module, StringRef name)\n"
-    emitCodeBlock(enumNames, "enum", fmtFn, extractEnumVal, printEnumCalls)
+def stripBlockComments(text: str) -> str:
+    return re.sub(r'/\*(.|\s)*?\*/', '', text)
 
-def emitStructCreateNode():
-    def fmtFn(item):
-        return "MDNode* CreateNode(const IGC::" + item + "& " + item + "Var" +", Module* module, StringRef name)\n"
-    emitCodeBlock(structureNames, "struct", fmtFn, extractVars, printCalls)
+def expandIncludes(fileName: str) -> str:
+    try:
+        file = open(fileName, 'r')
+    except:
+        sys.exit(f"Failed to open the file {fileName}")
 
-def emitEnumReadNode():
-    def fmtFn(item):
-        return "void readNode( IGC::" + item + " &" + item + "Var," + " MDNode* node)\n"
-    emitCodeBlock(enumNames, "enum", fmtFn, extractEnumVal, printEnumReadCalls)
+    text = file.read()
+    while True:
+        # look for includes of the form: #include "myinclude.h" // ^MDFramework^
+        includes: List[Tuple[str, str]] = []
+        for m in re.finditer(r'#include\s+"(\S+)"\s*//\s*\^MDFramework\^:\s*(\S+)', text):
+            include_file = os.path.basename(m.group(1))
+            relative_path = m.group(2)
+            parent_dir = os.path.dirname(fileName)
+            include_file_path = os.path.normpath(
+                os.path.join(parent_dir, relative_path, include_file))
+            includes.append((m.group(0), include_file_path))
 
-def emitStructReadNode():
-    def fmtFn(item):
-        return "void readNode( IGC::" + item + " &" + item + "Var," + " MDNode* node)\n"
-    emitCodeBlock(structureNames, "struct", fmtFn, extractVars, printReadCalls)
+        if len(includes) == 0:
+            break
 
-def genCode():
-    emitEnumCreateNode()
-    emitStructCreateNode()
-    emitEnumReadNode()
-    emitStructReadNode()
+        for (include_string, include_path) in includes:
+            try:
+                file = open(include_path, 'r')
+            except:
+                sys.exit(f"Failed to open the file {include_path}")
+            include_contents = file.read()
+            text = text.replace(include_string, include_contents)
 
-genCode()
+    return text
+
+def printStructCalls(structDecl: DeclHeader, outputFile: TextIO):
+    outputFile.write("    Metadata* v[] = \n")
+    outputFile.write("    { \n")
+    outputFile.write("        MDString::get(module->getContext(), name),\n")
+    for item in structDecl.fields:
+        item = item[:-1]
+        outputFile.write(f"        CreateNode({structDecl.declName}Var.{item}, module, ")
+        outputFile.write(f'"{item}"')
+        outputFile.write("),\n")
+    outputFile.write("    };\n")
+    outputFile.write("    return MDNode::get(module->getContext(), v);\n")
+
+def printEnumCalls(enumDecl: DeclHeader, outputFile: TextIO):
+    outputFile.write("    StringRef enumName;\n")
+    outputFile.write(f"    switch({enumDecl.declName}Var)\n")
+    outputFile.write("    {\n")
+    for item in enumDecl.fields:
+        outputFile.write(f"        case {enumDecl.namespace}::{enumDecl.declName}::{item}:\n")
+        outputFile.write("            enumName = ")
+        outputFile.write(f'"{item}"')
+        outputFile.write(";\n")
+        outputFile.write("            break;\n" )
+    outputFile.write("    }\n")
+    outputFile.write("    Metadata* v[] = \n")
+    outputFile.write("    { \n")
+    outputFile.write("        MDString::get(module->getContext(), name),\n")
+    outputFile.write("        MDString::get(module->getContext(), enumName),\n")
+    outputFile.write("    };\n")
+    outputFile.write("    return MDNode::get(module->getContext(), v);\n")
+
+def printStructReadCalls(structDecl: DeclHeader, outputFile: TextIO):
+     for item in structDecl.fields:
+        item = item[:-1]
+        outputFile.write(f"    readNode({structDecl.declName}Var.{item}, node, ")
+        outputFile.write(f'"{item}"')
+        outputFile.write(");\n")
+
+def printEnumReadCalls(enumDecl: DeclHeader, outputFile: TextIO):
+    outputFile.write("    StringRef s = cast<MDString>(node->getOperand(1))->getString();\n")
+
+    first = True
+    for item in enumDecl.fields:
+        outputFile.write(f'    {"" if first else "else "}if(s.compare(')
+        outputFile.write(f'"{item}"')
+        outputFile.write(") == 0)\n")
+        outputFile.write("    {\n")
+        outputFile.write(f"        {enumDecl.declName}Var = {enumDecl.namespace}::{enumDecl.declName}::{item};\n")
+        outputFile.write("    }\n")
+        first = False
+
+    outputFile.write("    else\n")
+    outputFile.write("    {\n")
+    outputFile.write(f"        {enumDecl.declName}Var = ({enumDecl.namespace}::{enumDecl.declName})(0);\n")
+    outputFile.write("    }\n")
+
+
+def emitCodeBlock(names: List[DeclHeader], fmtFn: Callable[[str, str], str], printFn: Callable[[DeclHeader, TextIO], None], outputFile: TextIO):
+    for item in names:
+        outputFile.write(fmtFn(item.namespace, item.declName))
+        outputFile.write("{\n")
+        printFn(item, outputFile)
+        outputFile.write("}\n\n")
+
+def emitEnumCreateNode(outputFile: TextIO):
+    def fmtFn(namespace:str, item: str):
+        return f"MDNode* CreateNode({namespace}::{item} {item}Var, Module* module, StringRef name)\n"
+    emitCodeBlock(enumNames, fmtFn, printEnumCalls, outputFile)
+
+def emitStructCreateNode(outputFile: TextIO):
+    def fmtFn(namespace:str, item: str):
+        return f"MDNode* CreateNode(const {namespace}::{item}& {item}Var, Module* module, StringRef name)\n"
+    emitCodeBlock(structureNames, fmtFn, printStructCalls, outputFile)
+
+def emitEnumReadNode(outputFile: TextIO):
+    def fmtFn(namespace:str, item: str):
+        return f"void readNode({namespace}::{item}& {item}Var, MDNode* node)\n"
+    emitCodeBlock(enumNames, fmtFn, printEnumReadCalls, outputFile)
+
+def emitStructReadNode(outputFile: TextIO):
+    def fmtFn(namespace:str, item: str):
+        return f"void readNode({namespace}::{item}& {item}Var, MDNode* node)\n"
+    emitCodeBlock(structureNames, fmtFn, printStructReadCalls, outputFile)
+
+def genCode(fileName: str):
+    try:
+        outputFile = open(fileName, 'w')
+    except:
+        sys.exit(f"Failed to open the file {fileName}")
+
+    emitEnumCreateNode(outputFile)
+    emitStructCreateNode(outputFile)
+    emitEnumReadNode(outputFile)
+    emitStructReadNode(outputFile)
+
+if __name__ == '__main__':
+    __MDFrameWorkFile__ , __genFile__ = parseCmdArgs()
+    expansion = expandIncludes(__MDFrameWorkFile__)
+    expansion = stripBlockComments(expansion)
+    parseHeader(expansion)
+    genCode(__genFile__)

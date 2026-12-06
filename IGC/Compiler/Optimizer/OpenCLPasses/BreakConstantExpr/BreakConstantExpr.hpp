@@ -1,100 +1,112 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
 #pragma once
 
 #include "Compiler/CodeGenContextWrapper.hpp"
 
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/Pass.h>
+#include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
 
-namespace llvm
-{
-    class Constant;
-    class ConstantExpr;
-    class ConstantVector;
-    class Instruction;
-}
+namespace llvm {
+class Constant;
+class ConstantExpr;
+class ConstantVector;
+class Instruction;
+class ConstantStruct;
+} // namespace llvm
 
-namespace IGC
-{
-    /// @brief  This pass breaks constant expressions appearing
-    ///         in instructions into instruction sequences.
-    class BreakConstantExpr : public llvm::FunctionPass
-    {
-    public:
-        // Pass identification, replacement for typeid
-        static char ID;
+namespace IGC {
+/// @brief  This pass breaks constant expressions appearing
+///         in instructions into instruction sequences.
+// Shared implementation. Holds the logic and is used by both the legacy and the
+// new-pass-manager wrappers below; it is not itself an llvm::Pass.
+class BreakConstantExpr {
+public:
+  BreakConstantExpr() {}
+  ~BreakConstantExpr() {}
 
-        /// @brief  Constructor
-        BreakConstantExpr();
+  /// @brief  Provides name of pass
+  static llvm::StringRef getPassName() { return "BreakConstantExprPass"; }
 
-        /// @brief  Destructor
-        ~BreakConstantExpr() {}
+  /// @brief  Main entry point.
+  /// @param  F The destination function.
+  bool run(llvm::Function &F);
 
-        /// @brief  Provides name of pass
-        virtual llvm::StringRef getPassName() const override
-        {
-            return "BreakConstantExprPass";
-        }
+protected:
+  /// @brief  Recursively break up a constant expression by creating instructions
+  ///         for each sub-expression.
+  ///         The newly created instructions are placed before the user, and
+  ///         replace the constantexprs.
+  /// @param  expr          The expression to break up.
+  /// @param  user          The original user of the expression.
+  void breakExpressions(llvm::ConstantExpr *expr, int operandIndex, llvm::Instruction *user);
 
-        /// @brief  Main entry point.
-        /// @param  F The destination function.
-        virtual bool runOnFunction(llvm::Function& F) override;
+  /// @brief  Recursively break up any constant expressions referenced by the
+  ///         operands of a freshly created instruction.
+  /// @param  newInst       The instruction whose operands to process.
+  void breakNewInstOperands(llvm::Instruction *newInst);
 
-        virtual void getAnalysisUsage(llvm::AnalysisUsage& AU) const override
-        {
-            AU.setPreservesCFG();
-        }
+  /// @brief  Break up constant expressions in a ConstantVector elements by creating instructions
+  ///         for each sub-expression.
+  ///         The newly created instructions are placed before the user, and replace all constant
+  ///         expressions and the constant vector.
+  /// @param  cvec          Constant vector with expressions to break up.
+  /// @param  operandIndex  Index of the constant vector operand in the parent instruction
+  /// @param  user          The original user of the expression.
+  bool breakExpressionsInVector(llvm::ConstantVector *cvec, int operandIndex, llvm::Instruction *user);
 
-    protected:
-        /// @brief  Recursively break up a constant expression by creating instructions
-        ///         for each sub-expression.
-        ///         The newly created instructions are placed before the user, and
-        ///         replace the constantexprs.
-        /// @param  expr          The expression to break up.
-        /// @param  user          The original user of the expression.
-        void breakExpressions(llvm::ConstantExpr* expr, int operandIndex, llvm::Instruction* user);
+  /// @brief  Break up constant structure by creating a non constant
+  ///         structure and replacing all its constant operands by instructions.
+  /// @param  cs            Constant structure to break up
+  /// @param  operandIndex  Index of the constant vector operand in the parent instruction
+  /// @param  user          The original user of the expression.
+  bool breakConstantStruct(llvm::ConstantStruct *cs, int operandIndex, llvm::Instruction *user);
 
-        /// @brief  Break up constant expressions in a ConstantVector elements by creating instructions
-        ///         for each sub-expression.
-        ///         The newly created instructions are placed before the user, and replace all constant
-        ///         expressions and the constant vector.
-        /// @param  cvec          Constant vector with expressions to break up.
-        /// @param  operandIndex  Index of the constant vector operand in the parent instruction
-        /// @param  user          The original user of the expression.
-        bool breakExpressionsInVector(llvm::ConstantVector* cvec, int operandIndex, llvm::Instruction* user);
+  /// @brief  Replaces input constant expression or constant vector with a new instruction.
+  /// @param  exprOrVec     Constant vector or expressions to replace.
+  /// @param  newInst       Instruction to replace the constant with
+  /// @param  operandIndex  Index of the constant vector operand in the parent instruction
+  /// @param  user          The original user of the expression.
+  void replaceConstantWith(llvm::Constant *exprOrVec, llvm::Instruction *newInst, int operandIndex,
+                           llvm::Instruction *user);
 
+private:
+  bool hasConstantExpr(llvm::ConstantVector *cvec) const;
+  bool hasConstantExpr(llvm::ConstantStruct *cstruct) const;
+};
 
-        /// @brief  Replaces input constant expression or constant vector with a new instruction.
-        /// @param  exprOrVec     Constant vector or expressions to replace.
-        /// @param  newInst       Instruction to replace the constant with
-        /// @param  operandIndex  Index of the constant vector operand in the parent instruction
-        /// @param  user          The original user of the expression.
-        void replaceConstantWith(llvm::Constant* exprOrVec, llvm::Instruction* newInst, int operandIndex, llvm::Instruction* user);
-    };
+// Legacy Pass Manager wrapper.
+class BreakConstantExprLPM : public llvm::FunctionPass {
+public:
+  static char ID;
+
+  BreakConstantExprLPM();
+  ~BreakConstantExprLPM() {}
+
+  llvm::StringRef getPassName() const override { return BreakConstantExpr::getPassName(); }
+
+  bool runOnFunction(llvm::Function &F) override { return BreakConstantExpr().run(F); }
+
+  void getAnalysisUsage(llvm::AnalysisUsage &AU) const override { AU.setPreservesCFG(); }
+};
+
+#if LLVM_VERSION_MAJOR >= 16
+// New Pass Manager wrapper. name() returns the legacy pass argument so that
+// PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
+class BreakConstantExprNPM : public llvm::PassInfoMixin<BreakConstantExprNPM> {
+public:
+  llvm::PreservedAnalyses run(llvm::Function &F, llvm::FunctionAnalysisManager &AM);
+  static llvm::StringRef name() { return "igc-break-const-expr"; }
+  static bool isRequired() { return true; }
+};
+#endif // LLVM_VERSION_MAJOR >= 16
 
 } // namespace IGC

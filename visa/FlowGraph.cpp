@@ -1,402 +1,487 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2025 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
 
 #include "FlowGraph.h"
-#include <unordered_set>
-#include <unordered_map>
-#include <string>
-#include <set>
-#include <iostream>
-#include <sstream>
-#include <fstream>
-#include <functional>
-#include <algorithm>
 #include "BuildIR.h"
-#include "Option.h"
-#include "stdlib.h"
-#include "queue"
-#include "BitSet.h"
-#include "PhyRegUsage.h"
-#include "visa_wa.h"
 #include "CFGStructurizer.h"
 #include "DebugInfo.h"
-#include <random>
+#include "G4_Kernel.hpp"
+#include "Option.h"
+#include "visa_wa.h"
+
+#include <algorithm>
 #include <chrono>
+#include <cstdlib>
+#include <iostream>
+#include <iterator>
+#include <random>
+#include <unordered_set>
 
-#include "BinaryEncodingIGA.h"
-#include "iga/IGALibrary/api/iga.h"
-#include "iga/IGALibrary/api/iga.hpp"
-#include "iga/IGALibrary/api/igaEncoderWrapper.hpp"
-
-#if defined(WIN32)
-#define CDECLATTRIBUTE __cdecl
-#elif __GNUC__
-#ifdef __x86_64__
-#define CDECLATTRIBUTE
-#else
-#define CDECLATTRIBUTE                 __attribute__((__cdecl__))
-#endif
-#endif
-
-
-using namespace std;
 using namespace vISA;
 
-static _THREAD const char* prevFilename;
-static _THREAD int prevSrcLineNo;
+//
+// Helper class for processGoto to merge join's execution masks.
+// For example,
+//    (p1) goto (8|M8) label
+//         ....
+//    (p2) goto (4|M4) label
+//         ....
+//    label:
+//         join (16|M0)
+// Merge( (8|M8) and (4|M4)) will be (16|M0)!
+//
+// Normally, we don't see this kind of code. (Visa will generate macro sequence
+// like the following.) If it happens, we have to match join's execMask to all
+// of its gotos. we do so by tracking excution mask (execSize + mask offset).
+//
+//        (p) goto (8|M8) L
+//        ......
+//        L:
+//            join (8|M8)            // M8, not M0
+//
+class ExecMaskInfo {
+  uint8_t ExecSize;   // 1|2|4|8|16|32
+  uint8_t MaskOffset; // 0|4|8|12|16|20|24|28
 
-bool G4_BB::isSuccBB(G4_BB* succ)
-{
-    for (std::list<G4_BB*>::iterator it = Succs.begin(), bbEnd = Succs.end(); it != bbEnd; ++it)
-    {
-        if ((*it) == succ)  return true;
+  void mergeEM(ExecMaskInfo &aEM) {
+    // The new execMask should cover at least [left, right)
+    const uint32_t left = std::min(MaskOffset, aEM.getMaskOffset());
+    const uint32_t right = std::max(MaskOffset + ExecSize,
+                                    aEM.getMaskOffset() + aEM.getExecSize());
+    // Divide 32 channels into 8 quarters
+    uint32_t lowQuarter = left / 4;
+    uint32_t highQuarter = (right - 1) / 4;
+    if (lowQuarter < 4 && highQuarter >= 4) {
+      // (32, M0)
+      ExecSize = 32;
+      MaskOffset = 0;
+    } else if (lowQuarter < 2 && highQuarter >= 2) {
+      // (16, M0|M16)
+      ExecSize = 16;
+      MaskOffset = 0;
+    } else if (lowQuarter < 6 && highQuarter >= 6) {
+      // (16, M16)
+      ExecSize = 16;
+      MaskOffset = 16;
     }
+    // at this time, the range resides in one of [Q0,Q1], [Q2,Q3], [Q4,Q5], and
+    // [Q6,Q7].
+    else {
+      // (4|8, ...)
+      ExecSize = (lowQuarter != highQuarter ? 8 : 4);
+      MaskOffset = left;
+    }
+  }
+
+public:
+  ExecMaskInfo() : ExecSize(0), MaskOffset(0){};
+  ExecMaskInfo(uint8_t aE, uint8_t aM) : ExecSize(aE), MaskOffset(aM) {}
+
+  uint8_t getExecSize() const { return ExecSize; }
+  uint8_t getMaskOffset() const { return MaskOffset; }
+
+  void mergeExecMask(G4_ExecSize aExSize, uint8_t aMaskOffset) {
+    ExecMaskInfo anotherEM{aExSize, aMaskOffset};
+    mergeEM(anotherEM);
+  }
+};
+
+void GlobalOpndHashTable::HashNode::insert(uint16_t newLB, uint16_t newRB) {
+  // check if the newLB/RB either subsumes or can be subsumed by an existing
+  // bound ToDo: consider merging bound as well
+  for (uint32_t &bound : bounds) {
+    uint16_t nodeLB = getLB(bound);
+    uint16_t nodeRB = getRB(bound);
+    if (newLB >= nodeLB && newRB <= nodeRB) {
+      return;
+    } else if (newLB <= nodeLB && newRB >= nodeRB) {
+      bound = packBound(newLB, newRB);
+      return;
+    }
+  }
+  bounds.push_back(packBound(newLB, newRB));
+}
+
+bool GlobalOpndHashTable::HashNode::isInNode(uint16_t lb, uint16_t rb) const {
+  for (uint32_t bound : bounds) {
+    uint16_t nodeLB = getLB(bound);
+    uint16_t nodeRB = getRB(bound);
+    if (lb <= nodeLB && rb >= nodeLB) {
+      return true;
+    } else if (lb > nodeLB && lb <= nodeRB) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void GlobalOpndHashTable::clearHashTable() {
+  for (auto &iter : globalVars) {
+    iter.second->~HashNode();
+  }
+  globalVars.clear();
+  globalOpnds.clear();
+}
+
+// all of the operand in this table are srcRegion
+void GlobalOpndHashTable::addGlobalOpnd(G4_Operand *opnd) {
+  G4_Declare *topDcl = opnd->getTopDcl();
+
+  if (topDcl) {
+    // global operands must have a declare
+    auto entry = globalVars.find(topDcl);
+    if (entry != globalVars.end()) {
+      entry->second->insert((uint16_t)opnd->getLeftBound(),
+                            (uint16_t)opnd->getRightBound());
+    } else {
+      HashNode *node = new (mem)
+          HashNode((uint16_t)opnd->getLeftBound(),
+                   (uint16_t)opnd->getRightBound(), private_arena_allocator);
+      globalVars[topDcl] = node;
+    }
+    globalOpnds.push_back(opnd);
+  }
+}
+
+// if def overlaps with any operand in this table, it is treated as global
+bool GlobalOpndHashTable::isOpndGlobal(G4_Operand *opnd) const {
+  G4_Declare *dcl = opnd->getTopDcl();
+  if (dcl == NULL) {
     return false;
-}
-
-void G4_BB::removePredEdge(G4_BB* pred)
-{
-    for (std::list<G4_BB*>::iterator it = Preds.begin(), bbEnd = Preds.end(); it != bbEnd; ++it)
-    {
-        if (*it != pred) continue;
-        // found
-        Preds.erase(it);
-        return;
+  } else if (dcl->getAddressed() || dcl->isAddrSpillFill() ||
+             dcl->isForceGlobal()) {
+    // Conservatively assume that all address taken
+    // virtual registers are global
+    return true;
+  } else {
+    auto entry = globalVars.find(dcl);
+    if (entry == globalVars.end()) {
+      return false;
     }
-    MUST_BE_TRUE(false, ERROR_FLOWGRAPH); // edge is not found
+    HashNode *node = entry->second;
+    return node->isInNode((uint16_t)opnd->getLeftBound(),
+                          (uint16_t)opnd->getRightBound());
+  }
 }
 
-void G4_BB::removeSuccEdge(G4_BB* succ)
-{
-    for (std::list<G4_BB*>::iterator it = Succs.begin(), bbEnd = Succs.end(); it != bbEnd; ++it)
-    {
-        if (*it != succ) continue;
-        // found
-        Succs.erase(it);
-        return;
-    }
-    MUST_BE_TRUE(false, ERROR_FLOWGRAPH); // edge is not found
-}
-
-//
-// find the fall-through BB of the current block.
-// if the last inst is a unconditional jump, then the target is not considered a fall-through BB
-// NOTE: Pay attention this function is only works after the handleReturn() duo the the conditional CALL
-//
-G4_BB* G4_BB::fallThroughBB()
-{
-    G4_INST* last = (!instList.empty()) ? instList.back() : NULL;
-
-    if (last != NULL)
-    {
-        if (last->opcode() == G4_goto || last->opcode() == G4_join)
-        {
-            return NULL;
+void GlobalOpndHashTable::dump(std::ostream &os) const {
+  os << "Global variables:\n";
+  for (auto &&entry : globalVars) {
+    G4_Declare *dcl = entry.first;
+    dcl->dump();
+    if ((dcl->getRegFile() & G4_FLAG) == 0) {
+      std::vector<bool> globalElt;
+      globalElt.resize(dcl->getByteSize(), false);
+      auto ranges = entry.second;
+      for (auto bound : ranges->bounds) {
+        uint16_t lb = getLB(bound);
+        uint16_t rb = getRB(bound);
+        for (int i = lb; i <= rb; ++i) {
+          globalElt[i] = true;
         }
-        if (last->isFlowControl())
-        {
-            // if No successor, return NULL;
-            if (Succs.empty())
-            {
-                return NULL;
-            }
-
-            //
-            // Instructions    Predicate-On    Predicate-Off    Num of Succ
-            // Jmpi                Front                None               >=1
-            // CALL             Front                None               >=2     considered the conditional call here
-            // while               Front                Front              2
-            // if, else        Front                Front               2
-            // break, cont      Front                None               1,2
-            // return              Front                None               >=1
-            // do                   Front                Front                1
-            // endif                 Front                Front                1
-            if (last->isCall())
-            {
-                return BBAfterCall();
-            }
-            else if (last->getPredicate() == NULL &&
-                // G4_while considered to fall trhu even without pred, since break jumps to while
-                (last->opcode() == G4_jmpi || last->opcode() == G4_break || last->opcode() == G4_cont || last->isReturn()))
-            {
-                return NULL;
-            }
-            else
-            {
-                return Succs.front();
-            }
+      }
+      bool inRange = false;
+      for (int i = 0, size = (int)globalElt.size(); i < size; ++i) {
+        if (globalElt[i] && !inRange) {
+          // start of new range
+          os << "[" << i << ",";
+          inRange = true;
+        } else if (!globalElt[i] && inRange) {
+          // end of range
+          os << i - 1 << "], ";
+          inRange = false;
         }
+      }
+      if (inRange) {
+        // close last range
+        os << globalElt.size() - 1 << "]";
+      }
     }
-
-    //
-    // process other cases
-    //
-    if (Succs.size() == 0) // exit BB
-        return NULL; // no fall-through BB
-    else
-        return Succs.front();
+    os << "\n";
+  }
+  os << "Instructions with global operands:\n";
+  for (auto opnd : globalOpnds) {
+    if (opnd->getInst()) {
+      opnd->getInst()->print(os);
+    }
+  }
 }
 
-//
-// to check if the last instruction in list is EOT
-//
-bool G4_BB::isLastInstEOT()
-{
-    if (instList.size() == 0)
-    {
-        return false;
-    }
-
-    G4_INST *i = instList.back();
-
-    if (parent->builder->hasSendShootdown())
-    {
-        // due to send shootdown, a predicated send may not actually be an EOT
-        return i->isEOT() && i->getPredicate() == NULL;
-    }
-    else
-    {
-        return i->isEOT();
-    }
+void FlowGraph::setPhysicalLink(G4_BB *pred, G4_BB *succ) {
+  if (pred) {
+    pred->setPhysicalSucc(succ);
+  }
+  if (succ) {
+    succ->setPhysicalPred(pred);
+  }
 }
 
-G4_opcode G4_BB::getLastOpcode() const
-{
-    G4_INST *i = instList.empty() ? nullptr : instList.back();
-    if (i)
-    {
-        return i->opcode();
-    }
-    else
-    {
-        return G4_illegal;
-    }
+BB_LIST_ITER FlowGraph::insert(BB_LIST_ITER iter, G4_BB *bb) {
+  G4_BB *prev = iter != BBs.begin() ? *std::prev(iter) : nullptr;
+  G4_BB *next = iter != BBs.end() ? *iter : nullptr;
+  setPhysicalLink(prev, bb);
+  setPhysicalLink(bb, next);
+  if (prev)
+    updateFuncInfoPredSucc(prev, bb);
+  else {
+    updateFuncInfoPredSucc(bb, next);
+  }
+  markStale();
+  return BBs.insert(iter, bb);
+}
+
+void FlowGraph::erase(BB_LIST_ITER iter) {
+  G4_BB *prev = (iter != BBs.begin()) ? *std::prev(iter) : nullptr;
+  G4_BB *next = (std::next(iter) != BBs.end()) ? *std::next(iter) : nullptr;
+  auto *funcInfo = (*iter)->getFuncInfo();
+  if (funcInfo) {
+    funcInfo->eraseBB(*iter);
+    (*iter)->setFuncInfo(nullptr);
+  }
+  setPhysicalLink(prev, next);
+  BBs.erase(iter);
+  markStale();
+}
+
+void FlowGraph::addPrologBB(G4_BB *BB) {
+  G4_BB *oldEntry = getEntryBB();
+  insert(BBs.begin(), BB);
+  addPredSuccEdges(BB, oldEntry);
+}
+
+void FlowGraph::append(const FlowGraph &otherFG) {
+  markStale();
+
+  for (auto I = otherFG.cbegin(), E = otherFG.cend(); I != E; ++I) {
+    auto bb = *I;
+    BBs.push_back(bb);
+    incrementNumBBs();
+  }
 }
 
 //
 // return label's corresponding BB
 // if label's BB is not yet created, then create one and add map label to BB
 //
-G4_BB* FlowGraph::getLabelBB(Label_BB_Map& map, char const* label)
-{
-    MUST_BE_TRUE(label != NULL, ERROR_INTERNAL_ARGUMENT);
-    std::string label_string = label;
-    if (map.find(label_string) != map.end())
-        return map[label_string];
-    else    // BB does not exist
-    {
-        G4_BB* bb = createNewBB();
-        map[label_string] = bb;             // associate them
-        return bb;
-    }
+G4_BB *FlowGraph::getLabelBB(Label_BB_Map &map, G4_Label *label) {
+  if (map.find(label) != map.end()) {
+    return map[label];
+  } else {
+    G4_BB *bb = createNewBB();
+    map[label] = bb;
+    return bb;
+  }
 }
 
 //
 // first is the first inst of a BB
 //
-G4_BB* FlowGraph::beginBB(Label_BB_Map& map, G4_INST* first)
-{
-    if (first == NULL) return NULL;
-    G4_BB* bb = (first->isLabel()) ? getLabelBB(map, first->getLabelStr()) : createNewBB();
-    BBs.push_back(bb); // append to BBs list
-    return bb;
+G4_BB *FlowGraph::beginBB(Label_BB_Map &map, G4_INST *first) {
+  if (first == NULL)
+    return NULL;
+  G4_INST *labelInst;
+  bool newLabelInst = false;
+  if (first->isLabel()) {
+    labelInst = first;
+  } else {
+    // no label for this BB, create one!
+    G4_Label *label = builder->createLocalBlockLabel();
+    labelInst = createNewLabelInst(label);
+    newLabelInst = true;
+  }
+  G4_BB *bb = getLabelBB(map, labelInst->getLabel());
+  push_back(bb); // append to BBs list
+  if (newLabelInst) {
+    bb->push_front(labelInst);
+  }
+  return bb;
 }
 
-G4_INST* FlowGraph::createNewLabelInst(G4_Label* label, int lineNo, int CISAOff)
-{
-    //srcFileName is NULL
-    return builder->createInternalInst(NULL, G4_label,
-        NULL, false, 1, NULL, label, NULL, 0, lineNo, CISAOff, NULL);
+G4_INST *FlowGraph::createNewLabelInst(G4_Label *label) {
+  // srcFileName is NULL
+  //  TODO: remove this (use createLabelInst)
+  return builder->createInternalInst(NULL, G4_label, NULL, g4::NOSAT, g4::SIMD1,
+                                     NULL, label, NULL, 0);
 }
 
-G4_BB* FlowGraph::createNewBB(bool insertInFG)
-{
-    G4_BB* bb = new (mem)G4_BB(instListAlloc, numBBId, this);
+void FlowGraph::removePredSuccEdges(G4_BB *pred, G4_BB *succ) {
+  vISA_ASSERT(pred != NULL && succ != NULL, ERROR_INTERNAL_ARGUMENT);
 
-    // Increment counter only when new BB is inserted in FlowGraph
-    if (insertInFG)
-        numBBId++;
-
-    if (builder->getOptions()->getTarget() == VISA_3D)
-    {
-        // all 3D bbs are considered to be in SIMD CF since the dispatch mask may
-        // have some channels off.
-        bb->setInSimdFlow(true);
+  BB_LIST_ITER lt = pred->Succs.begin();
+  for (; lt != pred->Succs.end(); ++lt) {
+    if ((*lt) == succ) {
+      pred->Succs.erase(lt);
+      break;
     }
+  }
 
-    BBAllocList.push_back(bb);
-    return bb;
+  lt = succ->Preds.begin();
+  for (; lt != succ->Preds.end(); ++lt) {
+    if ((*lt) == pred) {
+      succ->Preds.erase(lt);
+      break;
+    }
+  }
+
+  markStale();
+}
+
+G4_BB *FlowGraph::createNewBB(bool insertInFG) {
+  G4_BB *bb = new (mem) G4_BB(instListAlloc, numBBId, this);
+
+  // Increment counter only when new BB is inserted in FlowGraph
+  if (insertInFG)
+    numBBId++;
+
+  BBAllocList.push_back(bb);
+  return bb;
+}
+
+G4_BB *FlowGraph::createNewBBWithLabel(const char *LabelSuffix) {
+  G4_BB *newBB = createNewBB(true);
+  G4_Label *lbl = LabelSuffix != nullptr
+                      ? builder->createLocalBlockLabel(LabelSuffix)
+                      : builder->createLocalBlockLabel();
+  G4_INST *inst = createNewLabelInst(lbl);
+  newBB->push_back(inst);
+  return newBB;
 }
 
 static int globalCount = 1;
-int64_t FlowGraph::insertDummyUUIDMov()
-{
-    // Here when -addKernelId is passed
-    if (builder->getIsKernel())
-    {
-        // Add mov inst as first instruction in kernel. This
-        // has to be *first* instruction in the kernel so debugger
-        // can detect the pattern.
-        //
-        // 32-bit random number is generated and set as src0 operand.
-        // Earlier nop was being generated with 64-bit UUID overloading
-        // MBZ bits and this turned out to be a problem for the
-        // debugger (random clobbering of r0).
 
-        for (auto bb : BBs)
-        {
-            uint32_t seed = (uint32_t)std::chrono::high_resolution_clock::now().time_since_epoch().count();
-            std::mt19937 mt_rand(seed * globalCount);
-            globalCount++;
+int64_t FlowGraph::insertDummyUUIDMov() {
+  // Here when -addKernelId is passed
+  if (builder->getIsKernel()) {
+    // Add mov inst as first instruction in kernel. This
+    // has to be *first* instruction in the kernel so debugger
+    // can detect the pattern.
+    //
+    // 32-bit random number is generated and set as src0 operand.
+    // Earlier nop was being generated with 64-bit UUID overloading
+    // MBZ bits and this turned out to be a problem for the
+    // debugger (random clobbering of r0).
 
-            G4_DstRegRegion* nullDst = builder->createNullDst(Type_UD);
-            int64_t uuID = (int64_t)mt_rand();
-            G4_Operand* randImm = (G4_Operand*)builder->createImm(uuID, Type_UD);
-            G4_INST* movInst = builder->createMov(1, nullDst, randImm, InstOpt_NoOpt, false);
+    for (auto bb : BBs) {
+      uint32_t seed = (uint32_t)std::chrono::high_resolution_clock::now()
+                          .time_since_epoch()
+                          .count();
+      std::mt19937 mt_rand(seed * globalCount);
+      globalCount++;
 
-            auto instItEnd = bb->end();
-            for (auto it = bb->begin();
-                it != instItEnd;
-                it++)
-            {
-                if ((*it)->isLabel())
-                {
-                    bb->insert(++it, movInst);
-                    return uuID;
-                }
+      G4_DstRegRegion *nullDst = builder->createNullDst(Type_UD);
+      int64_t uuID = (int64_t)mt_rand();
+      G4_Operand *randImm = (G4_Operand *)builder->createImm(uuID, Type_UD);
+      G4_INST *movInst =
+          builder->createMov(g4::SIMD1, nullDst, randImm, InstOpt_NoOpt, false);
 
-                bb->push_front(movInst);
-                return uuID;
-            }
-        }
+      auto instItEnd = bb->end();
+      auto it = bb->begin();
+
+      if (it != instItEnd) {
+          if ((*it)->isLabel()) {
+              bb->insertBefore(++it, movInst);
+              return uuID;
+          }
+
+          bb->push_front(movInst);
+          return uuID;
+      }
     }
-    return 0;
+  }
+  return 0;
 }
 
 //
 // (1) check if-else-endif and iff-endif pairs
 // (2) add label for those omitted ones
 //
-bool FlowGraph::matchBranch(int &sn, INST_LIST& instlist, INST_LIST_ITER &it)
-{
-    G4_INST* inst = *it;
-    //
-    // process if-endif or if-else-endif
-    //
-    if (inst->opcode() == G4_if)
-    {
-        // check label / add label
-        G4_Label *if_label = NULL;
-        G4_Label *else_label = NULL;
-        G4_Label *endif_label = NULL;   // the label immediately before the endif
-        G4_INST* ifInst = inst;
-        assert(inst->asCFInst()->getJip() == nullptr && "IF should not have a label at this point");
+bool FlowGraph::matchBranch(int &sn, INST_LIST &instlist, INST_LIST_ITER &it) {
+  G4_INST *inst = *it;
+  //
+  // process if-endif or if-else-endif
+  //
+  if (inst->opcode() == G4_if) {
+    // check label / add label
+    G4_Label *if_label = NULL;
+    G4_Label *else_label = NULL;
+    G4_Label *endif_label = NULL; // the label immediately before the endif
+    G4_INST *ifInst = inst;
+    vISA_ASSERT(inst->asCFInst()->getJip() == nullptr,
+           "IF should not have a label at this point");
 
-        // create if_label
-        std::string createdLabel = (builder->getIsKernel() ? "k" : "f") +
-            std::to_string(builder->getCUnitId()) + "_AUTO_GENERATED_IF_LABEL_" +
-            std::to_string(sn);
-        sn++;
-        if_label = builder->createLabel(createdLabel, LABEL_BLOCK);
-        inst->asCFInst()->setJip(if_label);
+    // create if_label
+    if_label = builder->createLocalBlockLabel("ifJip");
+    inst->asCFInst()->setJip(if_label);
 
-        // look for else/endif
-        int elseCount = 0;
-        it++;
-        while (it != instlist.end())
+    // look for else/endif
+    int elseCount = 0;
+    it++;
+    while (it != instlist.end()) {
+      inst = *it;
+      // meet iff or if
+      if (inst->opcode() == G4_if) {
+        if (!matchBranch(sn, instlist, it))
+          return false;
+      } else if (inst->opcode() == G4_else) {
+        if (elseCount != 0) {
+          vISA_ASSERT(
+              false,
+              "ERROR: Mismatched if-else: more than one else following if!");
+          return false;
+        }
+        elseCount++;
+        INST_LIST_ITER it1 = it;
+        it1++;
+
+        // add endif label to "else"
+        else_label = builder->createLocalBlockLabel("elseJip");
+        inst->asCFInst()->setJip(else_label);
+
+        // insert if-else label
+        G4_INST *label = createNewLabelInst(if_label);
+        instlist.insert(it1, label);
+
+        // Uip must be the same as Jip for else instructions.
+        inst->asCFInst()->setUip(else_label);
+      } else if (inst->opcode() == G4_endif) {
+        if (elseCount == 0) // if-endif case
         {
-            inst = *it;
-            // meet iff or if
-            if (inst->opcode() == G4_if)
-            {
-                if (!matchBranch(sn, instlist, it))
-                    return false;
-            }
-            else if (inst->opcode() == G4_else)
-            {
-                if (elseCount != 0)
-                {
-                    MUST_BE_TRUE(false, "ERROR: Mismatched if-else: more than one else following if!");
-                    return false;
-                }
-                elseCount++;
-                INST_LIST_ITER it1 = it;
-                it1++;
+          // insert endif label
+          G4_INST *label = createNewLabelInst(if_label);
+          instlist.insert(it, label);
+          endif_label = if_label;
+        } else // if-else-endif case
+        {
+          // insert endif label
+          G4_INST *label = createNewLabelInst(else_label);
+          instlist.insert(it, label);
+          endif_label = else_label;
+        }
 
-                // add endif label to "else"
-                std::string createdLabel = (builder->getIsKernel() ? "k" : "f") +
-                    std::to_string(builder->getCUnitId()) + "__AUTO_GENERATED_ELSE_LABEL__" +
-                    std::to_string(sn);
-                sn++;
-                else_label = builder->createLabel(createdLabel, LABEL_BLOCK);
-                inst->asCFInst()->setJip(else_label);
+        // we must also set the UIP of if to point to its corresponding endif
+        ifInst->asCFInst()->setUip(endif_label);
+        return true;
+      } // if opcode
+      if (it == instlist.end()) {
+        vISA_ASSERT_UNREACHABLE("ERROR: Can not find endif for if!");
+        return false;
+      }
+      it++;
+    } // while
+  }
+  //
+  // process iff-endif
+  //
+  else
+    vISA_ASSERT_UNREACHABLE(ERROR_FLOWGRAPH);
 
-                // insert if-else label
-                G4_INST* label = createNewLabelInst(if_label, inst->getLineNo(), inst->getCISAOff());
-                instlist.insert(it1, label);
-
-                // Uip must be the same as Jip for else instructions.
-                inst->asCFInst()->setUip(else_label);
-            }
-            else if (inst->opcode() == G4_endif)
-            {
-                if (elseCount == 0)                 // if-endif case
-                {
-                    // insert endif label
-                    G4_INST* label = createNewLabelInst(if_label, inst->getLineNo(), inst->getCISAOff());
-                    instlist.insert(it, label);
-                    endif_label = if_label;
-                }
-                else                                    // if-else-endif case
-                {
-                    // insert endif label
-                    G4_INST* label = createNewLabelInst(else_label, inst->getLineNo(), inst->getCISAOff());
-                    instlist.insert(it, label);
-                    endif_label = else_label;
-                }
-
-                //we must also set the UIP of if to point to its corresponding endif
-                ifInst->asCFInst()->setUip(endif_label);
-                return true;
-            }   // if opcode
-            if (it == instlist.end())
-            {
-                MUST_BE_TRUE(false, "ERROR: Can not find endif for if!");
-                return false;
-            }
-            it++;
-        }   // while
-    }
-    //
-    // process iff-endif
-    //
-    else
-        MUST_BE_TRUE(false, ERROR_FLOWGRAPH);
-
-    return false;
+  return false;
 }
 
 //
@@ -406,8 +491,8 @@ bool FlowGraph::matchBranch(int &sn, INST_LIST& instlist, INST_LIST_ITER &it)
 //          jip = first join in the if block
 //          uip = endif
 //      <branch_ctrl> not set
-//          jip = instruction right after the else, or the endif if else doesn't exist
-//          uip = endif
+//          jip = instruction right after the else, or the endif if else doesn't
+//          exist uip = endif
 //  else:
 //      <branch_ctrl> set
 //          jip = first join in the else block
@@ -430,1268 +515,1099 @@ bool FlowGraph::matchBranch(int &sn, INST_LIST& instlist, INST_LIST_ITER &it)
 //
 // Preprocess the instruction and kernel list, including:
 // 1. Check if the labels and kernel names are unique
-// 2. Check if all the labels used by jmp, CALL, cont, break, goto is defined, determine if goto is forward or backward
+// 2. Check if all the labels used by jmp, CALL, cont, break, goto is defined,
+// determine if goto is forward or backward
 // 3. Process the non-label "if-else-endif" cases
 //
-void FlowGraph::preprocess(INST_LIST& instlist)
-{
+void FlowGraph::preprocess(INST_LIST &instlist) {
+  // It is easier to add WA before control-flow is build for partial HW
+  // fix to fused call HW bug.
 
-    std::unordered_set<G4_Label*> labels;   // label inst we have seen so far
+  std::unordered_set<G4_Label *> labels; // label inst we have seen so far
 
-    // Mark goto/jmpi/call as either forward or backward
-    for (auto it1 = instlist.begin(), itEnd = instlist.end(); it1 != itEnd; ++it1)
-    {
-        G4_INST* i = *it1;
-        if (i->isLabel())
-        {
-            labels.emplace(i->getLabel());
-        }
-        else if (i->opcode() == G4_goto)
-        {
-            if (labels.count(i->asCFInst()->getUip()->asLabel()))
-            {
-                i->asCFInst()->setBackward(true);
-            }
-        }
-        else if ((i->opcode() == G4_jmpi || i->isCall()) && i->getSrc(0) && i->getSrc(0)->isLabel())
-        {
-            if (labels.count(i->getSrc(0)->asLabel()))
-            {
-                i->asCFInst()->setBackward(true);
-            }
-        }
+  // Mark goto/jmpi/call as either forward or backward
+  for (G4_INST *i : instlist) {
+    if (i->isLabel()) {
+      labels.emplace(i->getLabel());
+    } else if (i->opcode() == G4_goto) {
+      if (labels.count(i->asCFInst()->getUip()->asLabel())) {
+        i->asCFInst()->setBackward(true);
+      }
+    } else if ((i->opcode() == G4_jmpi || i->isCall()) && i->getSrc(0) &&
+               i->getSrc(0)->isLabel()) {
+      if (labels.count(i->getSrc(0)->asLabel())) {
+        i->asCFInst()->setBackward(true);
+      }
     }
+  }
 
 #ifdef _DEBUG
-    // sanity check to make sure we don't have undefined labels
-    for (auto I = instlist.begin(), E = instlist.end(); I != E; ++I)
-    {
-        G4_INST* i = *I;
-        if (i->opcode() == G4_goto)
-        {
-            G4_Label* target = i->asCFInst()->getUip()->asLabel();
-            assert(labels.count(target) && "undefined goto label");
-        }
-        else if ((i->opcode() == G4_jmpi || i->isCall()) && i->getSrc(0) && i->getSrc(0)->isLabel())
-        {
-            assert(labels.count((G4_Label *)i->getSrc(0)) && "undefined jmpi/call label");
-        }
+  // sanity check to make sure we don't have undefined labels
+  for (G4_INST *i : instlist) {
+    if (i->opcode() == G4_goto) {
+      G4_Label *target = i->asCFInst()->getUip()->asLabel();
+      vISA_ASSERT(labels.count(target), "undefined goto label");
+    } else if ((i->opcode() == G4_jmpi || i->isCall()) && i->getSrc(0) &&
+               i->getSrc(0)->isLabel()) {
+      vISA_ASSERT(labels.count((G4_Label *)i->getSrc(0)),
+             "undefined jmpi/call label");
     }
+  }
 #endif
 
-    //
-    // Process the non-label "if-else-endif" cases as following.
-    // ToDo: remove this once we stop generating if-else-endif for the IEEE macros
-    //
-    {
-        int sn = 0;
-        for (INST_LIST_ITER it = instlist.begin(), instlistEnd = instlist.end(); it != instlistEnd; ++it)
-        {
-            G4_INST *inst = *it;
-            if (inst->opcode() == G4_if)
-            {
-                if (!matchBranch(sn, instlist, it))
-                {
-                    MUST_BE_TRUE2(false, "ERROR: mismatched if-branch", inst);
-                    break;
-                }
-            }   // fi
-        }   // for
-    }
+  //
+  // Process the non-label "if-else-endif" cases as following.
+  // ToDo: remove this once we stop generating if-else-endif for the IEEE macros
+  //
+  {
+    int sn = 0;
+    for (INST_LIST_ITER it = instlist.begin(), instlistEnd = instlist.end();
+         it != instlistEnd; ++it) {
+      G4_INST *inst = *it;
+      if (inst->opcode() == G4_if) {
+        if (!matchBranch(sn, instlist, it)) {
+          vISA_ASSERT(false, "ERROR: mismatched if-branch %x", inst);
+          break;
+        }
+      } // fi
+    }   // for
+  }
 }
 
-void FlowGraph::NormalizeFlowGraph()
-{
-    // For CISA 3 flowgraph there will be pseudo_fcall instructions to invoke stack functions.
-    // Save/restore code will be added around this at the time of register allocation.
-    // If fcall's successor has more than 1 predecessor then it will create problems inserting
-    // code. This function handles such patterns by creating new basic block and guaranteeing
-    // that fcall's successor has a single predecessor.
-    for (BB_LIST_ITER it = BBs.begin(); it != BBs.end(); it++)
-    {
-        G4_BB* bb = *it;
-        if (bb->isEndWithFCall())
-        {
-            G4_BB* retBB = bb->Succs.front();
-            G4_INST *lInst = retBB->front();
-            if (retBB->Preds.size() > 1)
-            {
+void FlowGraph::normalizeFlowGraph() {
+  // For CISA 3 flowgraph there will be pseudo_fcall instructions to invoke
+  // stack functions. Save/restore code will be added around this at the time of
+  // register allocation. If fcall's successor has more than 1 predecessor then
+  // it will create problems inserting code. This function handles such patterns
+  // by creating new basic block and guaranteeing that fcall's successor has a
+  // single predecessor.
+  for (BB_LIST_ITER it = BBs.begin(); it != BBs.end(); it++) {
+    G4_BB *bb = *it;
 
-                // To insert restore code we need to guarantee that save code has
-                // been executed. If retBB has multiple preds, this may not be
-                // guaranteed, so insert a new node.
-                G4_BB* newNode = createNewBB();
+    if (bb->isEndWithFCall()) {
+      // Non-returning fcalls have no successor — nothing to normalize.
+      if (bb->Succs.empty())
+        continue;
+      G4_BB *retBB = bb->Succs.front();
+      if (retBB->Preds.size() > 1) {
 
-                // Remove old edge
-                removePredSuccEdges(bb, retBB);
+        // To insert restore code we need to guarantee that save code has
+        // been executed. If retBB has multiple preds, this may not be
+        // guaranteed, so insert a new node.
+        G4_BB *newNode = createNewBB();
 
-                // Add new edges
-                addPredSuccEdges(bb, newNode);
-                addPredSuccEdges(newNode, retBB);
+        // Remove old edge
+        removePredSuccEdges(bb, retBB);
 
-                // Create and insert label inst
-                std::string name = (builder->getIsKernel() ? "L_AUTO_k" : "L_AUTO_f") +
-                    std::to_string(builder->getCUnitId()) + "_" + std::to_string(newNode->getId());
-                G4_Label* lbl = builder->createLabel(name, LABEL_BLOCK);
-                G4_INST* inst = createNewLabelInst(lbl, lInst->getLineNo(), lInst->getCISAOff());
-                newNode->push_back(inst);
-                BBs.insert(++it, newNode);
-                it--;
+        // Add new edges
+        addPredSuccEdges(bb, newNode);
+        addPredSuccEdges(newNode, retBB);
 
-                retBB = newNode;
-            }
-        }
+        // Create and insert label inst
+        G4_Label *lbl = builder->createLocalBlockLabel();
+        G4_INST *inst = createNewLabelInst(lbl);
+        newNode->push_back(inst);
+        insert(++it, newNode);
+        it--;
+
+        retBB = newNode;
+      }
     }
+  }
 }
 
 //
 // build a control flow graph from the inst list
-// we want to keep the original BB order (same as shown in assembly code) for linear scan
-// register allocation. We use beginBB to indicate that we encounter the beginning
-// a BB and add the BB to the BB list and use getLabelBB to create a block for a label but
-// not to add to the BB list.For instance, when we come across a "jmp target", getLabelBB
-// is called to create a BB for target but the target BB is added into the list later (
-// assume forward jmp) as the target label is visited.
+// we want to keep the original BB order (same as shown in assembly code) for
+// linear scan register allocation. We use beginBB to indicate that we encounter
+// the beginning a BB and add the BB to the BB list and use getLabelBB to create
+// a block for a label but not to add to the BB list.For instance, when we come
+// across a "jmp target", getLabelBB is called to create a BB for target but the
+// target BB is added into the list later ( assume forward jmp) as the target
+// label is visited.
 //
 //
-void FlowGraph::constructFlowGraph(INST_LIST& instlist)
-{
-    MUST_BE_TRUE(!instlist.empty(), ERROR_SYNTAX("empty instruction list"));
+void FlowGraph::constructFlowGraph(INST_LIST &instlist) {
+  setCurrentDebugPass("CFG");
+  VISA_DEBUG(std::cout << "Entering CFG construction\n");
 
+  bool scratchUse = false;
+  if (builder->getOption(vISA_enableEfficient64b)) {
+    scratchUse =
+      (
+       getKernel()->isPrivateMemUsed() ||
+       // 3d scratch support
+       getKernel()->getKernelAttrs()->getInt32KernelAttr(Attributes::ATTR_ScratchIndirectRegOffset) > 0 ||
+       getKernel()->getKernelAttrs()->getInt32KernelAttr(Attributes::ATTR_ScratchIndirectMemOffset) > 0 ||
+       getKernel()->getKernelAttrs()->getInt32KernelAttr(Attributes::ATTR_ScratchInlineOffset) > 0
+      );
+  }
+  if (builder->hasScratchSurface() && (isStackCallFunc || hasStackCalls || scratchUse)) {
+    // unfortunately we can't put this in stack call prolog since this has to be
+    // done before RA ToDo: just hard-wire the scratch-surface offset register?
+    builder->initScratchSurfaceOffset();
+  }
+  if (builder->hasFusedEU() && !builder->getOption(vISA_KeepScalarJmp) &&
+      getKernel()->getInt32KernelAttr(Attributes::ATTR_Target) == VISA_CM) {
+    getKernel()->getOptions()->setOptionInternally(vISA_EnableScalarJmp, false);
+  }
 
-    pKernel->renameAliasDeclares();
+  //
+  // The funcInfoHashTable maintains a map between the id of the function's INIT
+  // block to its FuncInfo definition.
+  //
+  FuncInfoHashTable funcInfoHashTable;
+
+  preprocess(instlist);
+
+  //
+  // map label to its corresponding BB
+  //
+  std::unordered_map<G4_Label *, G4_BB *> labelMap;
+  //
+  // create the entry block of the flow graph
+  //
+  G4_BB *curr_BB = beginBB(labelMap, instlist.front());
+
+  kernelInfo = new (mem) FuncInfo(UINT_MAX, curr_BB, NULL);
+
+  std::vector<G4_BB *> subroutineStartBB; // needed by handleExit()
+
+  bool hasSIMDCF = false, hasNoUniformGoto = false;
+  G4_Label *currSubroutine = nullptr;
+
+  auto addToSubroutine = [this](G4_BB *bb, G4_Label *currSubroutine) {
+    if (currSubroutine) {
+      subroutines[currSubroutine].push_back(bb);
+    }
+  };
+
+  while (!instlist.empty()) {
+    INST_LIST_ITER iter = instlist.begin();
+    G4_INST *i = *iter;
+
+    vISA_ASSERT(curr_BB != NULL, "Current BB must not be empty");
     //
-    // The funcInfoHashTable maintains a map between the id of the function's INIT block
-    // to its FuncInfo definition.
+    // inst i belongs to the current BB
+    // remove inst i from instlist and relink it to curr_BB's instList
     //
-    FuncInfoHashTable funcInfoHashTable;
+    curr_BB->splice(curr_BB->end(), instlist, iter);
+    G4_INST *next_i = (instlist.empty()) ? nullptr : instlist.front();
 
-    preprocess(instlist);
+    if (i->isLabel() && i->getLabel()->isSubroutine()) {
+      std::vector<G4_BB *> bbvec;
+      subroutines[i->getLabel()] = std::move(bbvec);
+      currSubroutine = i->getLabel();
+      subroutineStartBB.push_back(curr_BB);
+    }
 
     //
-    // map label to its corresponding BB
+    // do and endif do not have predicate and jump-to label,so we treated them
+    // as non-control instruction the labels around them will decides the
+    // beginning of a new BB
     //
-    std::map<std::string, G4_BB*> labelMap;
-    //
-    // create the entry block of the flow graph
-    //
-    G4_BB* curr_BB = beginBB(labelMap, instlist.front());
+    if (i->isFlowControl() && i->opcode() != G4_endif) {
+      addToSubroutine(curr_BB, currSubroutine);
+      G4_BB *next_BB = beginBB(labelMap, next_i);
 
-    kernelInfo = new (mem)FuncInfo(UINT_MAX, curr_BB, NULL);
+      // next_BB may be null if the kernel ends on an CF inst (e.g., backward
+      // goto/jmpi) This should be ok because we should not fall-through to
+      // next_BB in such case (i.e., goto/jmpi must not be predicated)
+      {
+        if (i->opcode() == G4_jmpi || i->isCall()) {
+          //
+          // add control flow edges <curr_BB,target>
+          //
+          if (i->getSrc(0)->isLabel()) {
+            addPredSuccEdges(curr_BB,
+                             getLabelBB(labelMap, i->getSrc(0)->asLabel()));
+          } else if (i->asCFInst()->isIndirectJmp()) {
+            // indirect jmp
+            // For each label in the switch table, we insert a jmpi
+            // to that label. We keep the jmpi in the same
+            // block as the indirect jmp instead of creaing a new block for
+            // each of them, as the offset actually determines which jmpi
+            // instruction we will hit.
+            // FIXME: We may want to delay the emission of the jmps to
+            // each individual labels, so that we still maintain the property
+            // that every basic block ends with a control flow instruction
+            const std::list<G4_Label *> &jmpTargets =
+                i->asCFInst()->getIndirectJmpLabels();
+            for (auto it = jmpTargets.begin(), jmpTrgEnd = jmpTargets.end();
+                 it != jmpTrgEnd; ++it) {
+              G4_INST *jmpInst =
+                  builder->createJmp(nullptr, *it, InstOpt_NoOpt, true);
+              indirectJmpTarget.emplace(jmpInst);
+              INST_LIST_ITER jmpInstIter = builder->instList.end();
+              curr_BB->splice(curr_BB->end(), builder->instList, --jmpInstIter);
+              addPredSuccEdges(curr_BB, getLabelBB(labelMap, (*it)));
+            }
+          }
 
-    std::vector<G4_BB*> subroutineStartBB; // needed by handleExit()
-
-    bool hasSIMDCF = false, hasNoUniformGoto = false;
-    G4_Label* currSubroutine = nullptr;
-
-    auto addToSubroutine = [this](G4_BB* bb, G4_Label* currSubroutine)
-    {
-        if (currSubroutine)
-        {
-            subroutines[currSubroutine].push_back(bb);
-        }
-    };
-
-    while (!instlist.empty())
-    {
-        INST_LIST_ITER iter = instlist.begin();
-        G4_INST* i = *iter;
-
-        MUST_BE_TRUE(curr_BB != NULL, "Current BB must not be empty");
-        //
-        // inst i belongs to the current BB
-        // remove inst i from instlist and relink it to curr_BB's instList
-        //
-        curr_BB->splice(curr_BB->end(), instlist, iter);
-        G4_INST* next_i = (instlist.empty()) ? nullptr : instlist.front();
-
-        if (i->isSend())
-        {
-            curr_BB->setSendInBB(true);
-        }
-
-        if (i->isLabel() && i->getLabel()->isFuncLabel())
-        {
-            std::vector<G4_BB*> bbvec;
-            subroutines[i->getLabel()] = bbvec;
-            currSubroutine = i->getLabel();
-            subroutineStartBB.push_back(curr_BB);
-        }
-
-        //
-        // do and endif do not have predicate and jump-to label,so we treated them as non-control instruction
-        // the labels around them will decides the beginning of a new BB
-        //
-        if (i->isFlowControl() && i->opcode() != G4_endif)
-        {
-            addToSubroutine(curr_BB, currSubroutine);
-            G4_BB* next_BB = beginBB(labelMap, next_i);
-
-            // next_BB may be null if the kernel ends on an CF inst (e.g., backward goto/jmpi)
-            // This should be ok because we should not fall-through to next_BB in such case
-            // (i.e., goto/jmpi must not be predicated)
-            {
-                if (i->opcode() == G4_jmpi || i->isCall())
-                {
-                    //
-                    // add control flow edges <curr_BB,target>
-                    //
-                    if (i->getSrc(0)->isLabel())
-                    {
-                        addPredSuccEdges(curr_BB, getLabelBB(labelMap, i->getLabelStr()));
-                    }
-                    else if (i->asCFInst()->isIndirectJmp())
-                    {
-                        // indirect jmp
-                        // For each label in the switch table, we insert a jmpi
-                        // to that label. We keep the jmpi in the same
-                        // block as the indirect jmp instead of creaing a new block for
-                        // each of them, as the offset actually determines which jmpi
-                        // instruction we will hit.
-                        // FIXME: We may want to delay the emission of the jmps to
-                        // each individual labels, so that we still maintain the property
-                        // that every basic block ends with a control flow instruction
-                        const std::list<G4_Label*>& jmpTargets = i->asCFInst()->getIndirectJmpLabels();
-                        for (std::list<G4_Label*>::const_iterator it = jmpTargets.begin(), jmpTrgEnd = jmpTargets.end(); it != jmpTrgEnd; ++it)
-                        {
-                            G4_INST* jmpInst = builder->createInst(NULL, G4_jmpi, NULL, false, 1, NULL, *it, NULL, 0);
-                            indirectJmpTarget.emplace(jmpInst);
-                            INST_LIST_ITER jmpInstIter = builder->instList.end();
-                            curr_BB->splice(curr_BB->end(), builder->instList, --jmpInstIter);
-                            addPredSuccEdges(curr_BB, getLabelBB(labelMap, (*it)->getLabel()));
-                        }
-                    }
-
-                    if (i->isCall())
-                    {
-                        //
-                        // the <CALL,return addr> link is added temporarily to facilitate linking
-                        // RETURN with return addresses. The link will be removed after it
-                        // serves its purpose
-                        // NOTE: No matter it has predicate, we add this link. We will check the predicate in handleReturn()
-                        // and only remove the link when it is not a conditional call
-                        //
-                        addPredSuccEdges(curr_BB, next_BB);
-                    }
-                    else if (i->getPredicate())
-                    {
-                        // add fall through edge
-                        addUniquePredSuccEdges(curr_BB, next_BB);
-                    }
-                }    // if (i->opcode()
-                else if (i->opcode() == G4_if || i->opcode() == G4_while || i->opcode() == G4_else)
-                {
-                    hasSIMDCF = true;
-                    if (i->asCFInst()->getJip()->isLabel())
-                    {
-                        if (i->opcode() == G4_else || i->opcode() == G4_while)
-                        {
-                            // for G4_while, jump no matter predicate
-                            addPredSuccEdges(curr_BB, getLabelBB(labelMap, i->asCFInst()->getJipLabelStr()));
-                        }
-                        else if ((i->getPredicate() != NULL) ||
-                            ((i->getCondMod() != NULL) &&
-                            (i->getSrc(0) != NULL) &&
-                                (i->getSrc(1) != NULL)))
-                        {
-                            addPredSuccEdges(curr_BB, getLabelBB(labelMap, i->asCFInst()->getJipLabelStr()));
-                        }
-                    }
-                    if (i->opcode() == G4_while)
-                    {
-                        // always do this since break jumps to while, otherwise code after while without predicate appears unreachable.
-                        // add fall through edge if while is not the last instruction
-                        if (next_BB)
-                        {
-                            addPredSuccEdges(curr_BB, next_BB);
-                        }
-                    }
-                    else
-                    {
-                        //  always fall through
-                        addPredSuccEdges(curr_BB, next_BB);     // add fall through edge
-                    }
-                }
-                else if (i->opcode() == G4_break || i->opcode() == G4_cont || i->opcode() == G4_halt)
-                {
-                    // JIP and UIP must have been computed at this point
-                    MUST_BE_TRUE(i->asCFInst()->getJip() != NULL && i->asCFInst()->getUip() != NULL,
-                        "null JIP or UIP for break/cont instruction");
-                    addPredSuccEdges(curr_BB, getLabelBB(labelMap, ((G4_Label *)i->asCFInst()->getJip())->getLabel()));
-
-                    if (strcmp(i->asCFInst()->getJipLabelStr(), i->asCFInst()->getUipLabelStr()) != 0)
-                        addPredSuccEdges(curr_BB, getLabelBB(labelMap, ((G4_Label *)i->asCFInst()->getUip())->getLabel()));
-
-                    //
-                    // pred means conditional branch
-                    //
-                    if (i->getPredicate() != NULL)
-                    {
-                        // add fall through edge
-                        addPredSuccEdges(curr_BB, next_BB);
-                    }
-                }
-                else if (i->isReturn() || i->opcode() == G4_pseudo_exit)
-                {
-                    // does nothing for unconditional return;
-                    // later phase will link the return and the return address
-                    if (i->getPredicate() != NULL)
-                    {
-                        // add fall through edge
-                        addPredSuccEdges(curr_BB, next_BB);
-                    }
-                }
-                else if (i->opcode() == G4_pseudo_fcall || i->opcode() == G4_pseudo_fc_call)
-                {
-                    addPredSuccEdges(curr_BB, next_BB);
-                }
-                else if (i->opcode() == G4_pseudo_fret || i->opcode() == G4_pseudo_fc_ret)
-                {
-                    if (i->getPredicate())
-                    {
-                        // need to add fall through edge
-                        addPredSuccEdges(curr_BB, next_BB);
-                    }
-                }
-                else if (i->opcode() == G4_goto)
-                {
-                    hasNoUniformGoto = true;
-                    hasSIMDCF = true;
-                    addPredSuccEdges(curr_BB, getLabelBB(labelMap, i->asCFInst()->getUipLabelStr()));
-
-                    if (i->getPredicate())
-                    {
-                        // fall through, but check if goto target is same as fall-thru
-                        // FIXME: replace all addPredSuccEdges with addUniquePredSuccEdges?
-                        addUniquePredSuccEdges(curr_BB, next_BB);
-                    }
-                }
-                else
-                {
-                    assert(false && "should not reach here");
-                }
-            } // need edge
-            curr_BB = next_BB;
-        }  // flow control
-        else if (curr_BB->isLastInstEOT())
-        {
-            addToSubroutine(curr_BB, currSubroutine);
-            //this is a send instruction that marks end of thread.
-            //the basic block will end here with no outgoing links
-            curr_BB = beginBB(labelMap, next_i);
-        }
-        else if (next_i && next_i->isLabel())
-        {
-            addToSubroutine(curr_BB, currSubroutine);
-            G4_BB* next_BB = beginBB(labelMap, next_i);
+          if (i->isCall()) {
+            //
+            // the <CALL,return addr> link is added temporarily to facilitate
+            // linking RETURN with return addresses. The link will be removed
+            // after it serves its purpose NOTE: No matter it has predicate, we
+            // add this link. We will check the predicate in handleReturn() and
+            // only remove the link when it is not a conditional call
+            //
             addPredSuccEdges(curr_BB, next_BB);
-            curr_BB = next_BB;
-        }
-    }
-    if (curr_BB)
-    {
-        addToSubroutine(curr_BB, currSubroutine);
-    }
-
-    // we can do this only after fg is constructed
-    pKernel->calculateSimdSize();
-
-    // Jmpi instruction cannot be used when EU Fusion is enabled.
-    bool hasGoto = hasNoUniformGoto;
-    if (builder->noScalarJmp())
-    {
-        // No jmpi should be inserted after this point.
-        hasGoto |= convertJmpiToGoto();
-    }
-
-    if (builder->getOption(vISA_DumpDotAll))
-    {
-        pKernel->dumpDotFile("beforeRemoveRedundantLabels");
-    }
-
-    removeRedundantLabels();
-
-    if (builder->getOption(vISA_DumpDotAll))
-    {
-        pKernel->dumpDotFile("afterRemoveRedundantLabels");
-    }
-
-    // Ensure each block other than entry starts with a label.
-    for (auto bb : BBs)
-    {
-        if (bb != getEntryBB() && !bb->empty())
-        {
-            G4_INST *inst = bb->front();
-            if (inst->isLabel())
-                continue;
-
-            std::string name = "_AUTO_LABEL_" + std::to_string(autoLabelId++);
-            G4_Label *label = builder->createLabel(name, LABEL_BLOCK);
-            G4_INST *labelInst = builder->createInst(
-                nullptr, G4_label, nullptr, false, UNDEFINED_EXEC_SIZE, nullptr,
-                label, nullptr, 0);
-            bb->push_front(labelInst);
-        }
-    }
-
-    handleExit(subroutineStartBB.size() > 1 ? subroutineStartBB[1] : nullptr);
-
-    handleReturn(labelMap, funcInfoHashTable);
-    mergeReturn(labelMap, funcInfoHashTable);
-    normalizeSubRoutineBB(funcInfoHashTable);
-
-    handleWait();
-
-    if (isStackCallFunc)
-    {
-        mergeFReturns();
-    }
-
-    if (builder->getOption(vISA_DumpDotAll))
-    {
-        pKernel->dumpDotFile("beforeRemoveUnreachableBlocks");
-    }
-    removeUnreachableBlocks();
-
-    if (builder->getOption(vISA_DumpDotAll))
-    {
-        pKernel->dumpDotFile("afterRemoveUnreachableBlocks");
-    }
-
-    //
-    // build the table of function info nodes
-    //
-    funcInfoTable.resize(funcInfoHashTable.size());
-
-    for (FuncInfoHashTable::iterator it = funcInfoHashTable.begin(), end = funcInfoHashTable.end(); it != end; ++it) {
-        FuncInfo* funcInfo = (*it).second;
-        funcInfo->getInitBB()->setFuncInfo(funcInfo);
-        funcInfo->getExitBB()->setFuncInfo(funcInfo);
-        funcInfoTable[funcInfo->getId()] = funcInfo;
-    }
-
-    setPhysicalPredSucc();
-    if (hasGoto)
-    {
-        // Structurizer requires that the last BB has no goto (ie, the
-        // last BB is either a return or an exit).
-        if (builder->getOption(vISA_EnableStructurizer) &&
-            !endWithGotoInLastBB())
-        {
-            if (builder->getOption(vISA_DumpDotAll))
-            {
-                pKernel->dumpDotFile("before_doCFGStructurizer");
+          } else if (i->getPredicate()) {
+            // add fall through edge
+            addUniquePredSuccEdges(curr_BB, next_BB);
+          }
+        } // if (i->opcode()
+        else if (i->opcode() == G4_if) {
+          hasSIMDCF = true;
+          if (i->asCFInst()->getJip()->isLabel()) {
+            if (i->getPredicate()) {
+              addPredSuccEdges(curr_BB,
+                               getLabelBB(labelMap, i->asCFInst()->getJip()));
             }
+          }
+          // always fall through
+          addPredSuccEdges(curr_BB, next_BB);
+        } else if (i->isReturn() || i->opcode() == G4_pseudo_exit) {
+          // does nothing for unconditional return;
+          // later phase will link the return and the return address
+          if (i->getPredicate()) {
+            // add fall through edge
+            addPredSuccEdges(curr_BB, next_BB);
+          }
+        } else if (i->opcode() == G4_pseudo_fcall ||
+                   i->opcode() == G4_pseudo_fc_call) {
+          // Non-returning indirect calls (callee terminates the thread) have
+          // no fall-through successor. Skip adding the edge so downstream
+          // analyses don't consider caller-saved registers live across the
+          // call and the RA doesn't emit save/restore around it.
+          auto fcall = builder->getFcallInfo(i);
+          if (!(fcall && fcall->isNoReturn()))
+            addPredSuccEdges(curr_BB, next_BB);
+        } else if (i->opcode() == G4_pseudo_fret ||
+                   i->opcode() == G4_pseudo_fc_ret) {
+          if (i->getPredicate()) {
+            // need to add fall through edge
+            addPredSuccEdges(curr_BB, next_BB);
+          }
+        } else if (i->opcode() == G4_goto) {
+          hasNoUniformGoto = true;
+          hasSIMDCF = true;
+          addPredSuccEdges(curr_BB,
+                           getLabelBB(labelMap, i->asCFInst()->getUip()));
 
-            doCFGStructurize(this);
-
-            if (builder->getOption(vISA_DumpDotAll))
-            {
-                pKernel->dumpDotFile("after_doCFGStructurizer");
-            }
+          if (i->getPredicate()) {
+            // fall through, but check if goto target is same as fall-thru
+            // FIXME: replace all addPredSuccEdges with addUniquePredSuccEdges?
+            addUniquePredSuccEdges(curr_BB, next_BB);
+          }
+        } else {
+          vISA_ASSERT_UNREACHABLE("should not reach here");
         }
-        else
-        {
-            if (builder->getOption(vISA_DumpDotAll))
-            {
-                pKernel->dumpDotFile("beforeProcessGoto");
-            }
-            processGoto(hasSIMDCF);
-            if (builder->getOption(vISA_DumpDotAll))
-            {
-                pKernel->dumpDotFile("afterProcessGoto");
-            }
-        }
+      } // need edge
+      curr_BB = next_BB;
+    } // flow control
+    else if (curr_BB->isLastInstEOT()) {
+      addToSubroutine(curr_BB, currSubroutine);
+      // this is a send instruction that marks end of thread.
+      // the basic block will end here with no outgoing links
+      curr_BB = beginBB(labelMap, next_i);
+    } else if (next_i && next_i->isLabel()) {
+      addToSubroutine(curr_BB, currSubroutine);
+      G4_BB *next_BB = beginBB(labelMap, next_i);
+      addPredSuccEdges(curr_BB, next_BB);
+      curr_BB = next_BB;
     }
+  }
+  if (curr_BB) {
+    addToSubroutine(curr_BB, currSubroutine);
+  }
 
-    // This finds back edges and populates blocks into function info objects.
-    // The latter will be used to mark SIMD blocks. Prior to RA, no transformation
-    // shall invalidate back edges (G4_BB -> G4_BB).
-    reassignBlockIDs();
-    findBackEdges();
+  if (builder->getFreqInfoManager().isProfileEmbeddingEnabled())
+    builder->getFreqInfoManager().updateStaticFrequency(subroutines);
 
-    if (hasSIMDCF && builder->getOptions()->getTarget() == VISA_CM)
-    {
-        markSimdBlocks(labelMap, funcInfoHashTable);
-        addSIMDEdges();
+  // we can do this only after fg is constructed
+  pKernel->calculateSimdSize();
+
+  // Jmpi instruction cannot be used when EU Fusion is enabled.
+  bool hasGoto = hasNoUniformGoto;
+  if (builder->noScalarJmp()) {
+    // No jmpi should be inserted after this point.
+    hasGoto |= convertJmpiToGoto();
+  }
+
+  pKernel->dumpToFile("after.CFGConstruction");
+
+  // Do call WA before return/exit processing.
+  if (builder->hasFusedEU() &&
+      builder->getuint32Option(vISA_fusedCallWA) == 2) {
+    hasGoto |= convertPredCall(labelMap);
+  }
+
+  removeRedundantLabels();
+
+  pKernel->dumpToFile("after.RemoveRedundantLabels");
+
+  handleExit(subroutineStartBB.size() > 1 ? subroutineStartBB[1] : nullptr);
+
+  handleReturn(labelMap, funcInfoHashTable);
+  mergeReturn(funcInfoHashTable);
+  normalizeSubRoutineBB(funcInfoHashTable);
+
+  handleWait();
+
+  if (isStackCallFunc) {
+    mergeFReturns();
+  }
+
+  setPhysicalPredSucc();
+  removeUnreachableBlocks(funcInfoHashTable);
+  removeRedundantLabels();
+
+  pKernel->dumpToFile("after.RemoveUnreachableBlocks");
+
+  //
+  // build the table of function info nodes
+  //
+
+  for (FuncInfoHashTable::iterator it = funcInfoHashTable.begin(),
+                                   end = funcInfoHashTable.end();
+       it != end; ++it) {
+    FuncInfo *funcInfo = (*it).second;
+    funcInfo->getInitBB()->setFuncInfo(funcInfo);
+    funcInfo->getExitBB()->setFuncInfo(funcInfo);
+    funcInfoTable.push_back(funcInfo);
+  }
+
+  if (hasGoto) {
+    // Structurizer requires that the last BB has no goto (ie, the
+    // last BB is either a return or an exit).
+    if (builder->getOption(vISA_EnableStructurizer) && !endWithGotoInLastBB()) {
+      doCFGStructurize(this);
+      pKernel->dumpToFile("after.CFGStructurizer");
+
+      removeRedundantLabels();
+      pKernel->dumpToFile("after.PostStructurizerRedundantLabels");
+    } else {
+      processGoto();
+      pKernel->dumpToFile("after.ProcessGoto");
     }
+  }
 
-    // patch the last BB for the kernel
-    if (funcInfoTable.size() > 0)
-    {
-        kernelInfo->updateExitBB(subroutineStartBB[1]->getPhysicalPred());
-        topologicalSortCallGraph();
-    }
+  // This finds back edges and populates blocks into function info objects.
+  // The latter will be used to mark SIMD blocks. Prior to RA, no transformation
+  // shall invalidate back edges (G4_BB -> G4_BB).
+  reassignBlockIDs();
+  findBackEdges();
+
+  // TODO: I think this can be removed since vISA no longer has structured CF.
+  // For math intrinsics if/endif may still be generated, but they are present
+  // for IGC as well, which suggests this pass is not needed.
+  if (hasSIMDCF &&
+      pKernel->getInt32KernelAttr(Attributes::ATTR_Target) == VISA_CM) {
+    processSCF();
+    addSIMDEdges();
+  }
+
+  // patch the last BB for the kernel
+  if (funcInfoTable.size() > 0) {
+    // subroutineStartBB[1] may be dead or no longer entry BB of the first
+    // subroutine(due to normalizeSubRoutineBB()/removeUnreachableBlocks()).
+    // Need to find out the entry BB of the first subroutine.
+    auto iter = std::find_if(BBs.begin(), BBs.end(),
+      [](G4_BB* B) { return (B->getBBType() & G4_BB_INIT_TYPE); });
+    G4_BB* exitBB = nullptr;
+    if (iter != BBs.end())
+      exitBB = (*iter)->getPhysicalPred();
     else
-    {
-        kernelInfo->updateExitBB(BBs.back());
-    }
+      exitBB = BBs.back();
+    kernelInfo->updateExitBB(exitBB);
+    topologicalSortCallGraph();
+  }
+  else {
+    kernelInfo->updateExitBB(BBs.back());
+  }
 
-    builder->materializeGlobalImm(getEntryBB());
-    normalizeRegionDescriptors();
-    localDataFlowAnalysis();
+  // For non-kernel function, always invoke markDivergentBBs to
+  // conservatively assume divergence.
+  if ((hasSIMDCF || hasGoto || builder->getIsFunction()) &&
+      builder->getOption(vISA_divergentBB)) {
+    markDivergentBBs();
+  }
+
+  builder->materializeGlobalImm(getEntryBB());
+  normalizeRegionDescriptors();
+  localDataFlowAnalysis();
+
+  for (auto *funcInfo : funcInfoTable) {
+    for (auto *bb : funcInfo->getBBList())
+      bb->setFuncInfo(funcInfo);
+  }
+
+  for (auto *bb : kernelInfo->getBBList())
+    bb->setFuncInfo(kernelInfo);
+
+  canUpdateFuncInfo = true;
+
+  markStale();
+  setCurrentDebugPass(nullptr);
 }
 
-void FlowGraph::normalizeRegionDescriptors()
-{
-    for (auto bb : BBs)
-    {
-        for (auto inst : *bb)
-        {
-            uint16_t execSize = inst->getExecSize();
-            for (unsigned i = 0, e = (unsigned)inst->getNumSrc(); i < e; ++i)
-            {
-                G4_Operand *src = inst->getSrc(i);
-                if (!src || !src->isSrcRegRegion())
-                    continue;
+void FlowGraph::normalizeRegionDescriptors() {
+  for (auto bb : BBs) {
+    for (auto inst : *bb) {
+      uint16_t execSize = inst->getExecSize();
+      for (unsigned i = 0, e = (unsigned)inst->getNumSrc(); i < e; ++i) {
+        G4_Operand *src = inst->getSrc(i);
+        if (!src || !src->isSrcRegRegion())
+          continue;
 
-                G4_SrcRegRegion *srcRegion = src->asSrcRegRegion();
-                RegionDesc *desc = srcRegion->getRegion();
-                auto normDesc = builder->getNormalizedRegion(execSize, desc);
-                if (normDesc && normDesc != desc)
-                {
-                    srcRegion->setRegion(normDesc, /*invariant*/ true);
-                }
-            }
+        G4_SrcRegRegion *srcRegion = src->asSrcRegRegion();
+        const RegionDesc *desc = srcRegion->getRegion();
+        auto normDesc = builder->getNormalizedRegion(execSize, desc);
+        if (normDesc && normDesc != desc) {
+          srcRegion->setRegion(*builder, normDesc, /*invariant*/ true);
         }
+      }
     }
+  }
 }
 
 // materialize the values in global Imm at entry BB
-void IR_Builder::materializeGlobalImm(G4_BB* entryBB)
-{
-    for (int i = 0, numImm = immPool.size(); i < numImm; ++i)
-    {
-        auto&& immVal = immPool.getImmVal(i);
-        auto dcl = immPool.getImmDcl(i);
-        G4_INST* inst = createMov(immVal.numElt,
-            Create_Dst_Opnd_From_Dcl(dcl, 1), immVal.imm, InstOpt_WriteEnable, false);
-        auto iter = std::find_if(entryBB->begin(), entryBB->end(),
-            [](G4_INST* inst) { return !inst->isLabel(); });
-        entryBB->insert(iter, inst);
+void IR_Builder::materializeGlobalImm(G4_BB *entryBB) {
+  InstSplitPass instSplitter(this);
+  for (int i = 0, numImm = immPool.size(); i < numImm; ++i) {
+    auto &&immVal = immPool.getImmVal(i);
+    auto dcl = immPool.getImmDcl(i);
+    G4_INST *inst = createMov(G4_ExecSize((unsigned)immVal.numElt),
+                              createDstRegRegion(dcl, 1), immVal.imm,
+                              InstOpt_WriteEnable, false);
+
+    // Check if entryBB has instruction with SSO
+    // and set insertion point after this instruction
+    G4_INST* instSSO = getSSOInst();
+    INST_LIST_ITER iter;
+    if (instSSO) {
+      iter = std::find_if(entryBB->begin(), entryBB->end(),
+                          [&instSSO](G4_INST* inst) { return inst == instSSO; });
+      iter++;
+    } else {
+      iter = std::find_if(entryBB->begin(), entryBB->end(),
+                          [](G4_INST *inst) { return !inst->isLabel(); });
     }
+
+    INST_LIST_ITER newMov = entryBB->insertBefore(iter, inst);
+    instSplitter.splitInstruction(newMov, entryBB->getInstList());
+  }
 }
 
 //
-// attempt to sink the pseudo-wait into the immediate succeeding send instruction (in same BB)
-// by changing it into a sendc.
-// If sinking fails, generate a fence with sendc.
+// attempt to sink the pseudo-wait into the immediate succeeding send
+// instruction (in same BB) by changing it into a sendc. If sinking fails,
+// generate a fence with sendc.
 //
-void FlowGraph::handleWait()
-{
-    for (auto bb : BBs)
-    {
-        auto iter = bb->begin(), instEnd = bb->end();
-        while (iter != instEnd)
-        {
-            auto inst = *iter;
-            if (inst->isIntrinsic() &&
-                inst->asIntrinsicInst()->getIntrinsicId() == Intrinsic::Wait)
-            {
-                bool sunk = false;
-                auto nextIter = iter;
-                ++nextIter;
-                while (nextIter != instEnd)
-                {
-                    G4_INST* nextInst = *nextIter;
-                    if (nextInst->isSend())
-                    {
-                        nextInst->setOpcode(nextInst->isSplitSend() ? G4_sendsc : G4_sendc);
-                        sunk = true;
-                        break;
-                    }
-                    else if (nextInst->isOptBarrier())
-                    {
-                        break;
-                    }
-                    ++nextIter;
-                }
-                if (!sunk)
-                {
-                    bool commitEnable = builder->needsFenceCommitEnable();
-                    G4_INST* fenceInst = builder->createFenceInstruction(0, commitEnable, false, true);
-                    bb->insert(iter, fenceInst);
-                }
-                iter = bb->erase(iter);
-            }
-            else
-            {
-                ++iter;
-            }
-        }
-    }
-}
-
-// Add a sampler cache flush with null return before the EOT send
-// bb must end with an EOT send
-void G4_BB::addSamplerFlushBeforeEOT()
-{
-    assert(this->isLastInstEOT() && "last instruction must be EOT");
-    auto builder = parent->builder;
-    int samplerFlushOpcode = 0x1F;
-    int samplerFlushFC = (SamplerSIMDMode::SIMD32 << 17) +
-        (samplerFlushOpcode << 12);
-    int desc = G4_SendMsgDescriptor::createDesc(samplerFlushFC, true,
-        1, 0);
-    G4_SrcRegRegion* sendMsgOpnd = builder->Create_Src_Opnd_From_Dcl(
-        builder->getBuiltinR0(),
-        builder->getRegionStride1());
-    auto msgDesc = builder->createSyncMsgDesc(SFID::SAMPLER, desc);
-    G4_INST* samplerFlushInst = builder->createSendInst(nullptr, G4_send,
-        8, builder->createNullDst(Type_UD), sendMsgOpnd,
-        builder->createImm(desc, Type_UD),
-        0, msgDesc, 0);
-    auto iter = std::prev(this->end());
-    this->insert(iter, samplerFlushInst);
-}
-
-//
-// Each g4_pseudo_exit instruction will be translated into one of the following:
-// -- a unconditional simd1 ret: translated into a EOT send (may be optionally merged with
-//    an immediately preceding send)
-// -- a conditional simd1 ret: translated into a jmpi to the exit block
-// -- a non-uniforom ret: translated into a halt to the exit block
-// for case 2 and 3 an exit block will be inserted, and it will consist of a EOT send
-// plus a join if it's targeted by another goto instruction
-//
-void FlowGraph::handleExit(G4_BB* firstSubroutineBB)
-{
-
-    // blocks that end with non-uniform or conditional return
-    std::vector<G4_BB*> exitBlocks;
-    BB_LIST_ITER iter = BBs.begin(), iterEnd = BBs.end();
-    for (; iter != iterEnd; ++iter)
-    {
-        G4_BB* bb = *iter;
-        if (bb->size() == 0)
-        {
-            continue;
-        }
-
-        if (bb == firstSubroutineBB)
-        {
-            // we've reached the first subroutine's entry BB,
+void FlowGraph::handleWait() {
+  for (auto bb : BBs) {
+    auto iter = bb->begin(), instEnd = bb->end();
+    while (iter != instEnd) {
+      auto inst = *iter;
+      if (inst->isIntrinsic() &&
+          inst->asIntrinsicInst()->getIntrinsicId() == Intrinsic::Wait) {
+        bool sunk = false;
+        auto nextIter = iter;
+        ++nextIter;
+        while (nextIter != instEnd) {
+          G4_INST *nextInst = *nextIter;
+          if (nextInst->isSend()) {
+            nextInst->asSendInst()->setSendc();
+            sunk = true;
             break;
+          } else if (nextInst->isOptBarrier()) {
+            break;
+          }
+          ++nextIter;
         }
-
-        G4_INST* lastInst = bb->back();
-        if (lastInst->opcode() == G4_pseudo_exit)
-        {
-            if (lastInst->getExecSize() == 1 &&
-                !(builder->getFCPatchInfo() && builder->getFCPatchInfo()->getFCComposableKernel() == true))
-            {
-                //uniform return
-                if (lastInst->getPredicate() != NULL)
-                {
-                    exitBlocks.push_back(bb);
-                }
-                else
-                {
-                    //generate EOT send
-                    G4_INST* lastInst = bb->back();
-                    bb->pop_back();
-                    bool needsEOTSend = true;
-                    // the EOT may be folded into the BB's last instruction if it's a send
-                    // that supports EOT
-                    if (builder->getOption(vISA_foldEOTtoPrevSend) && bb->size() > 1)
-                    {
-                        G4_InstSend* secondToLastInst = bb->back()->asSendInst();
-                        if (secondToLastInst && secondToLastInst->canBeEOT() &&
-                            !(secondToLastInst->getMsgDesc()->extMessageLength() > 2 &&
-                                VISA_WA_CHECK(builder->getPWaTable(), WaSendsSrc1SizeLimitWhenEOT)))
-                        {
-                            secondToLastInst->getMsgDesc()->setEOT();
-                            if (secondToLastInst->isSplitSend())
-                            {
-                                if (secondToLastInst->getSrc(3)->isImm())
-                                {
-                                    secondToLastInst->setSrc(builder->createImm(secondToLastInst->getMsgDesc()->getExtendedDesc(), Type_UD), 3);
-                                }
-                            }
-                            needsEOTSend = false;
-                            if (builder->getHasNullReturnSampler())
-                            {
-                                bb->addSamplerFlushBeforeEOT();
-                            }
-                        }
-                    }
-
-                    if (needsEOTSend)
-                    {
-                        bb->addEOTSend(lastInst);
-                    }
-                }
-            }
-            else
-            {
-                exitBlocks.push_back(bb);
-            }
+        if (!sunk) {
+          auto fenceInst = builder->createSLMFence(nullptr);
+          auto sendInst = fenceInst->asSendInst();
+          if (sendInst != NULL) {
+            sendInst->setSendc();
+            bb->insertBefore(iter, fenceInst);
+          }
         }
+        iter = bb->erase(iter);
+      } else {
+        ++iter;
+      }
+    }
+  }
+}
+
+// handleExit():
+//   Each g4_pseudo_exit instruction will be translated into EOT send.
+//
+// Terminology:
+//    Exit BB:
+//      any BBs that end with EOT send.
+//    G4_pseudo_exit :
+//      a 'ret' instruction. It may be translated either to an exit BB or
+//      to a jump to an exit BB.
+//    Raw EOT send:
+//      send with EOT set already coming into this function.
+//    EOT send:
+//      either raw EOT send or send in which g4_pseudo_exit is folded in
+//      this function.
+//
+// Computer Kernel:
+//   Normalize CFG so that it has a single exit BB and it is the last BB.
+//   (If g4_pseudo_exit is predicated or under diverged control-flow, it
+//    should be translated to a jump to the final exit BB.)
+// 3D shader:
+//   Normalize CFG so that the last BB is the exit BB.  If the input has
+//   more than one exit BBs (it seems igc always generate a single one),
+//   it remains that way without merging.
+//
+//   Note:
+//     (1) this code implies 3d shaders should have a send immediately
+//         before ret and the send must support EOT (-foldEOT must be set).
+//     (2) it also implies that 3d shaders don't support predicated ret
+//         instructions as predicated ret results in a gateway EOT send,
+//         which is only for compute kernels.
+// Special case for raw EOT sends, they are handled similar to the
+// folded EOT send of 3D shaders.
+//
+// With this, the last BB will always be an exit BB.  In addition, compute
+// kernels should have a single exit BB at the end (not counting raw EOT send).
+//
+// Last, if there is neither g4_pseudo_exit nor raw EOT send,  it remains this
+// way without an exit BB. (Probably not right, but several lit tests have no
+// ret inst. Just remain this way.)
+//
+// Note: FC kernel behavior remains unchanged with this refactor (10/2023).
+void FlowGraph::handleExit(G4_BB* firstSubroutineBB) {
+
+  // blocks that end with non-uniform or conditional return
+  std::vector<G4_BB *> exitBlocks;
+  // Last BB with EOT folded into send, including raw send.
+  G4_BB *lastEOTBB = nullptr;
+  BB_LIST_ITER iter = BBs.begin(), iterEnd = BBs.end();
+  for (; iter != iterEnd; ++iter) {
+    G4_BB *bb = *iter;
+    if (bb->size() == 0) {
+      continue;
     }
 
-    // create an exit BB
-    if (exitBlocks.size() > 0)
-    {
-        G4_BB *exitBB = createNewBB();
-
-        if (builder->getFCPatchInfo() &&
-            builder->getFCPatchInfo()->getFCComposableKernel())
-        {
-            // For FC composable kernels insert exitBB as
-            // last BB in BBs list. This automatically does
-            // jump threading.
-            BBs.push_back(exitBB);
-        }
-        else
-        {
-            BBs.insert(iter, exitBB);
-        }
-
-        std::string exitBBStr("__EXIT_BB");
-        G4_Label *exitLabel = builder->createLabel(exitBBStr, LABEL_BLOCK);
-        G4_INST* label = createNewLabelInst(exitLabel);
-        exitBB->push_back(label);
-
-        if (!(builder->getFCPatchInfo() &&
-            builder->getFCPatchInfo()->getFCComposableKernel()))
-        {
-            // Dont insert EOT send for FC composable kernels
-            exitBB->addEOTSend();
-        }
-
-        for (int i = 0, size = (int)exitBlocks.size(); i < size; i++)
-        {
-            G4_BB* retBB = exitBlocks[i];
-            addPredSuccEdges(retBB, exitBB, false);
-            G4_INST* retInst = retBB->back();
-            retBB->pop_back();
-
-            // Insert jump only if newly inserted exitBB is not lexical
-            // successor of current BB
-            auto lastBBIt = BBs.end();
-            lastBBIt--;
-            if ((*lastBBIt) == exitBB)
-            {
-                lastBBIt--;
-                if ((*lastBBIt) == retBB)
-                {
-                    // This condition is BB layout dependent.
-                    // However, we dont change BB layout in JIT
-                    // and in case we do it in future, we
-                    // will need to insert correct jumps
-                    // there to preserve correctness.
-                    continue;
-                }
-            }
-
-            if (retInst->getExecSize() == 1)
-            {
-                G4_INST* jmpInst = builder->createInternalInst(retInst->getPredicate(), G4_jmpi,
-                    NULL, false, 1, NULL, exitLabel, NULL, InstOpt_NoOpt);
-                retBB->push_back(jmpInst);
-            }
-            else
-            {
-                // uip for goto will be fixed later
-                G4_INST* gotoInst = builder->createInternalCFInst(retInst->getPredicate(),
-                    G4_goto, retInst->getExecSize(), exitLabel, exitLabel, InstOpt_NoOpt);
-                retBB->push_back(gotoInst);
-            }
-        }
+    if (bb == firstSubroutineBB) {
+      // we've reached the first subroutine's entry BB,
+      break;
     }
+
+    G4_INST *lastInst = bb->back();
+    if (lastInst->opcode() == G4_pseudo_exit) {
+      bool needsEOTSend = true;
+      if (lastInst->getExecSize() == g4::SIMD1 &&
+        !lastInst->getPredicate() &&
+        !builder->getFCPatchInfo()->getFCComposableKernel()) {
+        // uniform & unconditional return. Try to fold EOT into the BB's last
+        // instruction if it's a send that supports EOT. (Folding should happen
+        // for 3d shaders as vISA can insert EOT for compute kernel only.)
+        if (builder->getOption(vISA_foldEOTtoPrevSend) && bb->size() > 2) {
+          auto iter2 = std::prev(bb->end(), 2);
+          G4_InstSend* secondToLastInst = (*iter2)->asSendInst();
+          if (secondToLastInst && secondToLastInst->canBeEOT() &&
+            !(secondToLastInst->getMsgDesc()->getSrc1LenRegs() > 2 &&
+              VISA_WA_CHECK(builder->getPWaTable(),
+                WaSendsSrc1SizeLimitWhenEOT))) {
+            // common case for 3d shaders
+            // (note: expect 3d shaders not to have predicated ret)
+            secondToLastInst->setEOT();
+            bb->pop_back();
+            needsEOTSend = false;
+            lastEOTBB = bb;
+            if (builder->getHasNullReturnSampler() &&
+              VISA_WA_CHECK(builder->getPWaTable(), Wa_1607871015)) {
+              bb->addSamplerFlushBeforeEOT();
+            }
+          }
+        }
+      }
+      if (needsEOTSend) {
+        exitBlocks.push_back(bb);
+      }
+    } else if (lastInst->isSend() && lastInst->asSendInst()->isEOT()) {
+      // likely, raw send
+      lastEOTBB = bb;
+    }
+  }
+
+  // Last BB of the entry
+  auto lastBB = *(std::prev(iter));
+  if (exitBlocks.size() == 1 && exitBlocks[0] == lastBB) {
+    // Common case for compute kernel:
+    //   single & unconditional exit that is already at the end.
+    //
+    // Rationale for checking null predicate:
+    //   if an exit has predicate, it shall have fall-thru BB and
+    //   therefore it will not be the last BB.
+    vASSERT(lastBB->size() > 0 &&
+      lastBB->back()->opcode() == G4_pseudo_exit &&
+      !lastBB->back()->getPredicate());
+    G4_INST *lastInst = lastBB->back();
+    lastBB->pop_back();
+    if (!builder->getFCPatchInfo()->getFCComposableKernel()) {
+      // Don't insert EOT send for FC composable kernels
+      lastBB->addEOTSend(lastInst);
+    }
+  } else if (exitBlocks.size() > 0) {
+    // Create a new exit BB (note: should be for compute kernels).
+    G4_BB *exitBB = createNewBB();
+    if (builder->getFCPatchInfo()->getFCComposableKernel()) {
+      // For FC composable kernels insert exitBB as
+      // last BB in BBs list. This automatically does
+      // jump threading.
+      push_back(exitBB);
+    } else {
+      insert(iter, exitBB);
+    }
+
+    G4_Label *exitLabel = builder->createLocalBlockLabel("EXIT_BB");
+    G4_INST *label = createNewLabelInst(exitLabel);
+    exitBB->push_back(label);
+
+    // For debugInfo, use last G4_pseudo_exit's DI for EOT
+    G4_BB *lastRetBB = exitBlocks.back();
+    vASSERT(lastRetBB->size() > 0);
+    G4_INST *lastRetI = lastRetBB->back();
+
+    if (!builder->getFCPatchInfo()->getFCComposableKernel()) {
+      // Don't insert EOT send for FC composable kernels
+      exitBB->addEOTSend(lastRetI);
+    }
+
+    for (int i = 0, size = (int)exitBlocks.size(); i < size; i++) {
+      G4_BB *retBB = exitBlocks[i];
+      addPredSuccEdges(retBB, exitBB, false);
+      G4_INST *retInst = retBB->back();
+      retBB->pop_back();
+
+      // Insert jump only if newly inserted exitBB is not lexical
+      // successor of current BB
+      auto lastBBIt = BBs.end();
+      lastBBIt--;
+      if ((*lastBBIt) == exitBB) {
+        lastBBIt--;
+        if ((*lastBBIt) == retBB) {
+          // This condition is BB layout dependent.
+          // However, we don't change BB layout in JIT
+          // and in case we do it in future, we
+          // will need to insert correct jumps
+          // there to preserve correctness.
+          continue;
+        }
+      }
+
+      if (retInst->getExecSize() == g4::SIMD1) {
+        G4_INST* jmpInst = builder->createJmp(retInst->getPredicate(),
+          exitLabel, InstOpt_NoOpt, false);
+        jmpInst->inheritDIFrom(retInst);
+        retBB->push_back(jmpInst);
+      } else {
+        // uip for goto will be fixed later
+        G4_INST* gotoInst = builder->createInternalCFInst(
+          retInst->getPredicate(), G4_goto, retInst->getExecSize(), exitLabel,
+          exitLabel, InstOpt_NoOpt);
+        gotoInst->inheritDIFrom(retInst);
+        retBB->push_back(gotoInst);
+      }
+    }
+  } else if (lastEOTBB && lastEOTBB != lastBB) {
+    // create a new exit bb and move lastEOTBB's insts over
+    G4_BB *newExitBB = createNewBBWithLabel("EXIT_BB");
+    G4_Label *newExitLabel = newExitBB->getLabel();
+    newExitBB->splice(newExitBB->end(),
+      lastEOTBB, lastEOTBB->getFirstInsertPos(), lastEOTBB->end());
+    // insert goto to jump from the lastEOTBB to this new BB.
+    G4_INST *gotoInst = builder->createInternalCFInst(
+      nullptr, G4_goto, pKernel->getSimdSize(), newExitLabel,
+      newExitLabel, InstOpt_NoOpt);
+
+    // Use DI from lastEOTBB's first inst
+    gotoInst->inheritDIFrom(newExitBB->getFirstInst());
+
+    lastEOTBB->push_back(gotoInst);
+
+    insert(iter, newExitBB);
+    addPredSuccEdges(lastEOTBB, newExitBB, true);
+  }
 
 #ifdef _DEBUG
 
-    // sanity check
-    for (BB_LIST_ITER iter = BBs.begin(), iterEnd = BBs.end(); iter != iterEnd; ++iter)
-    {
-        G4_BB* bb = *iter;
-        if (bb->size() == 0)
-        {
-            continue;
-        }
-        G4_INST* lastInst = bb->back();
-        if (lastInst->opcode() == G4_pseudo_exit)
-        {
-            MUST_BE_TRUE(false, "All pseudo exits should be removed at this point");
-        }
+  // sanity check
+  for (const G4_BB *bb : BBs) {
+    if (bb->size() == 0) {
+      continue;
     }
+    const G4_INST *lastInst = bb->back();
+    if (lastInst->opcode() == G4_pseudo_exit) {
+      vISA_ASSERT_UNREACHABLE("All pseudo exits should be removed at this point");
+    }
+  }
 
 #endif
 }
 
 //
-// This phase iterates each BB and checks if the last inst of a BB is a "call foo".  If yes,
-// the algorith traverses from the block of foo to search for RETURN and link the block of
-// RETURN with the block of the return address
+// This phase iterates each BB and checks if the last inst of a BB is a "call
+// foo".  If yes, the algorithm traverses from the block of foo to search for
+// RETURN and link the block of RETURN with the block of the return address
 //
+void FlowGraph::handleReturn(Label_BB_Map &labelMap,
+                             FuncInfoHashTable &funcInfoHashTable) {
+  for (std::list<G4_BB *>::iterator it = BBs.begin(), itEnd = BBs.end();
+       it != itEnd; ++it) {
+    G4_BB *bb = (*it);
 
-void FlowGraph::handleReturn(std::map<std::string, G4_BB*>& labelMap, FuncInfoHashTable& funcInfoHashTable)
-{
-    for (std::list<G4_BB*>::iterator it = BBs.begin(), itEnd = BBs.end(); it != itEnd; ++it)
-    {
-        G4_BB* bb = (*it);
+    if (bb->isEndWithCall()) {
+      bb->setBBType(G4_BB_CALL_TYPE);
+      G4_INST *last = bb->back();
+      if (last->getSrc(0)->isLabel()) {
+        // make sure bb has only two successors, one subroutine and one return
+        // addr
+        vASSERT(bb->Succs.size() == 2);
 
-        if (bb->isEndWithCall())
-        {
-            bb->setBBType(G4_BB_CALL_TYPE);
-            G4_INST* last = bb->back();
-            if (last->getSrc(0)->isLabel())
-            {
-                // make sure bb has only two successors, one subroutine and one return addr
-                MUST_BE_TRUE1(bb->Succs.size() == 2, last->getLineNo(),
-                    ERROR_FLOWGRAPH);
-
-                // find the  subroutine BB and return Addr BB
-                std::string subName = last->getLabelStr();
-                G4_BB* subBB = labelMap[subName];
-                //
-                // the fall through BB must be the front
-                //
-                G4_BB* retAddr = bb->Succs.front();
-                linkReturnAddr(subBB, retAddr);
-
-                // set callee info for CALL
-                FuncInfoHashTable::iterator calleeInfoLoc = funcInfoHashTable.find(subBB->getId());
-
-                if (calleeInfoLoc != funcInfoHashTable.end())
-                {
-                    (*calleeInfoLoc).second->incrementCallCount();
-                    bb->setCalleeInfo((*calleeInfoLoc).second);
-                    doIPA = true;
-                }
-                else
-                {
-                    unsigned funcId = (unsigned int)funcInfoHashTable.size();
-                    FuncInfo *funcInfo = new (mem)FuncInfo(
-                        funcId, subBB, retAddr->Preds.front());
-                    std::pair<FuncInfoHashTable::iterator, bool> loc =
-                        funcInfoHashTable.insert(
-                            std::make_pair(subBB->getId(), funcInfo));
-                    subBB->setBBType(G4_BB_INIT_TYPE);
-                    retAddr->Preds.front()->setBBType(G4_BB_EXIT_TYPE);
-                    MUST_BE_TRUE(loc.second, ERROR_FLOWGRAPH);
-                    bb->setCalleeInfo((*(loc.first)).second);
-                }
-
-                // set up BB after CALL link
-                bb->setBBAfterCall(retAddr);
-                retAddr->setBBBeforeCall(bb);
-                retAddr->setBBType(G4_BB_RETURN_TYPE);
-            }
-        }
-    }
-    //
-    // remove <CALL, return addr> link when it is not a conditional call
-    //
-    for (std::list<G4_BB*>::iterator it = BBs.begin(), itEnd = BBs.end(); it != itEnd; ++it)
-    {
-        G4_BB* bb = (*it);
-
-        if (bb->isEndWithCall())
-        {
-            G4_INST* last = bb->back();
-            if (last->getPredicate() == NULL)
-            {
-                MUST_BE_TRUE(!bb->Succs.empty(), ERROR_FLOWGRAPH);
-                G4_BB* retAddr = bb->Succs.front();     // return BB must be the front
-                bb->removeSuccEdge(retAddr);
-                retAddr->removePredEdge(bb);
-            }
-        }
-    }
-}
-
-
-void FlowGraph::linkReturnAddr(G4_BB* entryBB, G4_BB* returnAddr)
-{
-
-    assert(entryBB->size() > 0 && entryBB->front()->isLabel() && "BB should start with a label");
-    auto label = entryBB->front()->getLabel();
-    assert(subroutines.count(label) && "can't find subroutine label");
-    auto subroutineBBs = subroutines[label];
-
-    for (auto bb : subroutineBBs)
-    {
-        if (!bb->empty() && bb->back()->isReturn())
-        {
-            //
-            // check the direct recursive call here!
-            //
-            if (bb == returnAddr && hasStackCalls == false)
-            {
-                MUST_BE_TRUE(false,
-                    "ERROR: Do not support recursive subroutine call!");
-            }
-            addPredSuccEdges(bb, returnAddr, false); // IMPORTANT: add to the back to allow fall through edge is in the front, which is used by fallThroughBB()
-        }
-    }
-}
-
-
-//
-// This phase iterates each BB and checks if the last inst of a BB is a "call foo".  If yes,
-// the algorith traverses from the block of foo to search for RETURN. If multiple returns exist,
-// the algorithm will merge returns into one
-// [Reason]:to handle the case when spill codes are needed between multiple return BBs of one subroutine
-//          and the afterCAll BB. It is impossible to insert spill codes of different return BBs all before
-//          afterCall BB.
-//
-void FlowGraph::mergeReturn(Label_BB_Map& map, FuncInfoHashTable& funcInfoHashTable)
-{
-
-    for (auto I = subroutines.begin(), E = subroutines.end(); I != E; ++I)
-    {
-        auto label = I->first;
-        G4_BB* subBB = I->second.front();
-        G4_BB* mergedExitBB = mergeSubRoutineReturn(label);
-
-        // update callee exit block info
-        FuncInfoHashTable::iterator calleeInfoLoc = funcInfoHashTable.find(subBB->getId());
-        // it's possible for the subroutine to never be called (e.g., kernel function)
-        if (calleeInfoLoc != funcInfoHashTable.end() && mergedExitBB)
-        {
-            (*calleeInfoLoc).second->getExitBB()->unsetBBType(G4_BB_EXIT_TYPE);
-            mergedExitBB->setBBType(G4_BB_EXIT_TYPE);
-            (*calleeInfoLoc).second->updateExitBB(mergedExitBB);
-        }
-    }
-}
-
-G4_BB* FlowGraph::mergeSubRoutineReturn(G4_Label* subroutineLabel)
-{
-
-    G4_BB* newBB = nullptr;
-
-    auto subroutineBB = subroutines[subroutineLabel];
-
-    std::vector<G4_BB*> retBBList;
-    for (auto bb : subroutineBB)
-    {
-        if (!bb->empty() && bb->back()->isReturn())
-        {
-            retBBList.push_back(bb);
-        }
-    }
-
-    if (retBBList.size() > 1)     // For return number >1, need to merge returns
-    {
-        builder->instList.clear();
-
+        // find the subroutine BB and return Addr BB
+        G4_BB *subBB = labelMap[last->getSrc(0)->asLabel()];
         //
-        // insert newBB to fg.BBs list
+        // the fall through BB must be the front
         //
-        newBB = createNewBB();
-        BBs.insert(BBs.end(), newBB);
-        // choose the last BB in retBBList as a candidate
-        G4_BB* candidateBB = *(retBBList.rbegin());
-        // Add <newBB, succBB> edges
-        G4_INST* last = candidateBB->back();
-        BB_LIST_ITER succIt = (last->getPredicate() == NULL) ? candidateBB->Succs.begin() : (++candidateBB->Succs.begin());
-        BB_LIST_ITER succItEnd = candidateBB->Succs.end();
-        // link new ret BB with each call site
-        for (; succIt != succItEnd; ++succIt) {
-            addPredSuccEdges(newBB, (*succIt), false);
+        G4_BB *retAddr = bb->Succs.front();
+        if (retAddr->Preds.size() > 1) {
+          // Create an empty BB as a new RETURN BB as we want RETURN BB
+          // to be reached only by CALL BB.  Note that at this time, call
+          // return edge has not been added yet.
+          G4_INST *I0 = retAddr->getFirstInst();
+          if (I0 == nullptr)
+            I0 = last;
+          G4_BB *newRetBB = createNewBBWithLabel("Return_BB");
+          bb->removeSuccEdge(retAddr);
+          retAddr->removePredEdge(bb);
+          addPredSuccEdges(bb, newRetBB, true);
+          addPredSuccEdges(newRetBB, retAddr, true);
+
+          insert(std::next(it), newRetBB);
+          retAddr = newRetBB;
         }
+        // Add EXIT->RETURN edge.
+        linkReturnAddr(subBB, retAddr);
 
-        //
-        // Create a label for the newBB and insert return to new BB
-        //
-        std::string str = "LABEL__" + std::to_string(newBB->getId());
-        G4_Label* lab = builder->createLabel(str, LABEL_BLOCK);
-        G4_INST* labelInst = createNewLabelInst(lab);
+        // set callee info for CALL
+        FuncInfoHashTable::iterator calleeInfoLoc =
+            funcInfoHashTable.find(subBB->getId());
 
-        // exitBB is really just a dummy one for analysis, and does not need a return
-        // we will instead leave the return in each of its predecessors
-        newBB->push_back(labelInst);
-
-        //
-        // Deal with all return BBs
-        //
-        for (auto it = retBBList.begin(); it != retBBList.end(); ++it)
-        {
-            G4_BB * retBB = (*it);
-            if (retBB->getId() == newBB->getId())
-            {
-                continue;
-            }
-            last = retBB->back();
-            // remove <retBB,its succBB> edges, do not remove the fall through edge if predicated
-            BB_LIST retSuccsList;
-            retSuccsList.assign(retBB->Succs.begin(), retBB->Succs.end());
-            for (BB_LIST_ITER retSuccIt = retSuccsList.begin(); retSuccIt != retSuccsList.end(); ++retSuccIt)
-            {
-                G4_BB * retSuccBB = (*retSuccIt);
-                if (last->getPredicate() != NULL && retSuccIt == retSuccsList.begin()) continue;
-                retBB->removeSuccEdge(retSuccBB);
-                retSuccBB->removePredEdge(retBB);
-            }
-            // Add <retBB,newBB> edges
-            addPredSuccEdges(retBB, newBB, false);
-        }
-    }
-
-    return newBB;
-}
-
-void FlowGraph::decoupleInitBlock(G4_BB* bb, FuncInfoHashTable& funcInfoHashTable)
-{
-    G4_BB* oldInitBB = bb;
-    G4_BB* newInitBB = createNewBB();
-    BBs.insert(BBs.end(), newInitBB);
-
-    FuncInfoHashTable::iterator old_iter = funcInfoHashTable.find(oldInitBB->getId());
-    MUST_BE_TRUE(old_iter != funcInfoHashTable.end(), " Function info is not in hashtable.");
-    G4_BB* exitBB = (*old_iter).second->getExitBB();
-    unsigned funcId = (*old_iter).second->getId();
-
-    BB_LIST_ITER kt = oldInitBB->Preds.begin();
-    while (kt != oldInitBB->Preds.end())
-    {
-        // the pred of this new INIT BB are all call BB
-        if ((*kt)->getBBType() & G4_BB_CALL_TYPE) {
-
-            newInitBB->Preds.push_back((*kt));
-
-            BB_LIST_ITER jt = (*kt)->Succs.begin();
-            while (jt != (*kt)->Succs.end()) {
-                if ((*jt) == oldInitBB)
-                {
-                    break;
-                }
-                jt++;
-            }
-            MUST_BE_TRUE(jt != (*kt)->Succs.end(), ERROR_FLOWGRAPH);
-            (*kt)->Succs.insert(jt, newInitBB);
-            (*kt)->Succs.erase(jt);
-
-            // update info in func table
-            FuncInfoHashTable::iterator calleeInfoLoc = funcInfoHashTable.find(newInitBB->getId());
-
-            if (calleeInfoLoc != funcInfoHashTable.end()) {
-                (*calleeInfoLoc).second->incrementCallCount();
-                (*kt)->setCalleeInfo((*calleeInfoLoc).second);
-            }
-            else {
-                FuncInfo *funcInfo = new (mem)FuncInfo(
-                    funcId, newInitBB, exitBB);
-                std::pair<FuncInfoHashTable::iterator, bool> loc =
-                    funcInfoHashTable.insert(
-                        std::make_pair(newInitBB->getId(), funcInfo));
-                MUST_BE_TRUE(loc.second, ERROR_FLOWGRAPH);
-                (*kt)->setCalleeInfo((*(loc.first)).second);
-            }
-
-            BB_LIST_ITER tmp_kt = kt;
-            ++kt;
-            // erase this pred from old INIT BB's pred
-            oldInitBB->Preds.erase(tmp_kt);
-        }
-        else
-        {
-            ++kt;
-        }
-    }
-
-    // Erase item from unordered_map using
-    // key rather than iterator since iterator may be
-    // invalid due to insert operation since last find.
-    {
-        FuncInfoHashTable::iterator calleeInfoLoc = funcInfoHashTable.find(oldInitBB->getId());
         if (calleeInfoLoc != funcInfoHashTable.end()) {
-            (*calleeInfoLoc).second->~FuncInfo();
+          (*calleeInfoLoc).second->incrementCallCount();
+          bb->setCalleeInfo((*calleeInfoLoc).second);
+          doIPA = true;
+        } else {
+          unsigned funcId = (unsigned)funcInfoHashTable.size();
+          FuncInfo *funcInfo =
+              new (mem) FuncInfo(funcId, subBB, retAddr->Preds.front());
+          std::pair<FuncInfoHashTable::iterator, bool> loc =
+              funcInfoHashTable.insert(
+                  std::make_pair(subBB->getId(), funcInfo));
+          subBB->setBBType(G4_BB_INIT_TYPE);
+          retAddr->Preds.front()->setBBType(G4_BB_EXIT_TYPE);
+          vISA_ASSERT(loc.second, ERROR_FLOWGRAPH);
+          bb->setCalleeInfo((*(loc.first)).second);
         }
-        funcInfoHashTable.erase(oldInitBB->getId());
+        retAddr->setBBType(G4_BB_RETURN_TYPE);
+      }
     }
 
-    oldInitBB->unsetBBType(G4_BB_INIT_TYPE);
-    newInitBB->setBBType(G4_BB_INIT_TYPE);
-    addPredSuccEdges(newInitBB, oldInitBB);
+    if (bb->isEndWithFCall()) {
+      // normalizeFlowGraph() process FCALL BB. (Maybe should be processed
+      // here?) Here just set BB type
+      bb->setBBType(G4_BB_FCALL_TYPE);
+    }
+  }
+  //
+  // remove <CALL, return addr> link when it is not a conditional call
+  //
+  for (G4_BB *bb : BBs) {
+    if (bb->isEndWithCall()) {
+      G4_INST *last = bb->back();
+      if (last->getPredicate() == NULL) {
+        vISA_ASSERT(!bb->Succs.empty(), ERROR_FLOWGRAPH);
+        G4_BB *retAddr = bb->Succs.front(); // return BB must be the front
+        bb->removeSuccEdge(retAddr);
+        retAddr->removePredEdge(bb);
+      }
+    }
 
-    std::string blockName = "LABEL__EMPTYBB__" + std::to_string(newInitBB->getId());
-    G4_Label* label = builder->createLabel(blockName, LABEL_BLOCK);
-    G4_INST* labelInst = createNewLabelInst(label);
-    newInitBB->push_back(labelInst);
+    if (bb->isLastInstEOT() && !bb->back()->isReturn()) {
+      G4_BB *succ = bb->getPhysicalSucc();
+      if (succ && succ->Preds.empty() &&
+           succ->getBBType() != G4_BB_INIT_TYPE) {
+        succ->Preds.push_back(bb);
+        bb->Succs.push_back(succ);
+      }
+    }
+  }
 }
 
+void FlowGraph::linkReturnAddr(G4_BB *entryBB, G4_BB *returnAddr) {
 
-void FlowGraph::decoupleExitBlock(G4_BB* bb)
-{
-    G4_BB* oldExitBB = bb;
-    G4_BB* newExitBB = createNewBB();
-    BBs.insert(BBs.end(), newExitBB);
+  vISA_ASSERT(entryBB->size() > 0 && entryBB->front()->isLabel(),
+         "BB should start with a label");
+  auto label = entryBB->front()->getLabel();
+  vISA_ASSERT(subroutines.count(label), "can't find subroutine label");
+  auto subroutineBBs = subroutines[label];
 
-    BB_LIST_ITER kt = oldExitBB->Succs.begin();
-
-    while (kt != oldExitBB->Succs.end())
-    {
-        // the succs of this new EXIT BB are all call ret
-        if ((*kt)->getBBType() & G4_BB_RETURN_TYPE) {
-
-            newExitBB->Succs.push_back((*kt));
-
-            BB_LIST_ITER jt = (*kt)->Preds.begin();
-            while (jt != (*kt)->Preds.end()) {
-                if ((*jt) == oldExitBB)
-                {
-                    break;
-                }
-                jt++;
-            }
-            MUST_BE_TRUE(jt != (*kt)->Preds.end(), ERROR_FLOWGRAPH);
-            (*kt)->Preds.insert(jt, newExitBB);
-            (*kt)->Preds.erase(jt);
-
-            (*kt)->BBBeforeCall()->getCalleeInfo()->updateExitBB(newExitBB);
-
-            BB_LIST_ITER tmp_kt = kt;
-            ++kt;
-            // erase this succ from old EXIT BB's succs
-            oldExitBB->Succs.erase(tmp_kt);
-        }
-        else {
-            ++kt;
-        }
+  for (auto bb : subroutineBBs) {
+    if (!bb->empty() && bb->back()->isReturn()) {
+      //
+      // check the direct recursive call here!
+      //
+      if (bb == returnAddr && hasStackCalls == false) {
+        vISA_ASSERT(false, "ERROR: Do not support recursive subroutine call!");
+      }
+      addPredSuccEdges(
+          bb, returnAddr,
+          false); // IMPORTANT: add to the back to allow fall through edge is in
+                  // the front, which is used by fallThroughBB()
     }
-
-    oldExitBB->unsetBBType(G4_BB_EXIT_TYPE);
-    newExitBB->setBBType(G4_BB_EXIT_TYPE);
-    addPredSuccEdges(oldExitBB, newExitBB);
-
-    std::string str = "LABEL__EMPTYBB__" + std::to_string(newExitBB->getId());
-    G4_Label* label = builder->createLabel(str, LABEL_BLOCK);
-    G4_INST* labelInst = createNewLabelInst(label);
-    newExitBB->push_back(labelInst);
+  }
 }
 
-void FlowGraph::decoupleReturnBlock(G4_BB* bb)
-{
-    G4_BB* oldRetBB = bb;
-    G4_BB* newRetBB = createNewBB();
-    BBs.insert(BBs.end(), newRetBB);
-    G4_BB* itsExitBB = oldRetBB->BBBeforeCall()->getCalleeInfo()->getExitBB();
+//
+// This phase iterates each BB and checks if the last inst of a BB is a "call
+// foo".  If yes, the algorith traverses from the block of foo to search for
+// RETURN. If multiple returns exist, the algorithm will merge returns into one
+// [Reason]:to handle the case when spill codes are needed between multiple
+// return BBs of one subroutine
+//          and the afterCAll BB. It is impossible to insert spill codes of
+//          different return BBs all before afterCall BB.
+//
+void FlowGraph::mergeReturn(FuncInfoHashTable &funcInfoHashTable) {
 
-    BB_LIST_ITER jt = itsExitBB->Succs.begin();
-    BB_LIST_ITER jtEnd = itsExitBB->Succs.end();
+  for (auto I = subroutines.begin(), E = subroutines.end(); I != E; ++I) {
+    auto label = I->first;
+    G4_BB *subBB = I->second.front();
+    G4_BB *mergedExitBB = mergeSubRoutineReturn(label);
 
-    for (; jt != jtEnd; ++jt)
-    {
-        if ((*jt) == oldRetBB)
-        {
-            break;
-        }
+    // update callee exit block info
+    FuncInfoHashTable::iterator calleeInfoLoc =
+        funcInfoHashTable.find(subBB->getId());
+    // it's possible for the subroutine to never be called (e.g., kernel
+    // function)
+    if (calleeInfoLoc != funcInfoHashTable.end() && mergedExitBB) {
+      calleeInfoLoc->second->getExitBB()->unsetBBType(G4_BB_EXIT_TYPE);
+      mergedExitBB->setBBType(G4_BB_EXIT_TYPE);
+      calleeInfoLoc->second->updateExitBB(mergedExitBB);
     }
-
-    MUST_BE_TRUE(jt != itsExitBB->Succs.end(), ERROR_FLOWGRAPH);
-
-    itsExitBB->Succs.insert(jt, newRetBB);
-    itsExitBB->Succs.erase(jt);
-    newRetBB->Preds.push_back(itsExitBB);
-    newRetBB->Succs.push_back(oldRetBB);
-
-    BB_LIST_ITER kt = oldRetBB->Preds.begin();
-    BB_LIST_ITER ktEnd = oldRetBB->Preds.end();
-
-    for (; kt != ktEnd; ++kt)
-    {
-        if ((*kt) == itsExitBB)
-        {
-            break;
-        }
-    }
-
-    MUST_BE_TRUE(kt != oldRetBB->Preds.end(), ERROR_FLOWGRAPH);
-
-    oldRetBB->Preds.insert(kt, newRetBB);
-    oldRetBB->Preds.erase(kt);
-    oldRetBB->Preds.unique();
-
-
-    oldRetBB->unsetBBType(G4_BB_RETURN_TYPE);
-    newRetBB->setBBType(G4_BB_RETURN_TYPE);
-
-    newRetBB->setBBBeforeCall(oldRetBB->BBBeforeCall());
-    oldRetBB->BBBeforeCall()->setBBAfterCall(newRetBB);
-
-    bb->setBBBeforeCall(NULL);
-
-    std::string str = "LABEL__EMPTYBB__" + std::to_string(newRetBB->getId());
-    G4_Label* label = builder->createLabel(str, LABEL_BLOCK);
-    G4_INST* labelInst = createNewLabelInst(label);
-    newRetBB->push_back(labelInst);
+  }
 }
 
-void FlowGraph::normalizeSubRoutineBB(FuncInfoHashTable& funcInfoTable)
-{
-    for (BB_LIST_ITER it = BBs.begin(); it != BBs.end(); ++it)
-    {
-        if (((*it)->getBBType() & G4_BB_CALL_TYPE))
-        {
-            G4_BB* callBB = (*it);
+G4_BB *FlowGraph::mergeSubRoutineReturn(G4_Label *subroutineLabel) {
 
-            if (callBB->getBBType() & G4_BB_INIT_TYPE)
-            {
-                decoupleInitBlock(callBB, funcInfoTable);
-            }
-            if (callBB->getBBType() & G4_BB_EXIT_TYPE)
-            {
-                decoupleExitBlock(callBB);
-            }
+  G4_BB *newBB = nullptr;
 
-            if (callBB->getBBType() & G4_BB_RETURN_TYPE)
-            {
-                decoupleReturnBlock(callBB);
-            }
-        }
-        else if (((*it)->getBBType() & G4_BB_INIT_TYPE))
-        {
-            G4_BB* initBB = (*it);
-            if (initBB->getBBType() != G4_BB_INIT_TYPE)
-            {
-                decoupleInitBlock(initBB, funcInfoTable);
-            }
-        }
-        else if (((*it)->getBBType() & G4_BB_EXIT_TYPE))
-        {
-            G4_BB* exitBB = (*it);
+  auto subroutineBB = subroutines[subroutineLabel];
 
-            if (exitBB->getBBType() & G4_BB_INIT_TYPE)
-            {
-                decoupleInitBlock(exitBB, funcInfoTable);
-            }
-            if (exitBB->getBBType() & G4_BB_CALL_TYPE)
-            {
-                decoupleExitBlock(exitBB);
-            }
-
-            if (exitBB->getBBType() & G4_BB_RETURN_TYPE)
-            {
-                decoupleReturnBlock(exitBB);
-            }
-        }
-        else if (((*it)->getBBType() & G4_BB_RETURN_TYPE))
-        {
-            G4_BB* retBB = (*it);
-
-            if (retBB->getBBType() & G4_BB_INIT_TYPE)
-            {
-                MUST_BE_TRUE(false, ERROR_FLOWGRAPH);
-            }
-            if (retBB->getBBType() & G4_BB_EXIT_TYPE)
-            {
-                MUST_BE_TRUE(!(retBB->getBBType() & G4_BB_CALL_TYPE), ERROR_FLOWGRAPH);
-                decoupleReturnBlock(retBB);
-            }
-            else if (retBB->getBBType() & G4_BB_CALL_TYPE)
-            {
-                decoupleReturnBlock(retBB);
-            }
-            else if (retBB->Preds.size() > 1)
-            {
-                decoupleReturnBlock(retBB);
-            }
-        }
+  std::vector<G4_BB *> retBBList;
+  for (auto bb : subroutineBB) {
+    if (!bb->empty() && bb->back()->isReturn()) {
+      retBBList.push_back(bb);
     }
+  }
+
+  if (retBBList.size() > 1) // For return number >1, need to merge returns
+  {
+    builder->instList.clear();
+
+    //
+    // insert newBB to fg.BBs list
+    //
+    newBB = createNewBB();
+    insert(BBs.end(), newBB);
+    // choose the last BB in retBBList as a candidate
+    G4_BB *candidateBB = *(retBBList.rbegin());
+    // Add <newBB, succBB> edges
+    G4_INST *last = candidateBB->back();
+    BB_LIST_ITER succIt = (last->getPredicate() == NULL)
+                              ? candidateBB->Succs.begin()
+                              : (++candidateBB->Succs.begin());
+    BB_LIST_ITER succItEnd = candidateBB->Succs.end();
+    // link new ret BB with each call site
+    for (; succIt != succItEnd; ++succIt) {
+      addPredSuccEdges(newBB, (*succIt), false);
+    }
+
+    //
+    // Create a label for the newBB and insert return to new BB
+    //
+    G4_Label *lab = builder->createLocalBlockLabel();
+    G4_INST *labelInst = createNewLabelInst(lab);
+
+    // exitBB is really just a dummy one for analysis, and does not need a
+    // return we will instead leave the return in each of its predecessors
+    newBB->push_back(labelInst);
+
+    //
+    // Deal with all return BBs
+    //
+    for (G4_BB *retBB : retBBList) {
+      if (retBB->getId() == newBB->getId()) {
+        continue;
+      }
+      last = retBB->back();
+      // remove <retBB,its succBB> edges, do not remove the fall through edge if
+      // predicated
+      BB_LIST retSuccsList;
+      retSuccsList.assign(retBB->Succs.begin(), retBB->Succs.end());
+      for (BB_LIST_ITER retSuccIt = retSuccsList.begin();
+           retSuccIt != retSuccsList.end(); ++retSuccIt) {
+        G4_BB *retSuccBB = (*retSuccIt);
+        if (last->getPredicate() != NULL && retSuccIt == retSuccsList.begin())
+          continue;
+        retBB->removeSuccEdge(retSuccBB);
+        retSuccBB->removePredEdge(retBB);
+      }
+      // Add <retBB,newBB> edges
+      addPredSuccEdges(retBB, newBB, false);
+    }
+  }
+
+  return newBB;
+}
+
+void FlowGraph::decoupleInitBlock(G4_BB *bb,
+                                  FuncInfoHashTable &funcInfoHashTable) {
+  G4_BB *oldInitBB = bb;
+  G4_BB *newInitBB = createNewBB();
+  BB_LIST_ITER insertBefore = std::find(BBs.begin(), BBs.end(), bb);
+  vISA_ASSERT(insertBefore != BBs.end(), ERROR_FLOWGRAPH);
+  insert(insertBefore, newInitBB);
+
+  BB_LIST_ITER kt = oldInitBB->Preds.begin();
+  while (kt != oldInitBB->Preds.end()) {
+    // the pred of this new INIT BB are all call BB
+    if ((*kt)->getBBType() & G4_BB_CALL_TYPE) {
+
+      newInitBB->Preds.push_back((*kt));
+
+      BB_LIST_ITER jt = (*kt)->Succs.begin();
+      while (jt != (*kt)->Succs.end()) {
+        if ((*jt) == oldInitBB) {
+          break;
+        }
+        jt++;
+      }
+      vISA_ASSERT(jt != (*kt)->Succs.end(), ERROR_FLOWGRAPH);
+      (*kt)->Succs.insert(jt, newInitBB);
+      (*kt)->Succs.erase(jt);
+
+      BB_LIST_ITER tmp_kt = kt;
+      ++kt;
+      // erase this pred from old INIT BB's pred
+      oldInitBB->Preds.erase(tmp_kt);
+    } else {
+      ++kt;
+    }
+  }
+
+  FuncInfoHashTable::iterator old_iter =
+      funcInfoHashTable.find(oldInitBB->getId());
+  vISA_ASSERT(old_iter != funcInfoHashTable.end(),
+               " Function info is not in hashtable.");
+  FuncInfo *funcInfo = old_iter->second;
+
+  // Erase the old item from unordered_map and add the new one.
+  funcInfo->updateInitBB(newInitBB);
+  funcInfoHashTable.erase(old_iter);
+  funcInfoHashTable.insert(std::make_pair(newInitBB->getId(), funcInfo));
+
+  oldInitBB->unsetBBType(G4_BB_INIT_TYPE);
+  newInitBB->setBBType(G4_BB_INIT_TYPE);
+  addPredSuccEdges(newInitBB, oldInitBB);
+
+  // newInitBB has the original label; oldInitBB has the new one.
+  G4_Label *label = builder->createLocalBlockLabel("origEntry");
+  G4_INST *labelInst = createNewLabelInst(label);
+  G4_INST* origLabelInst = oldInitBB->front();
+  oldInitBB->pop_front();
+  oldInitBB->push_front(labelInst);
+  newInitBB->push_back(origLabelInst);
+}
+
+void FlowGraph::decoupleReturnBlock(G4_BB *bb) {
+  G4_BB *oldRetBB = bb;
+  G4_BB *itsExitBB = oldRetBB->BBBeforeCall()->getCalleeInfo()->getExitBB();
+  G4_BB *newRetBB = createNewBB();
+  BB_LIST_ITER insertBefore = std::find(BBs.begin(), BBs.end(), bb);
+  vISA_ASSERT(insertBefore != BBs.end(), ERROR_FLOWGRAPH);
+  insert(insertBefore, newRetBB);
+
+  std::replace(itsExitBB->Succs.begin(), itsExitBB->Succs.end(), oldRetBB,
+               newRetBB);
+  newRetBB->Preds.push_back(itsExitBB);
+  newRetBB->Succs.push_back(oldRetBB);
+
+  std::replace(oldRetBB->Preds.begin(), oldRetBB->Preds.end(), itsExitBB,
+               newRetBB);
+  oldRetBB->Preds.unique();
+
+  oldRetBB->unsetBBType(G4_BB_RETURN_TYPE);
+  newRetBB->setBBType(G4_BB_RETURN_TYPE);
+
+  newRetBB->markEmpty(builder);
+}
+
+// Make sure that a BB is at most one of CALL/RETURN/EXIT/INIT. If any
+// BB is both, say INIT and CALL, decouple them by inserting a new BB.
+// [The above comments are post-added from reading the code.]
+//
+// The inserted BB must be in the original place so that each subroutine
+// has a list of consecutive BBs.
+void FlowGraph::normalizeSubRoutineBB(FuncInfoHashTable &funcInfoTable) {
+  setPhysicalPredSucc();
+  for (G4_BB *bb : BBs) {
+    if ((bb->getBBType() & G4_BB_CALL_TYPE)) {
+      if (bb->getBBType() & G4_BB_EXIT_TYPE) {
+        // As call BB has RETURN BB as fall-thru, cannot be EXIT
+        vISA_ASSERT(false, ERROR_FLOWGRAPH);
+      }
+
+      // BB could be either INIT or RETURN, but not both.
+      if (bb->getBBType() & G4_BB_INIT_TYPE) {
+        decoupleInitBlock(bb, funcInfoTable);
+      } else if (bb->getBBType() & G4_BB_RETURN_TYPE) {
+        decoupleReturnBlock(bb);
+      }
+    } else if ((bb->getBBType() & G4_BB_INIT_TYPE)) {
+      if (bb->getBBType() & G4_BB_RETURN_TYPE) {
+        // As retrun BB must have a pred, it cannot be init BB
+        vISA_ASSERT(false, ERROR_FLOWGRAPH);
+      }
+
+      // Two possible combinations: INIT & CALL, or INIT & EXIT. INIT & CALL has
+      // been processed in the previous IF, here only INIT and EXIT is possible.
+      if (bb->getBBType() & G4_BB_EXIT_TYPE) {
+        decoupleInitBlock(bb, funcInfoTable);
+      }
+    } else if ((bb->getBBType() & G4_BB_EXIT_TYPE)) {
+      // Only EXIT & RETURN are possible. (INIT & EXIT
+      // has been processed)
+      if (bb->getBBType() & G4_BB_RETURN_TYPE) {
+        decoupleReturnBlock(bb);
+      }
+    } else if ((bb->getBBType() & G4_BB_RETURN_TYPE)) {
+      // Do we need to do this ?
+      if (bb->Preds.size() > 1) {
+        decoupleReturnBlock(bb);
+      }
+    }
+  }
 }
 
 //
@@ -1699,1423 +1615,2223 @@ void FlowGraph::normalizeSubRoutineBB(FuncInfoHashTable& funcInfoTable)
 // preId set according to the ordering. Blocks that never get visited will
 // have their preId unmodified.
 //
-void doDFS(G4_BB* startBB, unsigned int p)
-{
-    unsigned int currP = p;
-    std::stack<G4_BB*> traversalStack;
-    traversalStack.push(startBB);
+static void doDFS(G4_BB *startBB, unsigned int p, BBIDMap &preIDMap) {
+  unsigned int currP = p;
+  std::stack<G4_BB *> traversalStack;
+  traversalStack.push(startBB);
 
-    while (!traversalStack.empty())
-    {
-        G4_BB* currBB = traversalStack.top();
-        traversalStack.pop();
-        if (currBB->getPreId() != UINT_MAX)
-        {
+  while (!traversalStack.empty()) {
+    G4_BB *currBB = traversalStack.top();
+    traversalStack.pop();
+    if (preIDMap.at(currBB) != UINT_MAX) {
+      continue;
+    }
+    preIDMap[currBB] = currP++;
+
+    for (G4_BB *tmp : currBB->Succs) {
+      if (preIDMap.at(tmp) == UINT_MAX) {
+        traversalStack.push(tmp);
+      }
+    }
+  }
+}
+
+void FlowGraph::recomputePreId(BBIDMap &IDMap) {
+  unsigned preId = 0;
+  //
+  // initializations
+  //
+  for (G4_BB *bb : BBs) {
+    IDMap[bb] = UINT_MAX;
+  }
+  //
+  // assign DFS based pre/rpost ids to all blocks in the main program
+  //
+  doDFS(getEntryBB(), preId, IDMap);
+
+  // The DFS above follows every successor edge unconditionally, including the
+  // EXIT->RETURN edges added when subroutines are normalized into CALL/INIT/
+  // EXIT/RETURN blocks. A RETURN block is the continuation after a call, so it
+  // is only genuinely reachable when its paired CALL block is reachable. When a
+  // subroutine is shared between a reachable caller and an unreachable one, the
+  // DFS flows out of the (reachable) callee's EXIT into the unreachable
+  // caller's RETURN block, marking it and all the code after the dead call
+  // reachable. (The same applies to a CALL-RETURN cycle with no external entry,
+  // where the CALL only looks reachable through its own RETURN block.)
+  //
+  // Recompute reachability from the entry honoring an EXIT->RETURN edge only
+  // once the RETURN block's paired CALL block is itself reachable, and mark
+  // everything the gated walk cannot reach unreachable. Iterate to a fixpoint
+  // because a callee's EXIT may be visited before the CALL site is known
+  // reachable. The pre-order ids of surviving blocks are left untouched, since
+  // dominator analysis relies on them (a fully-reachable graph keeps them all).
+  std::unordered_set<G4_BB *> reachable;
+  reachable.insert(getEntryBB());
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    for (G4_BB *bb : BBs) {
+      if (!reachable.count(bb))
+        continue;
+      for (G4_BB *succ : bb->Succs) {
+        if (reachable.count(succ))
+          continue;
+        // Gate the EXIT->RETURN edge on its paired CALL block being reachable;
+        // a skipped edge is retried on a later iteration once that CALL is.
+        if ((bb->getBBType() & G4_BB_EXIT_TYPE) &&
+            (succ->getBBType() & G4_BB_RETURN_TYPE)) {
+          G4_BB *callBB = succ->getPhysicalPred();
+          if (!callBB || !reachable.count(callBB))
             continue;
         }
-        currBB->setPreId(currP++);
-
-        BB_LIST_ITER IE = currBB->Succs.end();
-        for (BB_LIST_ITER it = currBB->Succs.begin(); it != IE; ++it)
-        {
-            G4_BB* tmp = *it;
-            if (tmp->getPreId() == UINT_MAX)
-            {
-                traversalStack.push(tmp);
-            }
-        }
+        reachable.insert(succ);
+        changed = true;
+      }
     }
+  }
+
+  for (G4_BB *bb : BBs) {
+    if (!reachable.count(bb))
+      IDMap[bb] = UINT_MAX;
+  }
 }
 
 //
-// The optimization pass will remove unreachable blocks from functions. Later compilation phases
-// assume that the only unreachable code that can exist in a function is the block with
-// return/pseudo_fret instruction. All other unreachable code should be removed. The only time
-// blocks with return/pseudo_fret will be removed is when the header of that function itself
+// The optimization pass will remove unreachable blocks from functions. Later
+// compilation phases assume that the only unreachable code that can exist in a
+// function is the block with return/pseudo_fret instruction. All other
+// unreachable code should be removed. The only time blocks with
+// return/pseudo_fret will be removed is when the header of that function itself
 // is deemed unreachable.
 //
-void FlowGraph::removeUnreachableBlocks()
-{
-    unsigned preId = 0;
-    std::vector<bool> canRemove(BBs.size(), false);
+void FlowGraph::removeUnreachableBlocks(FuncInfoHashTable &funcInfoHT) {
+  BBIDMap preIDMap;
+  recomputePreId(preIDMap);
 
-    //
-    // initializations
-    //
-    for (std::list<G4_BB*>::iterator it = BBs.begin(), itEnd = BBs.end(); it != itEnd; ++it)
-    {
-        (*it)->setPreId(UINT_MAX);
-    }
-    //
-    // assign DFS based pre/rpost ids to all blocks in the main program
-    //
-    doDFS(getEntryBB(), preId);
-
-    for (BB_LIST_ITER it = BBs.begin(), itEnd = BBs.end(); it != itEnd; ++it)
-    {
-        if ((*it)->getPreId() == UINT_MAX)
-        {
-            // Entire function is unreachable. So it should be ok
-            // to delete the return as well.
-            canRemove[(*it)->getId()] = true;
+  //
+  // Basic blocks with preId/rpostId set to UINT_MAX are unreachable.
+  // Special handling:
+  //   1. If CALL_BB isn't dead, don't remove RETURN_BB;
+  //   2. If INIT_BB isn't dead, don't remove EXIT_BB.
+  //   3. For BB with EOT, don't remove it.
+  //   4. Don't remove pseudo_fret ever as the function may be extern.
+  // (Note that in BB list (BBs), CALL_BB appears before RETURN_BB and INIT_BB
+  //  appears before EXIT_BB. The algo works under this assumpion.)
+  BB_LIST_ITER it = BBs.begin();
+  while (it != BBs.end()) {
+    G4_BB *bb = (*it);
+    if (preIDMap.at(bb) == UINT_MAX) {
+      if (bb->getBBType() & G4_BB_INIT_TYPE) {
+        // Remove it from funcInfoHT.
+        int funcId = bb->getId();
+        [[maybe_unused]] unsigned numErased = funcInfoHT.erase(funcId);
+        vASSERT(numErased == 1);
+      } else if (bb->getBBType() & G4_BB_CALL_TYPE) {
+        // If call bb is removed, its return BB should be removed as well.
+        G4_BB *retBB = bb->getPhysicalSucc();
+        vISA_ASSERT(retBB, "vISA ICE: missing Return BB");
+        if (preIDMap.at(retBB) != UINT_MAX) {
+          preIDMap[retBB] = UINT_MAX;
         }
+      }
 
-    }
+      // EOT should be in entry function, we keep it for now.
+      if (bb->size() > 0 && bb->back()->isEOT()) {
+        ++it;
+        continue;
+      }
 
-    //
-    // Basic blocks with preId/rpostId set to UINT_MAX are unreachable
-    //
-    BB_LIST_ITER it = BBs.begin();
-    while (it != BBs.end())
-    {
-        G4_BB* bb = (*it);
+      // preserve pseudo_fret BB
+      if (bb->isEndWithFRet()) {
+          ++it;
+        continue;
+      }
 
-        if (bb->getPreId() == UINT_MAX)
-        {
-            //leaving dangling BBs with return/EOT in for now.
-            //workaround to handle unreachable return
-            //for example return after infinite loop.
-            if (((bb->isEndWithFRet() || (bb->size() > 0 && (G4_INST*)bb->back()->isReturn()))) ||
-                (bb->size() > 0 && bb->back()->isEOT()))
-            {
-                it++;
-                continue;
-            }
-
-            while (bb->Succs.size() > 0)
-            {
-                removePredSuccEdges(bb, bb->Succs.front());
-            }
-
-            BB_LIST_ITER prev = it;
-            prev++;
-            BBs.erase(it);
-            it = prev;
+      // Remove successors that become unreachable after BB deletion.
+      // Case 1: Normal successor that has only one incoming edge
+      // Case 2: Loop successor that has two incoming edges (one being the loop
+      // back-edge)
+      for (G4_BB *succ : bb->Succs) {
+        if (succ->Preds.size() == 1)
+          preIDMap[succ] = UINT_MAX;
+        else if (succ->Preds.size() == 2 &&
+                 std::any_of(succ->Preds.begin(), succ->Preds.end(),
+                             [&](G4_BB *pred) { return succ == pred; })) {
+          preIDMap[succ] = UINT_MAX;
         }
-        else
-        {
-            it++;
-        }
-    }
+      }
 
-    reassignBlockIDs();
+      // Now, remove bb.
+      while (bb->Succs.size() > 0) {
+        removePredSuccEdges(bb, bb->Succs.front());
+      }
+      if (bb->getBBType() & G4_BB_RETURN_TYPE) {
+        // As callee may be live, need to remove pred edges from exit BB.
+        for (auto &II : bb->Preds) {
+          G4_BB *exitBB = II;
+          if (exitBB->getBBType() & G4_BB_EXIT_TYPE) {
+            removePredSuccEdges(exitBB, bb);
+            break;
+          }
+        }
+      }
+
+      BB_LIST_ITER prev = it;
+      ++it;
+      erase(prev);
+    } else {
+      if (bb->getBBType() & G4_BB_CALL_TYPE) {
+        // CALL BB isn't dead, don't remove return BB.
+        G4_BB *retBB = bb->getPhysicalSucc();
+        vISA_ASSERT(retBB && (retBB->getBBType() & G4_BB_RETURN_TYPE),
+               "vISA ICE: missing RETURN BB");
+        if (preIDMap.at(retBB) == UINT_MAX) {
+          // For example,
+          //    CALL_BB  : call A   succ: init_BB
+          //    RETURN_BB: pred: exit_BB
+          //
+          //    // subroutine A
+          //    init_BB:
+          //       while (true) ...;  // inifinite loop
+          //    exit_BB:  succ : RETURN_BB
+          // Both RETURN_BB and exit_BB are unreachable, but
+          // we keep both!
+          preIDMap[retBB] = UINT_MAX - 1;
+        }
+      } else if (bb->getBBType() & G4_BB_INIT_TYPE) {
+        // function isn't dead, don't remove exit BB.
+        int funcId = bb->getId();
+        auto entry = funcInfoHT.find(funcId);
+        vASSERT(entry != funcInfoHT.end());
+        FuncInfo *finfo = entry->second;
+        G4_BB *exitBB = finfo->getExitBB();
+        vISA_ASSERT(exitBB, "vISA ICE: missing exit BB");
+        if (preIDMap.at(exitBB) == UINT_MAX) {
+          // See the example above for G4_BB_CALL_TYPE
+          preIDMap[exitBB] = UINT_MAX - 1;
+        }
+      }
+      it++;
+    }
+  }
+  reassignBlockIDs();
+  setPhysicalPredSucc();
 }
-
-void FlowGraph::AssignDFSBasedIds(G4_BB* bb, unsigned &preId, unsigned &postId, std::list<G4_BB*>& rpoBBList)
-{
-    bb->setPreId(preId++);
-    //
-    // perform a context-sensitive (actually just call-sensitive) traversal.
-    // if this is CALL block then we need to resume DFS at the corresponding RETURN block
-    //
-    if (bb->getBBType() & G4_BB_CALL_TYPE)
-    {
-        G4_BB* returnBB = bb->BBAfterCall();
-        MUST_BE_TRUE(returnBB->getPreId() == UINT_MAX, ERROR_FLOWGRAPH);
-        MUST_BE_TRUE(bb->Succs.front()->getBBType() & G4_BB_INIT_TYPE, ERROR_FLOWGRAPH);
-        MUST_BE_TRUE(bb->Succs.size() == 1, ERROR_FLOWGRAPH);
-        AssignDFSBasedIds(returnBB, preId, postId, rpoBBList);
-    }
-    //
-    // if this is the EXIT block of subroutine then just return. the CALL block
-    // will ensure traversal of the RETURN block.
-    //
-    else if (bb->getBBType() & G4_BB_EXIT_TYPE)
-    {
-        // do nothing
-    }
-    else {
-        std::list<G4_BB*> ordered_succs;
-        G4_INST* last = (bb->empty()) ? NULL : bb->back();
-        //
-        // visit "else" branches before "then" branches so that "then" block get a
-        // lower rpo number than "else" blocks.
-        //
-        if (last && last->getPredicate() &&
-            (last->opcode() == G4_jmpi || last->opcode() == G4_if) &&
-            bb->Succs.size() == 2)
-        {
-            G4_BB* true_branch = bb->Succs.front();
-            G4_BB* false_branch = bb->Succs.back();
-            ordered_succs.push_back(false_branch);
-            ordered_succs.push_back(true_branch);
-        }
-
-        std::list<G4_BB*>& succs = (ordered_succs.empty()) ? bb->Succs : ordered_succs;
-        //
-        // visit all successors
-        //
-        for (std::list<G4_BB*>::iterator it = succs.begin(), itEnd = succs.end(); it != itEnd; ++it)
-        {
-            G4_BB* succBB = *it;
-            //
-            // visit unmarked successors
-            //
-            if (succBB->getPreId() == UINT_MAX) {
-                AssignDFSBasedIds(*it, preId, postId, rpoBBList);
-            }
-            //
-            // track back-edges
-            //
-            else if (succBB->getRPostId() == UINT_MAX) {
-                backEdges.push_back(Edge(bb, succBB));
-            }
-        }
-    }
-    //
-    // Set the post id in the rpostid field. The caller will update the field to the
-    // actual postid number.
-    //
-    bb->setRPostId(postId++);
-
-    rpoBBList.push_front(bb);
-}
-
-// prevent overwriting dump file and indicate compilation order with dump serial number
-static _THREAD int dotDumpCount = 0;
 
 //
+// Remove redundant goto/jmpi
 // Remove the fall through edges between subroutine and its non-caller preds
-// Remove basic blocks that only contain a label, funcation lebels are untouched.
+// Remove basic blocks that only contain a label, function labels are untouched.
+// Remove empty blocks.
 //
-void FlowGraph::removeRedundantLabels()
-{
-    for (BB_LIST_ITER it = BBs.begin(); it != BBs.end();)
-    {
-        G4_BB* bb = *it;
-        if (bb == getEntryBB())
-        {
-            it++;
-            continue;
-        }
-        if (bb->Succs.size() == 0 && bb->Preds.size() == 0) {
-            //leaving dangling BBs with return in for now.
-            //workaround to handle unreachable return
-            //for example return after infinite loop.
-            if (bb->isEndWithFRet() || (bb->size() > 0 && ((G4_INST*)bb->back())->isReturn()))
-            {
-                it++;
-                continue;
-            }
+void FlowGraph::removeRedundantLabels() {
+  std::vector<G4_Label *> joinLabels;
+  // first,  remove redundant goto
+  //    goto L0
+  //      ....
+  //    goto L1     <-- redundant goto
+  // L0: <empty BB>
+  // L1:
+  BB_LIST_ITER Next = BBs.begin(), IE = BBs.end();
+  for (BB_LIST_ITER II = Next; II != IE; II = Next) {
+    ++Next;
+    G4_BB *BB = *II;
 
-            bb->clear();
-            BB_LIST_ITER rt = it++;
-            BBs.erase(rt);
-
-            continue;
-        }
-        //
-        // The removal candidates will have a single successor and a single inst
-        //
-        if (bb->Succs.size() == 1 && bb->size() == 1)
-        {
-            G4_INST* removedBlockInst = bb->front();
-            if (removedBlockInst->isLabel() == false ||
-                strncmp(removedBlockInst->getLabelStr(), "LABEL__EMPTYBB", 14) == 0 ||
-                strncmp(removedBlockInst->getLabelStr(), "__AUTO_GENERATED_DUMMY_LAST_BB", 30) == 0)
-            {
-                ++it;
-                continue;
-            }
-
-            // check if the label is a function label
-            unsigned int numNonCallerPreds = 0;
-            bool isFuncLabel = true;
-            G4_BB* pred_bb = NULL;
-            for (auto pred : bb->Preds)
-            {
-                if (!pred->isEndWithCall())
-                {
-                    if (numNonCallerPreds > 0)
-                    {
-                        isFuncLabel = false;
-                        break;
-                    }
-                    numNonCallerPreds++;
-                    pred_bb = pred;
-                }
-                else
-                {
-                    G4_INST *i = pred->back();
-                    if (i->getSrc(0)->isLabel())
-                    {
-                        if (i->getSrc(0) != removedBlockInst->getLabel())
-                        {
-                            if (numNonCallerPreds > 0)
-                            {
-                                isFuncLabel = false;
-                                break;
-                            }
-                            numNonCallerPreds++;
-                            pred_bb = pred;
-                        }
-                    }
-                }
-            }
-
-            // keep the function label there such that we have an empty init BB for this subroutine.
-            if (isFuncLabel && numNonCallerPreds < bb->Preds.size())
-            {
-                // remove fall through edge.
-                if (pred_bb)
-                {
-                    removePredSuccEdges(pred_bb, bb);
-                }
-                removedBlockInst->getLabel()->setFuncLabel(true);
-                ++it;
-                continue;
-            }
-
-            G4_Label *succ_label = bb->Succs.front()->front()->getLabel();
-
-            // check if the last inst of pred is a control flow inst
-            for (auto pred : bb->Preds)
-            {
-                auto jt = std::find(pred->Succs.begin(), pred->Succs.end(), bb);
-
-                G4_INST *i = pred->back();
-                // replace label in instructions
-                if (i->isFlowControl())
-                {
-                    if (isIndirectJmpTarget(i))
-                    {
-                        // due to the switchjmp we may have multiple jmpi
-                        // at the end of a block.
-                        bool foundMatchingJmp = false;
-                        for (INST_LIST::iterator iter = --pred->end();
-                            iter != pred->begin(); --iter)
-                        {
-                            i = *iter;
-                            if (i->opcode() == G4_jmpi)
-                            {
-                                if (i->getSrc(0)->isLabel() &&
-                                    i->getSrc(0) == removedBlockInst->getLabel())
-                                {
-                                    i->setSrc(succ_label, 0);
-                                    foundMatchingJmp = true;
-                                    break;
-                                }
-                            }
-                            else
-                            {
-                                break;
-                            }
-                        }
-                        MUST_BE_TRUE(foundMatchingJmp, "Can't find the matching jmpi to the given label");
-                    }
-                    else if (i->opcode() == G4_jmpi || i->isCall())
-                    {
-                        if (i->getSrc(0)->isLabel())
-                        {
-                            if (i->getSrc(0) == removedBlockInst->getLabel())
-                            {
-                                i->setSrc(succ_label, 0);
-                            }
-                        }
-                    }
-                    else if (i->opcode() == G4_if || i->opcode() == G4_while ||
-                        i->opcode() == G4_else)
-                    {
-                        if (i->asCFInst()->getJip()->isLabel())
-                        {
-                            if (i->asCFInst()->getJip() == removedBlockInst->getLabel())
-                            {
-                                if (i->opcode() == G4_else || i->opcode() == G4_while)
-                                {
-                                    // for G4_while, jump no matter predicate
-                                    i->asCFInst()->setJip(succ_label);
-                                }
-                                // for G4_if, jump only when it has predictate; if no predicate, no jump
-                                else if (i->getPredicate())
-                                {
-                                    i->asCFInst()->setJip(succ_label);
-                                }
-                            }
-                        }
-                    }
-                    else if (i->opcode() == G4_break || i->opcode() == G4_cont || i->opcode() == G4_halt)
-                    {
-                        // JIP and UIP must have been computed at this point
-                        MUST_BE_TRUE(i->asCFInst()->getJip() != NULL && i->asCFInst()->getUip() != NULL,
-                            "null JIP or UIP for break/cont instruction");
-                        if (i->asCFInst()->getJip() == removedBlockInst->getLabel())
-                        {
-                            i->asCFInst()->setJip(succ_label);
-                        }
-
-                        if (i->asCFInst()->getUip() == removedBlockInst->getLabel())
-                        {
-                            i->asCFInst()->setUip(succ_label);
-                        }
-                    }
-                    else if (i->opcode() == G4_goto)
-                    {
-                        // UIP must have been computed at this point
-                        MUST_BE_TRUE(i->asCFInst()->getUip() != NULL,
-                            "null UIP for goto instruction");
-                        if (i->asCFInst()->getUip() == removedBlockInst->getLabel())
-                        {
-                            i->asCFInst()->setUip(succ_label);
-                        }
-                        if (i->asCFInst()->getUip() == removedBlockInst->getLabel())
-                        {
-                            i->asCFInst()->setUip(succ_label);
-                        }
-                    }
-                }
-
-                pred->Succs.insert(jt, bb->Succs.front());
-                pred->Succs.erase(jt);
-
-                // [Bug1915]: In rare case the precessor may have more than one Succ edge pointing
-                // to the same BB, due to empty block being eliminated.  For example, with
-                // BB1:
-                // (P) jmp BB3
-                // BB2:
-                // BB3:
-                // BB4:
-                // ...
-                // After BB2 is eliminated BB1's two succ will both point to BB3.
-                // When we get rid of BB3,
-                // we have to make sure we update both Succ edges as we'd otherwise create an
-                // edge to a non-existing BB.  Note that we don't just delete the edge because
-                // elsewhere there may be assumptions that if a BB ends with a jump it must have
-                // two successors
-                {
-                    BB_LIST_ITER succs = pred->Succs.begin();
-                    BB_LIST_ITER end = pred->Succs.end();
-                    while (succs != end)
-                    {
-                        BB_LIST_ITER iter = succs;
-                        ++succs;
-                        if ((*iter) == bb)
-                        {
-                            pred->Succs.insert(iter, bb->Succs.front());
-                            pred->Succs.erase(iter);
-                        }
-                    }
-                }
-            }
-
-            //
-            // Replace the unique successor's predecessor links with the removed block's predessors.
-            //
-            BB_LIST_ITER kt = bb->Succs.front()->Preds.begin();
-
-            for (; kt != bb->Succs.front()->Preds.end(); ++kt)
-            {
-                if ((*kt) == bb)
-                {
-                    break;
-                }
-            }
-
-            BB_LIST_ITER mt = bb->Preds.begin();
-
-            for (; mt != bb->Preds.end(); ++mt)
-            {
-                bb->Succs.front()->Preds.insert(kt, *mt);
-            }
-
-            bb->Succs.front()->Preds.erase(kt);
-            bb->Succs.front()->Preds.unique();
-            //
-            // Propagate the removed block's type to its unique successor.
-            //
-            bb->Succs.front()->setBBType(bb->getBBType());
-            //
-            // Update the call graph if this is a RETURN node.
-            //
-            if (bb->BBBeforeCall())
-            {
-                bb->BBBeforeCall()->setBBAfterCall(bb->Succs.front());
-                bb->Succs.front()->setBBBeforeCall(bb->BBBeforeCall());
-            }
-            //
-            // A CALL node should never be empty.
-            //
-            else if (bb->BBBeforeCall())
-            {
-                MUST_BE_TRUE(false, ERROR_FLOWGRAPH);
-            }
-
-            bb->Succs.clear();
-            bb->Preds.clear();
-            bb->clear();
-
-            BB_LIST_ITER rt = it++;
-            BBs.erase(rt);
-        }
-        else
-        {
-            ++it;
-        }
+    // Record the JIP and UIP labels of first none-label control flow
+    // instruction.
+    G4_INST *firstNoneLabelInst = BB->getFirstInst();
+    if (firstNoneLabelInst && firstNoneLabelInst->isFlowControl()) {
+      G4_Label *jip = firstNoneLabelInst->asCFInst()->getJip();
+      G4_Label *uip = firstNoneLabelInst->asCFInst()->getUip();
+      if (jip) {
+        joinLabels.push_back(jip);
+      }
+      if (uip) {
+        joinLabels.push_back(uip);
+      }
     }
 
-    reassignBlockIDs();
+    G4_opcode lastop = BB->getLastOpcode();
+    if (BB->Succs.size() == 1 && (lastop == G4_goto || lastop == G4_jmpi)) {
+      G4_BB *SuccBB = BB->Succs.back();
+      G4_BB *BB1 = nullptr;
+      // Skip over empty BBs
+      for (auto iter = Next; iter != IE; ++iter) {
+        BB1 = *iter;
+        if (BB1 != SuccBB &&
+            (BB1->empty() ||
+             (BB1->size() == 1 && BB1->getLastOpcode() == G4_label))) {
+          continue;
+        }
+        break;
+      }
+      if (BB1 && SuccBB == BB1) {
+        // Remove goto and its fall-thru will be its succ.
+        G4_BB *fallThruBB = *Next;
+        if (fallThruBB != SuccBB) {
+          // Reconnect succ/pred for BB
+          removePredSuccEdges(BB, SuccBB);
+          addPredSuccEdges(BB, fallThruBB);
+        }
+        BB->pop_back();
+      }
+    }
+  }
+
+  for (BB_LIST_ITER nextit = BBs.begin(), ite = BBs.end(); nextit != ite;) {
+    BB_LIST_ITER it = nextit++;
+    G4_BB *bb = *it;
+
+    if (bb == getEntryBB()) {
+      continue;
+    }
+    if (bb->Succs.size() == 0 && bb->Preds.size() == 0) {
+      // leaving dangling BBs with return in for now.
+      // workaround to handle unreachable return
+      // for example return after infinite loop.
+      if (bb->isEndWithFRet() ||
+          (bb->size() > 0 && ((G4_INST *)bb->back())->isReturn())) {
+        continue;
+      }
+
+      bb->clear();
+      erase(it);
+
+      continue;
+    }
+
+    vISA_ASSERT(bb->size() > 0 && bb->front()->isLabel(),
+           "Every BB should at least have a label inst!");
+
+    if (bb->getBBType() & (G4_BB_CALL_TYPE | G4_BB_EXIT_TYPE | G4_BB_INIT_TYPE |
+                           G4_BB_RETURN_TYPE)) {
+      // Keep those BBs
+      continue;
+    }
+
+    //
+    // The removal candidates will have a single successor and a single inst
+    //
+    if (bb->Succs.size() == 1 && bb->size() == 1) {
+      G4_INST *removedBlockInst = bb->front();
+      if (removedBlockInst->getLabel()->isSubroutine() ||
+          bb->isSpecialEmptyBB()) {
+        continue;
+      }
+
+      G4_Label *succ_label = bb->Succs.front()->front()->getLabel();
+
+      // check if the last inst of pred is a control flow inst
+      for (auto pred : bb->Preds) {
+        auto jt = std::find(pred->Succs.begin(), pred->Succs.end(), bb);
+        if (jt == pred->Succs.end()) {
+          // Just skip!
+          //
+          // Each unique pred is processed just once.  If a pred appears
+          // more than once in bb->Preds, it is only handled the first time
+          // the pred is processed.
+          //   Note that if jt == end(), it means that this pred appears
+          //   more than once in the Preds list AND it has been handled
+          //   before (see code at the end of this loop). So, it is safe to
+          //   skip.
+          continue;
+        }
+
+        G4_INST *i = pred->back();
+        // replace label in instructions
+        if (i->isFlowControl()) {
+          if (isIndirectJmpTarget(i)) {
+            // switchjmp expands to multiple jmpis; prior label removals can
+            // leave more than one targeting the same label, so update all.
+            [[maybe_unused]] bool foundMatchingJmp = false;
+            for (INST_LIST::iterator iter = --pred->end();
+                 iter != pred->begin(); --iter) {
+              i = *iter;
+              if (i->opcode() == G4_jmpi) {
+                if (i->getSrc(0)->isLabel() &&
+                    i->getSrc(0) == removedBlockInst->getLabel()) {
+                  i->setSrc(succ_label, 0);
+                  foundMatchingJmp = true;
+                }
+              } else {
+                break;
+              }
+            }
+            vISA_ASSERT(foundMatchingJmp,
+                         "Can't find the matching jmpi to the given label");
+          } else if (i->opcode() == G4_jmpi || i->isCall()) {
+            if (i->getSrc(0)->isLabel()) {
+              if (i->getSrc(0) == removedBlockInst->getLabel()) {
+                i->setSrc(succ_label, 0);
+              }
+            }
+          } else if (i->opcode() == G4_if || i->opcode() == G4_while ||
+                     i->opcode() == G4_else) {
+            if (i->asCFInst()->getJip()->isLabel()) {
+              if (i->asCFInst()->getJip() == removedBlockInst->getLabel()) {
+                if (i->opcode() == G4_else || i->opcode() == G4_while) {
+                  // for G4_while, jump no matter predicate
+                  i->asCFInst()->setJip(succ_label);
+                }
+                // for G4_if, jump only when it has predictate; if no predicate,
+                // no jump
+                else if (i->getPredicate()) {
+                  i->asCFInst()->setJip(succ_label);
+                }
+              }
+            }
+          } else if (i->opcode() == G4_break || i->opcode() == G4_cont ||
+                     i->opcode() == G4_halt) {
+            // JIP and UIP must have been computed at this point
+            vISA_ASSERT(i->asCFInst()->getJip() != NULL &&
+                             i->asCFInst()->getUip() != NULL,
+                         "null JIP or UIP for break/cont instruction");
+            if (i->asCFInst()->getJip() == removedBlockInst->getLabel()) {
+              i->asCFInst()->setJip(succ_label);
+            }
+
+            if (i->asCFInst()->getUip() == removedBlockInst->getLabel()) {
+              i->asCFInst()->setUip(succ_label);
+            }
+          } else if (i->opcode() == G4_goto) {
+            // UIP must have been computed at this point
+            vISA_ASSERT(i->asCFInst()->getUip() != NULL,
+                         "null UIP for goto instruction");
+            if (i->asCFInst()->getUip() == removedBlockInst->getLabel()) {
+              i->asCFInst()->setUip(succ_label);
+            }
+            if (i->asCFInst()->getUip() == removedBlockInst->getLabel()) {
+              i->asCFInst()->setUip(succ_label);
+            }
+          }
+        }
+
+        pred->Succs.insert(jt, bb->Succs.front());
+        pred->Succs.erase(jt);
+
+        // [Bug1915]: In rare case the precessor may have more than one Succ
+        // edge pointing to the same BB, due to empty block being eliminated.
+        // For example, with BB1: (P) jmp BB3 BB2: BB3: BB4:
+        // ...
+        // After BB2 is eliminated BB1's two succ will both point to BB3.
+        // When we get rid of BB3,
+        // we have to make sure we update both Succ edges as we'd otherwise
+        // create an edge to a non-existing BB.  Note that we don't just delete
+        // the edge because elsewhere there may be assumptions that if a BB ends
+        // with a jump it must have two successors
+        {
+          BB_LIST_ITER succs = pred->Succs.begin();
+          BB_LIST_ITER end = pred->Succs.end();
+          while (succs != end) {
+            BB_LIST_ITER iter = succs;
+            ++succs;
+            if ((*iter) == bb) {
+              pred->Succs.insert(iter, bb->Succs.front());
+              pred->Succs.erase(iter);
+            }
+          }
+        }
+      }
+
+      //
+      // Replace the unique successor's predecessor links with the removed
+      // block's predessors.
+      //
+      BB_LIST_ITER kt = std::find(bb->Succs.front()->Preds.begin(),
+                                  bb->Succs.front()->Preds.end(), bb);
+
+      BB_LIST_ITER mt = bb->Preds.begin();
+
+      for (; mt != bb->Preds.end(); ++mt) {
+        bb->Succs.front()->Preds.insert(kt, *mt);
+      }
+
+      bb->Succs.front()->Preds.erase(kt);
+      bb->Succs.front()->Preds.unique();
+      //
+      // Propagate the removed block's type to its unique successor.
+      //
+      bb->Succs.front()->setBBType(bb->getBBType());
+
+      bb->Succs.clear();
+      bb->Preds.clear();
+      bb->clear();
+
+      erase(it);
+    } else if (bb->Preds.size() == 1 && bb->Preds.front()->Succs.size() == 1) {
+      // Merge bb into singlePred and delete bb if all the following are true:
+      //   1. singlePred has no control-flow inst (at the end),
+      //   2. bb's label is not used at all.
+      //
+      //     singlePred:
+      //        ....
+      //     bb:
+      //        ....
+      //
+      // If singlePred does not end with a control-flow inst, bb's label is not
+      // used except bb ends with while. For while bb, we need further to check
+      // if any break uses label. As break should jump to while bb's fall-thru
+      // (not while bb), we need to follow all preds of while's fall-thru BB to
+      // see if any pred has a break.
+      //
+      G4_BB *singlePred = bb->Preds.front();
+      G4_INST *labelInst = bb->front();
+      vASSERT(labelInst->isLabel());
+      if (!singlePred->back()->isFlowControl() &&
+          singlePred->getPhysicalSucc() == bb /* sanity */ &&
+          !labelInst->getLabel()->isSubroutine() /* skip special bb */ &&
+          bb != singlePred /* [special] skip dead single-BB loop */) {
+        bool doMerging = true;
+        G4_INST *whileInst = bb->back();
+        if (whileInst->opcode() == G4_while) {
+          // If there is any break inst for this while, the break uses the
+          // label. No merging. Note that any break inst of this while will jump
+          // to the BB right after while BB (this BB is the fall-thru BB of
+          // while if while BB has fall-thru, or just its physical succ if it
+          // has no fall-thru).
+          G4_BB *whilePhySucc = bb->getPhysicalSucc();
+          if (whilePhySucc) {
+            for (auto breakPred : whilePhySucc->Preds) {
+              if (breakPred->getLastOpcode() == G4_break) {
+                doMerging = false;
+                break;
+              }
+            }
+          }
+        }
+
+        // For the code like following, in which the first none-label
+        // instruction is join, and the JIP label of the join is the label of
+        // successor BB, we cannot just remove the label in successor.
+        //
+        // BB17 Preds: ...  Succs: BB18
+        // _entry_020_id196_Labe:
+        //      join(32) _entry_k0_5_cf
+        // add(16) id265_(0, 0)<1> : d id63_(0, 0) < 1;
+        //
+        // BB18 Preds: BB17 Succs: ...
+        //_entry_k0_5_cf:
+        //      ....
+        if (std::find(joinLabels.begin(), joinLabels.end(),
+                      labelInst->getLabel()) != joinLabels.end()) {
+          doMerging = false;
+        }
+
+        if (doMerging) {
+          removePredSuccEdges(singlePred, bb);
+          vASSERT(singlePred->Succs.size() == 0);
+          std::vector<G4_BB *> allSuccBBs(bb->Succs.begin(), bb->Succs.end());
+          for (auto S : allSuccBBs) {
+            removePredSuccEdges(bb, S);
+            addPredSuccEdges(singlePred, S, false);
+          }
+
+          // remove bb's label before splice
+          bb->remove(labelInst);
+          singlePred->getInstList().splice(singlePred->end(),
+                                           bb->getInstList());
+
+          bb->Succs.clear();
+          bb->Preds.clear();
+
+          erase(it);
+        }
+      }
+    }
+  }
+
+  reassignBlockIDs();
 }
 
 //
 // remove any mov with the same src and dst opnds
 //
-void FlowGraph::removeRedundMov()
-{
-    for (std::list<G4_BB*>::iterator it = BBs.begin(); it != BBs.end(); ++it)
-    {
-        G4_BB* bb = (*it);
+void FlowGraph::removeRedundMov() {
+  for (G4_BB *bb : BBs) {
+    for (auto it = bb->begin(), ie = bb->end(), in = ie; it != ie; it = in) {
+      in = std::next(it);
+      G4_INST *inst = *it;
+      // Do not try to remove the instruction that is marked as doNotDelete.
+      if (inst->isDoNotDelete())
+        continue;
 
-        INST_LIST_ITER curr_iter = bb->begin();
-        while (curr_iter != bb->end())
-        {
-            G4_INST* inst = (*curr_iter);
-            if (inst->isRawMov())
-            {
-                G4_Operand *src = inst->getSrc(0);
-                G4_DstRegRegion *dst = inst->getDst();
+      if (!inst->isRawMov())
+        continue;
 
-                if (src->isSrcRegRegion())
-                {
-                    G4_SrcRegRegion* srcRgn = (G4_SrcRegRegion*)src;
-                    if (!dst->isIndirect() &&
-                        !srcRgn->isIndirect() &&
-                        dst->isGreg() &&
-                        src->isGreg())
-                    {
-                        if (dst->getLinearizedStart() == srcRgn->getLinearizedStart() &&
-                            dst->getLinearizedEnd() == srcRgn->getLinearizedEnd())
-                        {
-                            uint16_t stride = 0;
-                            RegionDesc *rd = srcRgn->getRegion();
-                            unsigned ExSize = inst->getExecSize();
-                            if (ExSize == 1 ||
-                                (rd->isSingleStride(ExSize, stride) &&
-                                (dst->getHorzStride() == stride)))
-                            {
-                                curr_iter = bb->erase(curr_iter);
-                                continue;
-                            }
-                        }
-                    }
-                }
-            }
-            ++curr_iter;
-        }
+      G4_Operand *src = inst->getSrc(0);
+      if (!src->isSrcRegRegion())
+        continue;
+
+      G4_SrcRegRegion *srcRgn = src->asSrcRegRegion();
+      G4_DstRegRegion *dst = inst->getDst();
+
+      if (dst->isIndirect() || srcRgn->isIndirect())
+        continue;
+
+      if (!dst->isGreg() || !src->isGreg())
+        continue;
+
+      if (dst->getLinearizedStart() != srcRgn->getLinearizedStart() ||
+          dst->getLinearizedEnd() != srcRgn->getLinearizedEnd())
+        continue;
+
+      uint16_t stride = 0;
+      const RegionDesc *rd = srcRgn->getRegion();
+      unsigned ExSize = inst->getExecSize();
+      if (ExSize == 1 ||
+          (rd->isSingleStride(ExSize, stride) &&
+           (dst->getHorzStride() == stride))) {
+        auto ix = bb->erase(it);
+        vASSERT(ix == in);
+        (void) ix;
+        continue;
+      }
     }
+  }
+}
+
+static void removeDuplicateBBs(BB_LIST &bbs) {
+  std::unordered_set<G4_BB *> seen;
+  for (auto it = bbs.begin(); it != bbs.end();) {
+    if (seen.insert(*it).second) {
+      ++it;
+    } else {
+      it = bbs.erase(it);
+    }
+  }
 }
 
 //
-// Remove any placeholder empty blocks that could have been inserted to aid analysis
+// Remove any placeholder empty blocks that could have been inserted to aid
+// analysis
 //
-void FlowGraph::removeEmptyBlocks()
-{
-    bool changed = true;
+void FlowGraph::removeEmptyBlocks() {
+  bool changed = true;
 
-    while (changed)
-    {
-        changed = false;
-        for (BB_LIST_ITER it = BBs.begin(); it != BBs.end();)
-        {
-            G4_BB* bb = *it;
+  while (changed) {
+    changed = false;
+    for (BB_LIST_ITER it = BBs.begin(); it != BBs.end();) {
+      G4_BB *bb = *it;
 
-            //
-            // The removal candidates will have a unique successor and a single label
-            // starting with LABEL__EMPTYBB as the only instruction besides a JMP.
-            //
-            if (bb->size() > 0 && bb->size() < 3)
-            {
-                INST_LIST::iterator removedBlockInst = bb->begin();
-
-                if ((*removedBlockInst)->isLabel() == false ||
-                    strncmp((*removedBlockInst)->getLabelStr(),
-                        "LABEL__EMPTYBB", 14) != 0)
-                {
-                    ++it;
-                    continue;
-                }
-
-                ++removedBlockInst;
-
-                if (removedBlockInst != bb->end())
-                {
-                    // if the BB is not empty, it must end with a unconditional jump
-                    if ((*removedBlockInst)->opcode() != G4_jmpi || bb->Succs.size() > 1)
-                    {
-                        ++it;
-                        continue;
-                    }
-                }
-
-                for (auto predBB : bb->Preds)
-                {
-                    //
-                    // Replace the predecessors successor links to the removed block's unique successor.
-                    //
-                    BB_LIST_ITER jt = predBB->Succs.begin();
-                    BB_LIST_ITER jtEnd = predBB->Succs.end();
-
-                    for (; jt != jtEnd; ++jt)
-                    {
-                        if ((*jt) == bb)
-                        {
-                            break;
-                        }
-                    }
-
-                    for (auto succBB : bb->Succs)
-                    {
-                        predBB->Succs.insert(jt, succBB);
-                    }
-                    predBB->Succs.erase(jt);
-                    predBB->Succs.unique();
-                }
-
-                for (auto succBB : bb->Succs)
-                {
-                    //
-                    // Replace the unique successor's predecessor links with the removed block's predessors.
-                    //
-                    BB_LIST_ITER kt = succBB->Preds.begin();
-                    BB_LIST_ITER ktEnd = succBB->Preds.end();
-
-                    for (; kt != ktEnd; ++kt)
-                    {
-                        if ((*kt) == bb)
-                        {
-                            break;
-                        }
-                    }
-
-                    for (auto predBB : bb->Preds)
-                    {
-                        succBB->Preds.insert(kt, predBB);
-                    }
-
-                    succBB->Preds.erase(kt);
-                    succBB->Preds.unique();
-
-                    //
-                    // Propagate the removed block's type to its unique successor.
-                    //
-                    succBB->setBBType(bb->getBBType());
-                    //
-                    // Update the call graph if this is a RETURN node.
-                    //
-                    if (bb->BBBeforeCall())
-                    {
-                        bb->BBBeforeCall()->setBBAfterCall(succBB);
-                        succBB->setBBBeforeCall(bb->BBBeforeCall());
-                    }
-                    else if (bb->BBBeforeCall())
-                    {
-                        //
-                        // A CALL node should never be empty.
-                        //
-                        MUST_BE_TRUE(false, ERROR_FLOWGRAPH);
-                    }
-                }
-                //
-                // Remove the block to be removed.
-                //
-                bb->Succs.clear();
-                bb->Preds.clear();
-                bb->clear();
-
-                BB_LIST_ITER rt = it++;
-                BBs.erase(rt);
-                changed = true;
-            }
-            else
-            {
-                ++it;
-            }
+      //
+      // The removal candidates will have a unique successor and a single label
+      // ending with LABEL__EMPTYBB as the only instruction besides a JMP.
+      //
+      if (bb->size() > 0 && bb->size() < 3) {
+        INST_LIST::iterator removedBlockInst = bb->begin();
+        if ((*removedBlockInst)->isLabel() == false ||
+            !bb->isSpecialEmptyBB()) {
+          ++it;
+          continue;
         }
+
+        ++removedBlockInst;
+
+        if (removedBlockInst != bb->end()) {
+          // if the BB is not empty, it must end with a unconditional jump
+          if ((*removedBlockInst)->opcode() != G4_jmpi ||
+              bb->Succs.size() > 1) {
+            ++it;
+            continue;
+          }
+        }
+
+        // remove redundant succs and preds for the empty block
+        removeDuplicateBBs(bb->Succs);
+        removeDuplicateBBs(bb->Preds);
+
+        for (auto predBB : bb->Preds) {
+          //
+          // Replace the predecessors successor links to the removed block's
+          // unique successor.
+          //
+          BB_LIST_ITER jt =
+              std::find(predBB->Succs.begin(), predBB->Succs.end(), bb);
+          if (jt == predBB->Succs.end()) {
+            continue;
+          }
+
+          for (auto succBB : bb->Succs) {
+            predBB->Succs.insert(jt, succBB);
+          }
+          predBB->Succs.erase(jt);
+          predBB->Succs.remove(bb);
+          removeDuplicateBBs(predBB->Succs);
+        }
+
+        for (auto succBB : bb->Succs) {
+          //
+          // Replace the unique successor's predecessor links with the removed
+          // block's predessors.
+          //
+          BB_LIST_ITER kt =
+              std::find(succBB->Preds.begin(), succBB->Preds.end(), bb);
+
+          if (kt != succBB->Preds.end()) {
+            for (auto predBB : bb->Preds) {
+              succBB->Preds.insert(kt, predBB);
+            }
+
+            succBB->Preds.erase(kt);
+            succBB->Preds.remove(bb);
+            removeDuplicateBBs(succBB->Preds);
+
+            //
+            // Propagate the removed block's type to its unique successor.
+            //
+            succBB->setBBType(bb->getBBType());
+          }
+        }
+        //
+        // Remove the block to be removed.
+        //
+        bb->Succs.clear();
+        bb->Preds.clear();
+        bb->clear();
+
+        BB_LIST_ITER rt = it++;
+        erase(rt);
+        changed = true;
+      } else {
+        ++it;
+      }
     }
+  }
 }
 
 //
 // If multiple freturns exist in a flowgraph create a new basic block
 // with an freturn. Replace all freturns with jumps.
 //
-void FlowGraph::mergeFReturns()
-{
-    std::list<G4_BB*> exitBBs;
-    G4_BB* candidateFretBB = NULL;
-    G4_Label *dumLabel = NULL;
+void FlowGraph::mergeFReturns() {
+  std::list<G4_BB *> exitBBs;
+  G4_BB *candidateFretBB = NULL;
+  G4_Label *dumLabel = NULL;
 
-    for (BB_LIST_ITER bb_it = BBs.begin(), bb_itEnd = BBs.end();
-        bb_it != bb_itEnd;
-        bb_it++)
-    {
-        G4_BB* cur = (*bb_it);
+  for (G4_BB *cur : BBs) {
+    if (cur->size() > 0 && cur->back()->isFReturn()) {
+      exitBBs.push_back(cur);
 
-        if (cur->size() > 0 && cur->back()->isFReturn())
-        {
-            exitBBs.push_back(cur);
+      if (cur->size() == 2 && cur->front()->isLabel()) {
+        // An fret already exists that can be shared among all
+        // so skip creating a new block with fret.
+        dumLabel = cur->front()->getSrc(0)->asLabel();
+        candidateFretBB = cur;
+      }
+    }
+  }
 
-            if (cur->size() == 2 && cur->front()->isLabel())
-            {
-                // An fret already exists that can be shared among all
-                // so skip creating a new block with fret.
-                dumLabel = cur->front()->getSrc(0)->asLabel();
-                candidateFretBB = cur;
-            }
-        }
+  if (exitBBs.size() > 1) {
+    if (candidateFretBB == NULL) {
+      G4_BB *newExit = createNewBB();
+      vISA_ASSERT(!builder->getIsKernel(), "Not expecting fret in kernel");
+      dumLabel = builder->createLocalBlockLabel("MERGED_FRET_EXIT_BB");
+      G4_INST *label = createNewLabelInst(dumLabel);
+      newExit->push_back(label);
+      G4_INST *fret = builder->createInternalCFInst(
+          nullptr, G4_pseudo_fret, g4::SIMD1, nullptr, nullptr, InstOpt_NoOpt);
+      newExit->push_back(fret);
+      BBs.push_back(newExit);
+      candidateFretBB = newExit;
     }
 
-    if (exitBBs.size() > 1)
-    {
-        if (candidateFretBB == NULL)
-        {
-            G4_BB* newExit = createNewBB();
-            assert(!builder->getIsKernel() && "Not expecting fret in kernel");
-            std::string str = "__MERGED_FRET_EXIT_BLOCK_f" + std::to_string(builder->getCUnitId());
-            dumLabel = builder->createLabel(str, LABEL_BLOCK);
-            G4_INST* label = createNewLabelInst(dumLabel);
-            newExit->push_back(label);
-            G4_INST* fret = builder->createInst(NULL, G4_pseudo_fret, NULL, false, 1, NULL, NULL, NULL, 0);
-            newExit->push_back(fret);
-            BBs.push_back(newExit);
-            candidateFretBB = newExit;
-        }
+    for (G4_BB *cur : exitBBs) {
+      if (cur != candidateFretBB) {
+        G4_INST *last = cur->back();
+        addPredSuccEdges(cur, candidateFretBB);
 
-        for (BB_LIST_ITER it = exitBBs.begin(); it != exitBBs.end(); ++it)
-        {
-            G4_BB* cur = (*it);
-
-            if (cur != candidateFretBB)
-            {
-                G4_INST* last = cur->back();
-                addPredSuccEdges(cur, candidateFretBB);
-
-                last->setOpcode(G4_jmpi);
-                last->setSrc(dumLabel, 0);
-                last->setExecSize(1);
-            }
-        }
+        last->setOpcode(G4_jmpi);
+        last->setSrc(dumLabel, 0);
+        last->setExecSize(g4::SIMD1);
+      }
     }
-}
-
-
-//
-// Add a dummy BB for multiple-exit flow graph
-// The criteria of a valid multiple-exit flow graph is:
-//  (1). equal or less than one BB w/o successor has non-EOT last instruction;
-//  (2). Other BBs w/o successor must end with EOT
-//
-void FlowGraph::linkDummyBB()
-{
-    //
-    // check the flow graph to find if it satify the criteria and record the exit BB
-    //
-    std::list<G4_BB*> exitBBs;
-    int nonEotExitBB = 0;
-    for (std::list<G4_BB*>::iterator it = BBs.begin(); it != BBs.end(); ++it)
-    {
-        G4_BB *bb = *it;
-        if (bb->Succs.empty())
-        {
-            exitBBs.push_back(bb);      // record exit BBs
-            G4_INST* last = bb->back();
-            if (last == NULL)
-            {
-                MUST_BE_TRUE(false, "ERROR: Invalid flow graph with empty exit BB!");
-            }
-            if (!bb->isLastInstEOT())
-            {
-                nonEotExitBB++;
-                if (nonEotExitBB > 1)
-                {
-                    MUST_BE_TRUE(false,
-                        "ERROR: Invalid flow graph with more than one exit BB not end with EOT!");
-                }
-            }
-        }
-    }
-
-    //
-    // create the dummy BB and link the exit BBs to it
-    //
-    if (nonEotExitBB == 1 && exitBBs.size() > 1)
-    {
-        G4_BB *dumBB = createNewBB();
-        MUST_BE_TRUE(dumBB != NULL, ERROR_FLOWGRAPH);
-        std::string str("__AUTO_GENERATED_DUMMY_LAST_BB");
-        G4_Label *dumLabel = builder->createLabel(str, LABEL_BLOCK);
-        G4_INST* label = createNewLabelInst(dumLabel);
-        dumBB->push_back(label);
-        BBs.push_back(dumBB);
-
-        for (std::list<G4_BB*>::iterator it = exitBBs.begin(), itEnd = exitBBs.end(); it != itEnd; ++it)
-        {
-            G4_BB *bb = *it;
-            dumBB->Preds.push_back(bb);
-            bb->Succs.push_back(dumBB);
-        }
-    }
+  }
 }
 
 //
-// Re-assign block ID so that we can use id to determine the ordering of two blocks in the code layout
+// Re-assign block ID so that we can use id to determine the ordering of two
+// blocks in the code layout
 //
-void FlowGraph::reassignBlockIDs()
-{
-    //
-    // re-assign block id so that we can use id to determine the ordering of
-    // two blocks in the code layout; namely which one is ahead of the other.
-    // Important: since we re-assign id, there MUST NOT exist any instruction
-    // that depends on BB id. Or the code will be incorrect once we reassign id.
-    //
-    std::list<G4_BB*> function_start_list;
-    unsigned int i = 0;
-    for (BB_LIST_ITER it = BBs.begin(), itEnd = BBs.end(); it != itEnd; ++it)
-    {
-        G4_BB* bb = *it;
-        bb->setId(i);
-        i++;
-        MUST_BE_TRUE(i <= getNumBB(), ERROR_FLOWGRAPH);
-    }
+void FlowGraph::reassignBlockIDs() {
+  //
+  // re-assign block id so that we can use id to determine the ordering of
+  // two blocks in the code layout; namely which one is ahead of the other.
+  // Important: since we re-assign id, there MUST NOT exist any instruction
+  // that depends on BB id. Or the code will be incorrect once we reassign id.
+  //
+  unsigned i = 0;
+  for (G4_BB *bb : BBs) {
+    bb->setId(i);
+    i++;
+    vISA_ASSERT(i <= getNumBB(), ERROR_FLOWGRAPH);
+  }
 
-    numBBId = i;
+  numBBId = i;
 }
 
-//
-// given a label string, find its BB and the label's offset in the BB
-// label_offset is the offset of label in BB, since there may be nop insterted before the label
-//
-G4_BB *FlowGraph::findLabelBB(char *label, int &label_offset)
-{
-    MUST_BE_TRUE(label, ERROR_INTERNAL_ARGUMENT);
+// Find the BB that has the given label from the range [StartIter, EndIter).
+static G4_BB *findLabelBB(BB_LIST_ITER StartIter, BB_LIST_ITER EndIter,
+                          G4_Label *Label) {
+  for (BB_LIST_ITER it = StartIter; it != EndIter; ++it) {
+    G4_BB *bb = *it;
+    G4_INST *first = bb->empty() ? nullptr : bb->front();
+    if (first && first->isLabel()) {
+      if (Label == first->getLabel())
+        return bb;
+    }
+  }
+  return nullptr;
+}
 
-    for (BB_LIST_ITER it = BBs.begin(), itEnd = BBs.end(); it != itEnd; ++it)
-    {
-        G4_BB* bb = *it;
-        G4_INST *first = bb->empty() ? NULL : bb->front();
+typedef enum {
+  STRUCTURED_CF_IF = 0,
+  STRUCTURED_CF_LOOP = 1
+} STRUCTURED_CF_TYPE;
 
-        const char *label_t = NULL;
+struct StructuredCF {
+  STRUCTURED_CF_TYPE mType;
+  // for if this is the block that ends with if
+  // for while this is the loop block
+  G4_BB *mStartBB;
+  // for if this is the endif block
+  // for while this is the block that ends with while
+  G4_BB *mEndBB;
+  // it's possible for a BB to have multiple endifs, so we need
+  // to know which endif corresponds to this CF
+  G4_INST *mEndInst;
 
-        if (first && first->isLabel())
-        {
-            label_t = first->getLabelStr();
-            label_offset = 0;
+  StructuredCF *enclosingCF;
+
+  // ToDo: can add more information (else, break, cont, etc.) as needed later
+
+  // endBB is set when we encounter the endif/while
+  StructuredCF(STRUCTURED_CF_TYPE type, G4_BB *startBB)
+      : mType(type), mStartBB(startBB), mEndBB(NULL), mEndInst(NULL),
+        enclosingCF(NULL) {}
+
+  void *operator new(size_t sz, vISA::Mem_Manager &m) { return m.alloc(sz); }
+
+  void setEnd(G4_BB *endBB, G4_INST *endInst) {
+    mEndBB = endBB;
+    mEndInst = endInst;
+  }
+}; // StructuredCF
+
+/*
+ *  This function sets the JIP for Structured CF (SCF) instructions,
+ * Unstructured Control Flow (UCF) instructions (goto) are handled in
+ * processGoto().
+ *
+ *  Note: we currently do not consider goto/join when adding the JIP for endif,
+ *  since structure analysis should not allow goto into/out of if-endif.  This
+ * means we only need to set the the JIP of the endif to its immediately
+ * enclosing endif/while
+ *
+ *  The simd control flow blocks must be well-structured
+ *
+ */
+void FlowGraph::processSCF() {
+  std::stack<StructuredCF *> ifAndLoops;
+  std::vector<StructuredCF *> structuredSimdCF;
+
+  for (G4_BB *bb : BBs) {
+    for (G4_INST *inst : *bb) {
+      // check if first non-label inst is an endif
+      if (inst->opcode() != G4_label && inst->opcode() != G4_join) {
+        if (inst->opcode() == G4_endif) {
+
+          vISA_ASSERT(ifAndLoops.size() > 0, "endif without matching if");
+          StructuredCF *cf = ifAndLoops.top();
+          vISA_ASSERT(cf->mType == STRUCTURED_CF_IF, "ill-formed if");
+          cf->setEnd(bb, inst);
+          ifAndLoops.pop();
+          if (ifAndLoops.size() > 0) {
+            cf->enclosingCF = ifAndLoops.top();
+          }
+        } else {
+          // stop at the first non-endif instruction (there may be multiple
+          // endifs)
+          break;
         }
-        if (label_t == NULL)
-            continue;
-
-        if (strcmp(label, label_t) == 0)
-            return bb;
+      }
     }
 
-    return NULL;
+    // check if bb is SIMD loop head
+    for (G4_BB *predBB : bb->Preds) {
+      // check if one of the pred ends with a while
+      if (predBB->getId() >= bb->getId()) {
+        if (predBB->size() != 0 && predBB->back()->opcode() == G4_while) {
+          StructuredCF *cf = new (mem) StructuredCF(STRUCTURED_CF_LOOP, bb);
+          structuredSimdCF.push_back(cf);
+          ifAndLoops.push(cf);
+        }
+      }
+    }
+
+    if (bb->size() > 0) {
+      G4_INST *lastInst = bb->back();
+      if (lastInst->opcode() == G4_if) {
+        StructuredCF *cf = new (mem) StructuredCF(STRUCTURED_CF_IF, bb);
+        structuredSimdCF.push_back(cf);
+        ifAndLoops.push(cf);
+      } else if (lastInst->opcode() == G4_while) {
+        vISA_ASSERT(ifAndLoops.size() > 0, "while without matching do");
+        StructuredCF *cf = ifAndLoops.top();
+        vISA_ASSERT(cf->mType == STRUCTURED_CF_LOOP, "ill-formed while loop");
+        cf->setEnd(bb, lastInst);
+        ifAndLoops.pop();
+        if (ifAndLoops.size() > 0) {
+          cf->enclosingCF = ifAndLoops.top();
+        }
+      }
+    }
+  }
+
+  vISA_ASSERT(ifAndLoops.size() == 0, "not well-structured SIMD CF");
+
+  for (StructuredCF *cf : structuredSimdCF) {
+    if (cf->mType == STRUCTURED_CF_IF && cf->enclosingCF != NULL) {
+      setJIPForEndif(cf->mEndInst, cf->enclosingCF->mEndInst,
+                     cf->enclosingCF->mEndBB);
+    }
+  }
+}
+
+// markDivergentBBs()
+//    If BB is on the divergent path, mark it as divergent.
+// Divergent:
+//    If all active simd lanes on entry to shader/kernel are
+//    active in a BB,  that BB is NOT divergent;  otherwise,
+//    it is divergent.
+//
+//    Note that this does not require the number of all the
+//    active simd lanes equals to the simd dispatch width!
+//    For example,  simd8 kernel might have 4 active lanes
+//    on entry to the kernel, thus if any BB of the kernel
+//    has less than 4 active lanes,  it is divergent! As
+//    matter of fact, the entry BB must not be divergent.
+//
+void FlowGraph::markDivergentBBs() {
+  if (BBs.empty()) {
+    // Sanity check
+    return;
+  }
+
+  // fcall'ed Function: if AllLaneActive attribute is not set,
+  // assume it is divergent on entry
+  // (Note that each function has its own CFG)
+  if (builder->getIsFunction() &&
+      pKernel->getBoolKernelAttr(Attributes::ATTR_AllLaneActive) == false) {
+    for (G4_BB *BB : BBs) {
+      BB->setDivergent(true);
+    }
+    return;
+  }
+
+  //  Now, handle kernel function.
+  //       1.  It would be perfered to have a single return/exit for kernel and
+  //           and all its subroutines in the last BB (IGC does, cm does not),
+  //           although the code  can handle return in the middle of kernel.
+  //       2.  The entry function will appear first in the BB list, and if there
+  //           is a call from A to B,   subroutine A shall appear prior to
+  //           subroutine B in BB list.
+  //
+  // Required:  need to set BB id.
+  //
+  // Key variables:
+  //   LastJoinBB:
+  //     LastJoinBB is the fartherest joinBB of any goto/break/if/while
+  //     so far, as described below in the algorithm.
+  //   LastJoinBBId:  Id(LastJoinBB).
+  //
+  // The algorithm initializes LastJoinBBId to -1 and scans all BBs in order.
+  // It checks control-flow instructions to see if it diverges (has join).
+  // If so, the algorithm sets LastJoinBBId to be the larger one of its join BB
+  // and LastJoinBBId; For a non-negative LastJoinBBId, it means that there is
+  // an active join in that BB, and therefore, all BBs from the current BB to
+  // that LastJoinBB (LastJoinBB not included) are divergent.
+  //
+  // The algorithm checks the following cases and their join BBs are:
+  //     case 1: cf inst = goto
+  //          <currBB>    [(p)] goto L
+  //                           ...
+  //          <joinBB>    L:
+  //     case 2: cf inst = if
+  //          <currBB>    if
+  //                          ...
+  //          <joinBB>    endif
+  //
+  //     case 3:  cf inst = break
+  //          <currBB>   break
+  //                     ...
+  //                     [(p)] while
+  //          <joinBB>
+  //     case 4:
+  //          <currBB>  L:
+  //                     ....
+  //                    [(p)] while/goto L
+  //          <joinBB>
+  //
+  //  The presence of loop makes the checking complicated. Before checking the
+  //  divergence of a loop head, we need to know if the loop has ANY NON-UNIFORM
+  //  OUT-OF-LOOP BRANCH or OUT-OF-LOOP BRANCH in DIVERGENT BB, which includes
+  //  checking the loop's backedge and any out-going branches inside the loop
+  //  body. For example,
+  //      L0:
+  //          B0: (uniform cond) goto B1
+  //               ......
+  //          B1:
+  //             B2:
+  //      L1:
+  //             B3: goto OUT
+  //             B4: (non-uniform cond) goto  L1
+  //             B5:
+  //          B6: (uniform cond) goto L0
+  //
+  //     OUT: B7:
+  //
+  //  At B0, we don't know whether B0 is divergent even though B0's goto is
+  //  uniform. Once we find out that B3 is divergent, "goto OUT" will make Loop
+  //  L0 divergent, which means any of L0's BBs, including B0, is divergent. In
+  //  order to know B3 is divergent, we need to check the back branch of loop
+  //  L1. The fact that L1's backedge is non-uniform indicates L1 is divergent,
+  //  therefore B3 is divergent. This means that WE NEED TO DO PRE_SCAN in order
+  //  to know whether any BBs of a loop is divergent.
+  //
+  int LastJoinBBId;
+
+  auto pushJoin = [&](G4_BB *joinBB) {
+    LastJoinBBId = std::max(LastJoinBBId, (int)joinBB->getId());
+  };
+  auto popJoinIfMatch = [&](G4_BB *BB) {
+    if ((int)BB->getId() == LastJoinBBId) {
+      LastJoinBBId = -1;
+    }
+  };
+  auto isPriorToLastJoin = [&](G4_BB *aBB) -> bool {
+    return (int)aBB->getId() < LastJoinBBId;
+  };
+
+  reassignBlockIDs();
+
+  // Analyze function in topological order. As there is no recursion
+  // and no indirect call,  a function will be analyzed only if all
+  // its callers have been analyzed.
+  //
+  // If no subroutine, sortedFuncTable is empty. Here keep all functions
+  // in a vector first (it works with and without subroutines), then scan
+  // functions in topological order.
+  struct StartEndIter {
+    BB_LIST_ITER StartI;
+    BB_LIST_ITER EndI;
+    bool InvokedFromDivergentBB;
+  };
+  int numFuncs = (int)sortedFuncTable.size();
+  std::vector<StartEndIter> allFuncs;
+  std::unordered_map<FuncInfo *, uint32_t> funcInfoIndex;
+  if (numFuncs == 0) {
+    numFuncs = 1;
+    allFuncs.resize(1);
+    allFuncs[0].StartI = BBs.begin();
+    allFuncs[0].EndI = BBs.end();
+    allFuncs[0].InvokedFromDivergentBB = false;
+  } else {
+    allFuncs.resize(numFuncs);
+    for (int i = numFuncs; i > 0; --i) {
+      uint32_t ix = (uint32_t)(i - 1);
+      FuncInfo *pFInfo = sortedFuncTable[ix];
+      G4_BB *StartBB = pFInfo->getInitBB();
+      G4_BB *EndBB = pFInfo->getExitBB();
+      uint32_t ui = (uint32_t)(numFuncs - i);
+      allFuncs[ui].StartI = std::find(BBs.begin(), BBs.end(), StartBB);
+      auto nextI = std::find(BBs.begin(), BBs.end(), EndBB);
+      vISA_ASSERT(nextI != BBs.end(), "ICE: subroutine's end BB not found!");
+      allFuncs[ui].EndI = (++nextI);
+      allFuncs[ui].InvokedFromDivergentBB = false;
+
+      funcInfoIndex[pFInfo] = ui;
+    }
+  }
+
+  // Update LastJoin for the backward branch of BB referred to by IT.
+  auto updateLastJoinForBwdBrInBB = [&](BB_LIST_ITER &IT) {
+    G4_BB *predBB = *IT;
+    G4_INST *bInst = predBB->back();
+    vISA_ASSERT(bInst->isCFInst() &&
+           (bInst->opcode() == G4_while || bInst->asCFInst()->isBackward()),
+           "ICE: expected backward branch/while!");
+
+    // joinBB of a loop is the BB right after tail BB
+    BB_LIST_ITER loopJoinIter = IT;
+    ++loopJoinIter;
+    if (loopJoinIter == BBs.end()) {
+      // Loop end is the last BB (no Join BB). This happens in the
+      // following cases:
+      //    1. For CM, CM's return is in the middle of code! For IGC,
+      //       this never happen as a return, if present, must be in
+      //       the last BB.
+      //    2. The last segment code is an infinite loop (static infinite
+      //       loop so that compiler knows it is an infinite loop).
+      // In either case, no join is needed.
+      return;
+    }
+
+    // Update LastJoin if the branch itself is divergent.
+    // (todo: checking G4_jmpi is redundant as jmpi must have isUniform()
+    //  return true.)
+    if ((!bInst->asCFInst()->isUniform() && bInst->opcode() != G4_jmpi)) {
+      G4_BB *joinBB = *loopJoinIter;
+      pushJoin(joinBB);
+    }
+    return;
+  };
+
+  // Update LastJoin for BB referred to by IT. It is called either from normal
+  // scan (setting BB's divergent field) or from loop pre-scan (no setting to
+  // BB's divergent field).  IsPreScan indicates whether it is called from
+  // the pre-scan or not.
+  //
+  // The normal scan (IsPreScan is false), this function also update the
+  // divergence info for any called subroutines.
+  //
+  auto updateLastJoinForFwdBrInBB = [&](BB_LIST_ITER &IT, bool IsPreScan) {
+    G4_BB *aBB = *IT;
+    if (aBB->size() == 0) {
+      return;
+    }
+
+    // Using isPriorToLastJoin() works for both loop pre-scan and normal scan.
+    // (aBB->isDivergent() works for normal scan only.)
+    bool isBBDivergent = isPriorToLastJoin(aBB);
+
+    G4_INST *lastInst = aBB->back();
+    if (((lastInst->opcode() == G4_goto &&
+          !lastInst->asCFInst()->isBackward()) ||
+         lastInst->opcode() == G4_break) &&
+        (!lastInst->asCFInst()->isUniform() || isBBDivergent)) {
+      // forward goto/break : the last Succ BB is our target BB
+      // For break, it should be the BB right after while inst.
+      G4_BB *joinBB = aBB->Succs.back();
+      pushJoin(joinBB);
+    } else if (lastInst->opcode() == G4_if &&
+               (!lastInst->asCFInst()->isUniform() || isBBDivergent)) {
+      G4_Label *UIPLabel = lastInst->asCFInst()->getUip();
+      G4_BB *joinBB = findLabelBB(IT, BBs.end(), UIPLabel);
+      vISA_ASSERT(joinBB, "ICE(vISA) : missing endif label!");
+      pushJoin(joinBB);
+    } else if (!IsPreScan && lastInst->opcode() == G4_call) {
+      // If this function is already in divergent branch, the callee
+      // must be in a divergent branch!.
+      if (isBBDivergent || lastInst->getPredicate() != nullptr) {
+        FuncInfo *calleeFunc = aBB->getCalleeInfo();
+        if (funcInfoIndex.count(calleeFunc)) {
+          int ix = funcInfoIndex[calleeFunc];
+          allFuncs[ix].InvokedFromDivergentBB = true;
+        }
+      }
+    }
+    return;
+  };
+
+  // Now, scan all subroutines (kernels or functions)
+  for (int i = 0; i < numFuncs; ++i) {
+    // each function: [IT, IE)
+    BB_LIST_ITER &IS = allFuncs[i].StartI;
+    BB_LIST_ITER &IE = allFuncs[i].EndI;
+    if (IS == IE) {
+      // sanity check
+      continue;
+    }
+
+    if (allFuncs[i].InvokedFromDivergentBB) {
+      // subroutine's divergent on entry. Mark every BB as divergent
+      for (auto IT = IS; IT != IE; ++IT) {
+        G4_BB *BB = *IT;
+
+        BB->setDivergent(true);
+        if (BB->size() == 0) {
+          // sanity check
+          continue;
+        }
+        if (BB->isEndWithCall() || BB->isEndWithFCall()) {
+          FuncInfo *calleeFunc = BB->getCalleeInfo();
+          if (funcInfoIndex.count(calleeFunc)) {
+            int ix = funcInfoIndex[calleeFunc];
+            allFuncs[ix].InvokedFromDivergentBB = true;
+          }
+        }
+      }
+      // continue for next subroutine
+      continue;
+    }
+
+    // Scaning all BBs of a single subroutine (or kernel, or function).
+    LastJoinBBId = -1;
+    for (auto IT = IS; IT != IE; ++IT) {
+      G4_BB *BB = *IT;
+
+      // join could be: explicit (join inst) or implicit (endif/while)
+      popJoinIfMatch(BB);
+
+      // Handle loop
+      //    Loop needs to be scanned twice in order to get an accurate marking.
+      //    In pre-scan (1st scan), it finds out divergent out-of-loop branch.
+      //    If found,  it updates LastJoin to the target of that out-of-loop
+      //    branch and restart the normal scan. If not, it restarts the normal
+      //    scan with the original LastJoin unchanged.
+
+      // BB could be head of several loops, and the following does pre-scan for
+      //  every one of those loops.
+      for (G4_BB *predBB : BB->Preds) {
+        if (!isBackwardBranch(predBB, BB)) {
+          G4_opcode t_opc = predBB->getLastOpcode();
+          [[maybe_unused]] bool isBr = (t_opc == G4_goto || t_opc == G4_jmpi);
+          vISA_ASSERT((!isBr || (BB->getId() > predBB->getId())),
+                 "backward Branch did not set correctly!");
+          continue;
+        }
+        vISA_ASSERT(BB->getId() <= predBB->getId(),
+               "Branch incorrectly set to be backward!");
+
+        BB_LIST_ITER LoopITEnd = std::find(BBs.begin(), BBs.end(), predBB);
+        updateLastJoinForBwdBrInBB(LoopITEnd);
+
+        // If lastJoin is already after loop end, no need to scan loop twice
+        // as all BBs in the loop must be divergent
+        if (isPriorToLastJoin(predBB)) {
+          continue;
+        }
+
+        // pre-scan loop (BB, predBB)
+        //
+        //    Observation:
+        //        pre-scan loop once and as a BB is scanned. Each backward
+        //        branch to this BB and a forward branch from this BB are
+        //        processed. Doing so finds out any divergent out-of-loop branch
+        //        iff the loop has one. In addition, if a loop has more than one
+        //        divergent out-of-loop branches, using any of those branches
+        //        would get us precise divergence during the normal scan.
+        //
+        // LastJoinBBId will be updated iff there is an out-of-loop branch that
+        // is is also divergent. For example,
+        //  a)  "goto OUT" is out-of-loop branch, but not divergent. Thus,
+        //  LastJoinBB
+        //      will not be updated.
+        //
+        //      L :
+        //           B0
+        //           if (uniform cond) goto OUT;
+        //           if  (non-uniform cond)
+        //              B1
+        //           else
+        //              B2
+        //           B3
+        //           (p) jmpi L
+        //      OUT:
+        //
+        //  b)  "goto OUT" is out-of-loop branch and divergent. Thus, update
+        //  LastJoinBB.
+        //      Note that "goto OUT" is divergent because loop L1 is divergent,
+        //      which makes every BB in L1 divergent. And any branch from a
+        //      divergent BB must be divergent.
+        //
+        //      L :
+        //           B0
+        //      L1:
+        //           B1
+        //           if (uniform cond) goto OUT;
+        //           if  (cond)
+        //              B2
+        //           else
+        //              B3
+        //           if (non-uniform cond) goto L1
+        //           B4
+        //           (uniform cond) while L
+        //      OUT:
+        //
+        int orig_LastJoinBBId = LastJoinBBId;
+        for (auto LoopIT = IT; LoopIT != LoopITEnd; ++LoopIT) {
+          if (LoopIT != IT) {
+            // Check loops that are fully inside the current loop.
+            G4_BB *H = *LoopIT;
+            for (G4_BB *T : H->Preds) {
+              if (!isBackwardBranch(T, H)) {
+                continue;
+              }
+              vISA_ASSERT(H->getId() <= T->getId(),
+                     "Branch incorrectly set to be backward!");
+              BB_LIST_ITER TIter = std::find(BBs.begin(), BBs.end(), T);
+              updateLastJoinForBwdBrInBB(TIter);
+            }
+          }
+          updateLastJoinForFwdBrInBB(LoopIT, true);
+        }
+
+        // After scan, if no branch out of loop, restore the original
+        // LastJoinBBId
+        if (!isPriorToLastJoin(predBB)) { // case a) above.
+          LastJoinBBId = orig_LastJoinBBId;
+        }
+      }
+
+      // normal scan of BB
+      if (isPriorToLastJoin(BB)) {
+        BB->setDivergent(true);
+      }
+      // Temporary for debugging, toBeDelete!
+      // if (pKernel->getIntKernelAttribute(Attributes::ATTR_Target) == VISA_CM)
+      // {
+      //    vISA_ASSERT((BB->isDivergent() && BB->isInSimdFlow() ||
+      //        (!BB->isDivergent() && !BB->isInSimdFlow())), " isDivergent !=
+      //        isInSimdFlow!");
+      // }
+      updateLastJoinForFwdBrInBB(IT, false);
+    }
+  }
+  return;
+}
+
+G4_BB *FlowGraph::getUniqueReturnBlock() {
+  // Return block that has a return instruction
+  // Return NULL if multiple return instructions found
+  G4_BB *uniqueReturnBlock = NULL;
+
+  for (G4_BB *curBB : BBs) {
+    if (!curBB->empty()) {
+      G4_INST *last_inst = curBB->back();
+
+      if (last_inst->opcode() == G4_pseudo_fret) {
+        if (uniqueReturnBlock == NULL) {
+          uniqueReturnBlock = curBB;
+        } else {
+          uniqueReturnBlock = NULL;
+          break;
+        }
+      }
+    }
+  }
+
+  return uniqueReturnBlock;
 }
 
 /*
-*  Mark blocks that are nested in SIMD control flow.
-*  Only structured CF is handled here, SIMD BBs due to goto/join
-*  are marked in processGoto()
-*
-*  This function also sets the JIP of the endif to its enclosing endif/while, if it exists
-*  Note: we currently do not consider goto/join when adding the JIP for endif,
-*  since structure analysis should not allow goto into/out of if-endif.  This means
-*  we only need to set the the JIP of the endif to its immediately enclosing endif/while
-*
-*  The simd control flow blocks must be well-structured
-*
-*/
-void FlowGraph::markSimdBlocks(std::map<std::string, G4_BB*>& labelMap, FuncInfoHashTable &FuncInfoMap)
-{
-    std::stack<StructuredCF*> ifAndLoops;
-    std::vector<StructuredCF*> structuredSimdCF;
+ * Insert a join at the beginning of this basic block, immediately after the
+ * label If a join is already present, make sure the join will cover the given
+ * 'execSize' and 'maskOffset'.
+ */
+void FlowGraph::insertJoinToBB(G4_BB *bb, G4_ExecSize execSize, G4_Label *jip,
+                               uint8_t maskOffset) {
+  vISA_ASSERT(bb->size() > 0, "empty block");
+  INST_LIST_ITER iter = bb->begin();
 
-    for (BB_LIST_ITER it = BBs.begin(), itEnd = BBs.end(); it != itEnd; ++it)
-    {
-        G4_BB* bb = *it;
-        for (INST_LIST_ITER it = bb->begin(), _itEnd = bb->end(); it != _itEnd; ++it)
-        {
-            G4_INST* inst = *it;
-            // check if first non-label inst is an endif
-            if (inst->opcode() != G4_label && inst->opcode() != G4_join)
-            {
-                if (inst->opcode() == G4_endif)
-                {
-
-                    MUST_BE_TRUE(ifAndLoops.size() > 0, "endif without matching if");
-                    StructuredCF* cf = ifAndLoops.top();
-                    MUST_BE_TRUE(cf->mType == STRUCTURED_CF_IF, "ill-formed if");
-                    cf->setEnd(bb, inst);
-                    ifAndLoops.pop();
-                    if (ifAndLoops.size() > 0)
-                    {
-                        cf->enclosingCF = ifAndLoops.top();
-                    }
-                }
-                else
-                {
-                    // stop at the first non-endif instruction (there may be multiple endifs)
-                    break;
-                }
-            }
-        }
-
-        // check if bb is SIMD loop head
-        for (BB_LIST_ITER preds = bb->Preds.begin(), predsEnd = bb->Preds.end(); preds != predsEnd; ++preds)
-        {
-            G4_BB* predBB = *preds;
-            // check if one of the pred ends with a while
-            if (predBB->getId() >= bb->getId())
-            {
-                if (predBB->size() != 0 &&
-                    predBB->back()->opcode() == G4_while)
-                {
-                    StructuredCF* cf = new (mem)StructuredCF(STRUCTURED_CF_LOOP, bb);
-                    structuredSimdCF.push_back(cf);
-                    ifAndLoops.push(cf);
-                }
-            }
-        }
-
-        if (ifAndLoops.size() > 0)
-        {
-            bb->setInSimdFlow(true);
-        }
-
-        if (bb->size() > 0)
-        {
-            G4_INST* lastInst = bb->back();
-            if (lastInst->opcode() == G4_if)
-            {
-                StructuredCF* cf = new (mem)StructuredCF(STRUCTURED_CF_IF, bb);
-                structuredSimdCF.push_back(cf);
-                ifAndLoops.push(cf);
-            }
-            else if (lastInst->opcode() == G4_while)
-            {
-                MUST_BE_TRUE(ifAndLoops.size() > 0, "while without matching do");
-                StructuredCF* cf = ifAndLoops.top();
-                MUST_BE_TRUE(cf->mType == STRUCTURED_CF_LOOP, "ill-formed while loop");
-                cf->setEnd(bb, lastInst);
-                ifAndLoops.pop();
-                if (ifAndLoops.size() > 0)
-                {
-                    cf->enclosingCF = ifAndLoops.top();
-                }
-            }
-        }
-    }
-
-    MUST_BE_TRUE(ifAndLoops.size() == 0, "not well-structured SIMD CF");
-
-    for (int i = 0, size = (int)structuredSimdCF.size(); i < size; i++)
-    {
-        StructuredCF* cf = structuredSimdCF[i];
-        if (cf->mType == STRUCTURED_CF_IF && cf->enclosingCF != NULL)
-        {
-            setJIPForEndif(cf->mEndInst, cf->enclosingCF->mEndInst, cf->enclosingCF->mEndBB);
-        }
-    }
-
-    // Visit the call graph, and mark simd blocks in subroutines.
-    std::set<FuncInfo*> Visited;
-    std::queue<FuncInfo*> Funcs;
-
-    // Starting with kernel.
-    Funcs.push(kernelInfo);
-
-    // Now process all subroutines called in a simd-cf block.
-    while (!Funcs.empty())
-    {
-        FuncInfo* CallerInfo = Funcs.front();
-        Funcs.pop();
-
-        // Skip if this is already visited.
-        if (!Visited.insert(CallerInfo).second)
-            continue;
-
-        for (auto BB : CallerInfo->getBBList())
-        {
-            if (BB->isInSimdFlow() && BB->isEndWithCall())
-            {
-                G4_INST *CI = BB->back();
-                if (CI->getSrc(0)->isLabel())
-                {
-                    G4_Label* Callee = CI->getSrc(0)->asLabel();
-                    G4_BB* CalleeEntryBB = labelMap[Callee->getLabel()];
-                    FuncInfo* CalleeInfo = CalleeEntryBB->getFuncInfo();
-                    Funcs.push(CalleeInfo);
-
-                    // Mark all blocks in this subroutine.
-                    for (auto BB1 : CalleeInfo->getBBList())
-                    {
-                        BB1->setInSimdFlow(true);
-                    }
-                }
-            }
-        }
-    }
-}
-
-/*
-* Insert a join at the beginning of this basic block, immediately after the label
-* If a join is already present, nothing will be done
-*/
-void FlowGraph::insertJoinToBB(G4_BB* bb, uint8_t execSize, G4_Label* jip)
-{
-    MUST_BE_TRUE(bb->size() > 0, "empty block");
-    INST_LIST_ITER iter = bb->begin();
-
-    // Skip label if any.
-    if ((*iter)->isLabel())
-    {
-        iter++;
-    }
-
-    if (iter == bb->end())
-    {
-        // insert join at the end
-        G4_INST* jInst = builder->createInternalCFInst(NULL, G4_join, execSize, jip, NULL, InstOpt_NoOpt);
-        bb->push_back(jInst);
-    }
-    else
-    {
-        G4_INST* secondInst = *iter;
-
-        if (secondInst->opcode() == G4_join)
-        {
-            if (execSize > secondInst->getExecSize())
-            {
-                secondInst->setExecSize(execSize);
-            }
-        }
-        else
-        {
-            G4_INST* jInst = builder->createInternalCFInst(NULL, G4_join, execSize, jip, NULL, InstOpt_NoOpt,
-                secondInst->getLineNo(), secondInst->getCISAOff(), secondInst->getSrcFilename());
-            bb->insert(iter, jInst);
-        }
-    }
-}
-
-typedef std::pair<G4_BB*, int> BlockSizePair;
-
-static void addBBToActiveJoinList(std::list<BlockSizePair>& activeJoinBlocks, G4_BB* bb, int execSize)
-{
-    // add goto target to list of active blocks that need a join
-    std::list<BlockSizePair>::iterator listIter;
-    for (listIter = activeJoinBlocks.begin(); listIter != activeJoinBlocks.end(); ++listIter)
-    {
-        G4_BB* aBB = (*listIter).first;
-        if (aBB->getId() == bb->getId())
-        {
-            // block already in list, update exec size if necessary
-            if (execSize > (*listIter).second)
-            {
-                (*listIter).second = execSize;
-            }
-            break;
-        }
-        else if (aBB->getId() > bb->getId())
-        {
-            activeJoinBlocks.insert(listIter, BlockSizePair(bb, execSize));
-            break;
-        }
-    }
-
-    if (listIter == activeJoinBlocks.end())
-    {
-        activeJoinBlocks.push_back(BlockSizePair(bb, execSize));
-    }
-}
-
-void FlowGraph::setPhysicalPredSucc()
-{
-    BB_LIST_CITER it = BBs.cbegin();
-    BB_LIST_CITER cend = BBs.cend();
-    if (it != cend)
-    {
-        // first, set up head BB
-        G4_BB* pred = *it;
-        pred->setPhysicalPred(NULL);
-
-        for (++it; it != cend; ++it)
-        {
-            G4_BB* bb = *it;
-            bb->setPhysicalPred(pred);
-            pred->setPhysicalSucc(bb);
-            pred = bb;
-        }
-
-        // last, set up the last BB
-        pred->setPhysicalSucc(NULL);
-    }
-}
-
-G4_Label* FlowGraph::insertEndif(G4_BB* bb, unsigned char execSize, bool createLabel)
-{
-    // endif is placed immediately after the label
-    G4_INST* endifInst = builder->createInternalCFInst(NULL, G4_endif, execSize, NULL, NULL, InstOpt_NoOpt);
-    INST_LIST_ITER iter = bb->begin();
-    MUST_BE_TRUE(iter != bb->end(), "empty BB");
+  // Skip label if any.
+  if ((*iter)->isLabel()) {
     iter++;
-    bb->insert(iter, endifInst);
+  }
 
-    // this block may be a target of multiple ifs, in which case we will need to insert
-    // one endif for each if.  The innermost endif will use the BB label, while for the other
-    // endifs a new label will be created for each of them.
-    if (createLabel)
-    {
-        std::string name = "_AUTO_LABEL_%d" + std::to_string(autoLabelId++);
-        G4_Label* label = builder->createLabel(name, LABEL_BLOCK);
-        endifWithLabels.emplace(endifInst, label);
-        return label;
+  if (iter == bb->end()) {
+    // insert join at the end
+    G4_InstOption instMask =
+        G4_INST::offsetToMask(execSize, maskOffset, builder->hasNibCtrl());
+    G4_INST *jInst = builder->createInternalCFInst(NULL, G4_join, execSize, jip,
+                                                   NULL, instMask);
+    bb->push_back(jInst, false);
+  } else {
+    G4_INST *secondInst = *iter;
+
+    if (secondInst->opcode() == G4_join) {
+      G4_ExecSize origExSize = secondInst->getExecSize();
+      uint8_t origMaskOffset = (uint8_t)secondInst->getMaskOffset();
+      ExecMaskInfo joinEM{origExSize, origMaskOffset};
+      joinEM.mergeExecMask(execSize, maskOffset);
+      if (joinEM.getExecSize() > origExSize) {
+        secondInst->setExecSize(G4_ExecSize{joinEM.getExecSize()});
+      }
+      if (joinEM.getMaskOffset() != origMaskOffset) {
+        G4_InstOption nMask =
+            G4_INST::offsetToMask(joinEM.getExecSize(), joinEM.getMaskOffset(),
+                                  builder->hasNibCtrl());
+        secondInst->setMaskOption(nMask);
+      }
+    } else {
+      G4_InstOption instMask =
+          G4_INST::offsetToMask(execSize, maskOffset, builder->hasNibCtrl());
+      G4_INST *jInst = builder->createInternalCFInst(NULL, G4_join, execSize,
+                                                     jip, NULL, instMask);
+      bb->insertBefore(iter, jInst, false);
     }
-    else
-    {
-        return bb->getLabel();
+  }
+}
+
+// For tracking execMask information of join.
+typedef std::pair<G4_BB *, ExecMaskInfo> BlockSizePair;
+
+static void addBBToActiveJoinList(std::list<BlockSizePair> &activeJoinBlocks,
+                                  G4_BB *bb, G4_ExecSize execSize,
+                                  uint8_t maskOff) {
+  // add goto target to list of active blocks that need a join
+  std::list<BlockSizePair>::iterator listIter;
+  for (listIter = activeJoinBlocks.begin(); listIter != activeJoinBlocks.end();
+       ++listIter) {
+    G4_BB *aBB = (*listIter).first;
+    if (aBB->getId() == bb->getId()) {
+      // block already in list, update exec size if necessary
+      ExecMaskInfo &EM = (*listIter).second;
+      EM.mergeExecMask(execSize, maskOff);
+      break;
+    } else if (aBB->getId() > bb->getId()) {
+      (void)activeJoinBlocks.insert(
+          listIter, BlockSizePair(bb, ExecMaskInfo(execSize, maskOff)));
+      break;
     }
+  }
+
+  if (listIter == activeJoinBlocks.end()) {
+    activeJoinBlocks.push_back(
+        BlockSizePair(bb, ExecMaskInfo(execSize, maskOff)));
+  }
+}
+
+void FlowGraph::setPhysicalPredSucc() {
+  BB_LIST_CITER it = BBs.cbegin();
+  BB_LIST_CITER cend = BBs.cend();
+  if (it != cend) {
+    // first, set up head BB
+    G4_BB *pred = *it;
+    pred->setPhysicalPred(NULL);
+
+    for (++it; it != cend; ++it) {
+      G4_BB *bb = *it;
+      bb->setPhysicalPred(pred);
+      pred->setPhysicalSucc(bb);
+      pred = bb;
+    }
+
+    // last, set up the last BB
+    pred->setPhysicalSucc(NULL);
+  }
+}
+
+// This function set the JIP of the endif to the target instruction (either
+// endif or while)
+void FlowGraph::setJIPForEndif(G4_INST *endif, G4_INST *target,
+                               G4_BB *targetBB) {
+  vISA_ASSERT(endif->opcode() == G4_endif, "must be an endif instruction");
+  G4_Label *label = getLabelForEndif(target);
+  if (label) {
+    // see if there's another label before the inst that we can reuse
+    // FIXME: we really should associate labels with inst instead of having
+    // special label inst, so we can avoid ugly code like this
+    G4_INST *prevInst = NULL;
+    if (target->opcode() == G4_endif) {
+      for (G4_INST *inst : *targetBB) {
+        if (inst == target) {
+          if (prevInst != NULL && prevInst->isLabel()) {
+            label = prevInst->getLabel();
+          }
+          break;
+        }
+        prevInst = inst;
+      }
+    } else {
+      vISA_ASSERT(target->opcode() == G4_while, "must be a while instruction");
+      INST_LIST_RITER it = ++(targetBB->rbegin());
+      if (it != targetBB->rend()) {
+        G4_INST *inst = *it;
+        if (inst->isLabel()) {
+          label = inst->getLabel();
+        }
+      }
+    }
+
+    if (label == NULL) {
+      label = builder->createLocalBlockLabel();
+      endifWithLabels.emplace(target, label);
+    }
+  }
+  endif->asCFInst()->setJip(label);
+
+  VISA_DEBUG({
+    std::cout << "set JIP for: \n";
+    endif->emit(std::cout);
+    std::cout << "\n";
+  });
+}
+
+void FlowGraph::convertGotoToJmpi(G4_INST *gotoInst) {
+  gotoInst->setOpcode(G4_jmpi);
+  gotoInst->setSrc(gotoInst->asCFInst()->getUip(), 0);
+  gotoInst->asCFInst()->setJip(NULL);
+  gotoInst->asCFInst()->setUip(NULL);
+  gotoInst->setExecSize(g4::SIMD1);
+  gotoInst->setOptions(InstOpt_NoOpt | InstOpt_WriteEnable);
 }
 
 /*
-*  This function set the JIP of the endif to the target instruction (either endif or while)
-*
-*/
-void FlowGraph::setJIPForEndif(G4_INST* endif, G4_INST* target, G4_BB* targetBB)
-{
-    MUST_BE_TRUE(endif->opcode() == G4_endif, "must be an endif instruction");
-    G4_Label* label = getLabelForEndif(target);
-    if (label)
-    {
-        // see if there's another label before the inst that we can reuse
-        // FIXME: we really should associate labels with inst instead of having special label inst,
-        // so we can avoid ugly code like this
-        G4_INST* prevInst = NULL;
-        if (target->opcode() == G4_endif)
-        {
-            for (INST_LIST_ITER it = targetBB->begin(), itEnd = targetBB->end();
-                it != itEnd; ++it)
-            {
-                G4_INST* inst = *it;
-                if (inst == target)
-                {
-                    if (prevInst != NULL && prevInst->isLabel())
-                    {
-                        label = prevInst->getLabel();
-                    }
-                    break;
-                }
-                prevInst = inst;
-            }
-        }
-        else
-        {
-            MUST_BE_TRUE(target->opcode() == G4_while, "must be a while instruction");
-            INST_LIST_RITER it = ++(targetBB->rbegin());
-            if (it != targetBB->rend())
-            {
-                G4_INST* inst = *it;
-                if (inst->isLabel())
-                {
-                    label = inst->getLabel();
-                }
-            }
-        }
+ *  This function generates UCF (unstructurized control flow, that is,
+ * goto/join/jmpi) This function inserts the join for each goto as well as
+ * compute the JIP for the goto and join instructions. It additionally converts
+ * uniform (simd1 or non-predicated) gotos into scalar jumps. If it's a forward
+ * goto, it may be converted into a jmpi only if it is uniform and it does not
+ * overlap with another divergent goto.  All uniform backward gotos may be
+ * converted into scalar jumps.
+ *
+ *  This function assumes **scalar control flow**: meaning that given any goto
+ * inst, its execsize should cover all active lanes used for all BBs dominated
+ * by this goto.
+ *
+ *  - This function does *not* alter the CFG.
+ *  - This function does *not* consider SCF (structured control flow), as a
+ * well-formed vISA program should not have overlapped goto and structured CF
+ * instructions.
+ */
+void FlowGraph::processGoto() {
+  // For a given loop (StartBB, EndBB) (EndBB->StartBB is a backedge), this
+  // function return a BB in which an out-of-loop join will be inserted.
+  //
+  // For all BBs in [StartBB, EndBB) (including StartBB, but not including
+  // EndBB) that jump after EndBB (forward jump), return the earliest (closest
+  // to EndBB). If no such BB, return nullptr. Assumption:  1. BB's id is in the
+  // increasing order; and 2) physical succ has been set.
+  auto getEarliestJmpOutBB = [](const std::list<BlockSizePair> &activeJoins,
+                                const G4_BB *StartBB,
+                                const G4_BB *EndBB) -> G4_BB * {
+    // Existing active joins (passed in as "activeJoins") must be considered.
+    // For example,
+    //    goto L0  (non-uniform)
+    //    ...
+    //  Loop:
+    //     ...
+    //     goto L1 (uniform goto)
+    //     ...
+    //  L0:
+    //     ...
+    //     goto Loop
+    //     ...
+    //  L1:
+    // Since 'goto L0' is non-uniform, 'goto L1' must be tranlated into goto and
+    // a join must be inserted at L1.  This "goto L0" is outside of the loop
+    // (outside of [StartBB, EndBB)). If it is not considered, this function
+    // thinks there is no active joins at L0 and 'goto L1' would be converted
+    // into jmpi incorrectly.
 
-        if (label == NULL)
-        {
-            std::string name = "_AUTO_LABEL_" + std::to_string(autoLabelId++);
-            label = builder->createLabel(name, LABEL_BLOCK);
-            endifWithLabels.emplace(target, label);
-        }
+    // list of BB that will have a join at the begin of each BB.
+    // The list is in the order of the increasing BB id.
+    std::list<G4_BB *> tmpActiveJoins;
+    // initialize tmpActiveJoins with activeJoins
+    for (auto II = activeJoins.begin(), IE = activeJoins.end(); II != IE;
+         ++II) {
+      tmpActiveJoins.push_back(II->first);
     }
-    endif->asCFInst()->setJip(label);
 
-#ifdef DEBUG_VERBOSE_ON
-    cout << "set JIP for: \n";
-    endif->emit(cout);
-    cout << "\n";
-#endif
+    auto orderedInsert = [](std::list<G4_BB *> &tmpActiveJoins, G4_BB *aBB) {
+      auto II = tmpActiveJoins.begin(), IE = tmpActiveJoins.end();
+      for (; II != IE; ++II) {
+        G4_BB *bb = *II;
+        if (bb->getId() == aBB->getId()) {
+          break;
+        } else if (bb->getId() > aBB->getId()) {
+          tmpActiveJoins.insert(II, aBB);
+          break;
+        }
+      }
+      if (II == IE) {
+        tmpActiveJoins.push_back(aBB);
+      }
+    };
+
+    const G4_BB *bb = StartBB;
+    while (bb != EndBB) {
+      const G4_BB *currBB = bb;
+      if (!tmpActiveJoins.empty()) {
+        // adjust active join lists if a join is reached.
+        if (bb == tmpActiveJoins.front()) {
+          tmpActiveJoins.pop_front();
+        }
+      }
+
+      bb = bb->getPhysicalSucc();
+      if (currBB->empty()) {
+        continue;
+      }
+
+      const G4_INST *lastInst = currBB->back();
+      if (lastInst->opcode() != G4_goto || lastInst->asCFInst()->isBackward()) {
+        continue;
+      }
+      G4_BB *targetBB = currBB->Succs.back();
+      vASSERT(lastInst->asCFInst()->getUip() == targetBB->getLabel());
+      if (lastInst->asCFInst()->isUniform() &&
+          (tmpActiveJoins.empty() ||
+           tmpActiveJoins.front()->getId() >= targetBB->getId())) {
+        // Non-crossing uniform goto will be jmpi, and thus no join needed.
+        //
+        // For the crossing gotos, a uniform goto cannot be translated to jmpi.
+        // For example:
+        //     goto L0:        // non-uniform goto (need a join)
+        //      ....
+        //     uniform-goto L1:
+        //      ...
+        //    L0:
+        //      ...
+        //    L1:
+        //  Here, uniform-goto L1 is uniform. Since it crosses the non-uniform
+        //  joins at L0, it must be translated to goto, not jmpi.  Thus, join is
+        //  needed at L1.
+        continue;
+      }
+      orderedInsert(tmpActiveJoins, targetBB);
+    }
+
+    // Need to remove join at EndBB if present (looking for joins after EndBB)
+    if (!tmpActiveJoins.empty() && tmpActiveJoins.front() == EndBB) {
+      tmpActiveJoins.pop_front();
+    }
+
+    if (tmpActiveJoins.empty()) {
+      // no new join
+      return nullptr;
+    }
+    return tmpActiveJoins.front();
+  };
+
+  // list of active blocks where a join needs to be inserted, sorted in lexical
+  // order
+  std::list<BlockSizePair> activeJoinBlocks;
+  bool doScalarJmp = !builder->noScalarJmp();
+
+  for (G4_BB *bb : BBs) {
+    if (bb->size() == 0) {
+      continue;
+    }
+
+    if (activeJoinBlocks.size() > 0) {
+      if (bb == activeJoinBlocks.front().first) {
+        // This block is the target of one or more forward goto,
+        // or the fall-thru of a backward goto, needs to insert a join
+        ExecMaskInfo &EM = activeJoinBlocks.front().second;
+        uint8_t eSize = EM.getExecSize();
+        uint8_t mOff = EM.getMaskOffset();
+        G4_Label *joinJIP = NULL;
+
+        activeJoinBlocks.pop_front();
+        if (activeJoinBlocks.size() > 0) {
+          // set join JIP to the next active join
+          G4_BB *joinBlock = activeJoinBlocks.front().first;
+          joinJIP = joinBlock->getLabel();
+        }
+
+        insertJoinToBB(bb, G4_ExecSize{eSize}, joinJIP, mOff);
+      }
+    }
+
+    // check to see if this block is the target of one (or more) backward goto
+    // If so, we process the backward goto and push its fall-thru block to the
+    // active join list
+    for (std::list<G4_BB *>::iterator iter = bb->Preds.begin(),
+                                      iterEnd = bb->Preds.end();
+         iter != iterEnd; ++iter) {
+      G4_BB *predBB = *iter;
+      G4_INST *lastInst = predBB->back();
+      if (lastInst->opcode() == G4_goto && lastInst->asCFInst()->isBackward() &&
+          lastInst->asCFInst()->getUip() == bb->getLabel()) {
+        // backward goto
+        G4_ExecSize eSize = lastInst->getExecSize() > g4::SIMD1
+                                ? lastInst->getExecSize()
+                                : pKernel->getSimdSize();
+        bool isUniform = lastInst->getExecSize() == g4::SIMD1 ||
+                         lastInst->getPredicate() == NULL;
+        if (isUniform && doScalarJmp) {
+          // can always convert a uniform backward goto into a jmp
+          convertGotoToJmpi(lastInst);
+
+          // we still have to add a join at the BB immediately after the back
+          // edge, since there may be subsequent loop breaks that are waiting
+          // there. example: L1: (P1) goto exit (P2) goto L2 goto L1 L2: <--
+          // earliest after-loop goto target
+          // ...
+          // exit:
+          //
+          // In this case, L2 shall be the 1st after-loop join (not necessarily
+          // the one immediately after the backward BB). The goto exit's JIP
+          // should be set to L2.
+          //
+          // Here, we will add the 1st after-loop join so that any out-loop JIP
+          // (either goto or join) within the loop body will has its JIP set to
+          // this join.
+          if (G4_BB *afterLoopJoinBB =
+                  getEarliestJmpOutBB(activeJoinBlocks, bb, predBB)) {
+            // conservatively use maskoffset = 0.
+            addBBToActiveJoinList(activeJoinBlocks, afterLoopJoinBB, eSize, 0);
+          }
+        } else {
+          if (lastInst->getExecSize() ==
+              g4::SIMD1) { // For simd1 goto, convert it to a goto with the
+                           // right execSize.
+            lastInst->setExecSize(eSize);
+            // This should have noMask removed if any
+            lastInst->setOptions(InstOpt_M0);
+          }
+          // add join to the fall-thru BB
+          if (G4_BB *fallThruBB = predBB->getPhysicalSucc()) {
+            addBBToActiveJoinList(activeJoinBlocks, fallThruBB, eSize,
+                                  (uint8_t)lastInst->getMaskOffset());
+            lastInst->asCFInst()->setJip(fallThruBB->getLabel());
+          }
+        }
+      }
+    }
+
+    G4_INST *lastInst = bb->back();
+    if (lastInst->opcode() == G4_goto && !lastInst->asCFInst()->isBackward()) {
+      // forward goto
+      // the last Succ BB is our goto target
+      G4_BB *gotoTargetBB = bb->Succs.back();
+      bool isUniform = lastInst->getExecSize() == g4::SIMD1 ||
+                       lastInst->getPredicate() == NULL;
+
+      if (isUniform && doScalarJmp &&
+          (activeJoinBlocks.size() == 0 ||
+           activeJoinBlocks.front().first->getId() > gotoTargetBB->getId())) {
+        // can convert goto into a scalar jump to UIP, if the jmp will not make
+        // us skip any joins CFG itself does not need to be updated
+        convertGotoToJmpi(lastInst);
+      } else {
+        // set goto JIP to the first active block
+        G4_ExecSize eSize = lastInst->getExecSize() > g4::SIMD1
+                                ? lastInst->getExecSize()
+                                : pKernel->getSimdSize();
+        addBBToActiveJoinList(activeJoinBlocks, gotoTargetBB, eSize,
+                              (uint8_t)lastInst->getMaskOffset());
+        G4_BB *joinBlock = activeJoinBlocks.front().first;
+        if (lastInst->getExecSize() ==
+            g4::SIMD1) { // For simd1 goto, convert it to a goto with the right
+                         // execSize.
+          lastInst->setExecSize(eSize);
+          lastInst->setOptions(InstOpt_M0);
+        }
+        lastInst->asCFInst()->setJip(joinBlock->getLabel());
+
+        if (!builder->gotoJumpOnTrue()) {
+          // For BDW/SKL goto, the false channels are the ones that actually
+          // will take the jump, and we thus have to flip the predicate
+          G4_Predicate *pred = lastInst->getPredicate();
+          if (pred != NULL) {
+            pred->setState(pred->getState() == PredState_Plus ? PredState_Minus
+                                                              : PredState_Plus);
+          } else {
+            // if there is no predicate, generate a predicate with all 0s.
+            // if predicate is SIMD32, we have to use a :ud dst type for the
+            // move
+            G4_ExecSize execSize =
+                lastInst->getExecSize() > g4::SIMD16 ? g4::SIMD2 : g4::SIMD1;
+            G4_Declare *tmpFlagDcl = builder->createTempFlag(execSize);
+            G4_DstRegRegion *newPredDef =
+                builder->createDst(tmpFlagDcl->getRegVar(), 0, 0, 1,
+                                   execSize == g4::SIMD2 ? Type_UD : Type_UW);
+            G4_INST *predInst = builder->createMov(
+                g4::SIMD1, newPredDef, builder->createImm(0, Type_UW),
+                InstOpt_WriteEnable, false);
+            INST_LIST_ITER iter = bb->end();
+            iter--;
+            bb->insertBefore(iter, predInst);
+
+            pred = builder->createPredicate(PredState_Plus,
+                                            tmpFlagDcl->getRegVar(), 0);
+            lastInst->setPredicate(pred);
+          }
+        }
+      }
+    }
+  }
 }
 
-/*
-*  This function generates UCF (unstructurized control flow, that is, goto/join/jmpi)
-*    This function inserts the join for each goto as well as compute the JIP for the
-*    goto and join instructions. It additionally converts uniform (simd1 or non-predicated)
-*    gotos into scalar jumps. If it's a forward goto, it may be converted into a jmpi only
-*    if it is uniform and it does not overlap with another divergent goto.  All uniform
-*    backward gotos may be converted into scalar jumps.
-*
-*  - This function does *not* alter the CFG.
-*  - This function does *not* consider SCF (structured control flow), as a well-formed
-*    vISA program should not have overlapped goto and structured CF instructions.
-*
-*/
-void FlowGraph::processGoto(bool HasSIMDCF)
-{
-    // list of active blocks where a join needs to be inserted, sorted in lexical order
-    std::list<BlockSizePair> activeJoinBlocks;
-    bool doScalarJmp = !builder->noScalarJmp();
+// TGL NoMask WA : to identify which BB needs WA
+//
+// nestedDivergentBBs[BB] = 2;
+//      BB is in a nested divergent branch
+// nestedDivergentBBs[BB] = 1;
+//      BB is not in a nested divergent branch, but in a divergent branch.
+void FlowGraph::findNestedDivergentBBs(
+    std::unordered_map<G4_BB *, int> &nestedDivergentBBs) {
+  // Control-Flow state
+  //    Used for keeping the current state of control flow during
+  //    traversing BBs in the layout order. Assuming the current
+  //    BB is 'currBB', this class shows whether currBB is in any
+  //    divergent branch/nested divergent branch.
+  class CFState {
+    // If currBB is the head of loop or currBB has a cf inst such as
+    // goto/break/if, the code will diverge from currBB to the joinBB.  The
+    // following cases shows where joinBB is:
+    //     case 1: cf inst = goto
+    //          <currBB>    [(p)] goto L
+    //                           ...
+    //          <joinBB>    L:
+    //     case 2: cf inst = if
+    //          <currBB>    if
+    //                          ...
+    //          <joinBB>    endif
+    //
+    //         Note that else does not increase nor decrease divergence level.
+    //     case 3:  cf inst = break
+    //          <currBB>   break
+    //                     ...
+    //                     [(p)] while
+    //          <joinBB>
+    //     case 4:
+    //          <currBB>  L:
+    //                     ....
+    //                    [(p)] while/goto L
+    //          <joinBB>
+    // Case 1/2/3 will increase divergence level, while case 4 does not.
+    //
+    // The following are used for tracking nested divergence
+    //    LastDivergentBBId:  Id(LastDivergentBB).
+    //        LastDivergentBB is the fartherest joinBB of any
+    //        goto/break/if/while so far, as described above.  That is, [currBB,
+    //        LastDivergentBB) is a divergent code path. LastDivergentBB is not
+    //        included in this divergent path.
+    //    LastNestedBBId:  Id(LastNestedBB).
+    //        LastNestedBB is the current fartherest join BB that is inside
+    //        [currBB, LastDivergentBB). We have LastNestedBB if a goto/break/if
+    //        (no loop) is encountered inside an already divergent code path. It
+    //        is also called nested divergent (or just nested).
+    //
+    // The following is always true:
+    //    LastDivergentBBId >= LastNestedBBId
+    int LastDivergentBBId = -1;
+    int LastNestedBBId = -1;
 
-    for (BB_LIST_ITER it = BBs.begin(), itEnd = BBs.end(); it != itEnd; ++it)
-    {
-        G4_BB* bb = *it;
-        if (bb->size() == 0)
-        {
+    void setLastDivergentBBId(G4_BB *toBB) {
+      LastDivergentBBId = std::max(LastDivergentBBId, (int)toBB->getId());
+    }
+
+    void setLastNestedBBId(G4_BB *toBB) {
+      LastNestedBBId = std::max(LastNestedBBId, (int)toBB->getId());
+      setLastDivergentBBId(toBB);
+    }
+
+    // Increase divergence level
+    void incDivergenceLevel(G4_BB *toBB) {
+      if (isInDivergentBranch()) {
+        setLastNestedBBId(toBB);
+      } else {
+        setLastDivergentBBId(toBB);
+      }
+    }
+
+  public:
+    CFState() {}
+
+    bool isInDivergentBranch() const { return (LastDivergentBBId > 0); }
+    bool isInNestedDivergentBranch() const { return LastNestedBBId > 0; }
+
+    //  pushLoop: for case 4
+    //  pushJoin: for case 1/2/3
+    void pushLoop(G4_BB *joinBB) { setLastDivergentBBId(joinBB); }
+    void pushJoin(G4_BB *joinBB) { incDivergenceLevel(joinBB); }
+    void popJoinIfMatching(G4_BB *currBB) {
+      if ((int)currBB->getId() == LastNestedBBId) {
+        LastNestedBBId = -1;
+      }
+      if ((int)currBB->getId() == LastDivergentBBId) {
+        LastDivergentBBId = -1;
+      }
+      vISA_ASSERT(!(LastDivergentBBId == -1 && LastNestedBBId >= 0),
+             "ICE:  something wrong in setting divergent BB Id!");
+    }
+  };
+
+  // For loop with backedge Tail->Head, if Tail is divergent, its divergence
+  // should be propagated to the entire loop as Tail jumps to head, which could
+  // go all BBs in the loop.
+  //
+  // In another word, the whole loop's divergence level should be at least the
+  // same as Tail's. Once the entire loop has been handled and Tail's divergence
+  // is known, invoking this lambda function to carry out propagation.
+  //
+  // An example to show WA is needed (nested divergence for Tail):
+  //      Head:                   // initial fuseMask = 11;  2nd iter: fuseMask
+  //      = 11 (should be 01)
+  //                              // Need to propagae nested divergence to the
+  //                              entire loop!
+  //         if (...) goto Tail;  // fuseMask = 11
+  //                              // After if, fusedMask = 10 (bigEU is Off)
+  //         ...
+  //         goto out             // fuseMask = 10 (BigEU off, SmallEU on)
+  //                              // after goto, fuseMask = 00, but HW remains
+  //                              10
+  //      Tail:
+  //         join                 // after join, bigEU is on again.  fusedMask
+  //         == 11. It should be 01 goto Head            // fuseMask should 01,
+  //         but HW remains 11, and jump to Head at 2nd iter
+  //      out:
+  //         join
+  auto propLoopDivergence = [&](G4_BB *LoopTail) {
+    // LoopTail must be divergent.
+    std::vector<G4_BB *> workset;
+    workset.push_back(LoopTail);
+    while (!workset.empty()) {
+      std::vector<G4_BB *> newWorkset;
+      for (auto iter : workset) {
+        G4_BB *Tail = iter;
+        G4_InstCF *cfInst = Tail->back()->asCFInst();
+
+        vISA_ASSERT(nestedDivergentBBs.count(Tail) > 0,
+               "Only divergent Tail shall invoke this func!");
+
+        // Find loop head
+        G4_BB *Head = nullptr;
+        for (G4_BB *succBB : Tail->Succs) {
+          if ((cfInst->opcode() == G4_goto &&
+               cfInst->getUip() == succBB->getLabel()) ||
+              (cfInst->opcode() == G4_while &&
+               cfInst->getJip() == succBB->getLabel()) ||
+              (cfInst->opcode() == G4_jmpi &&
+               cfInst->getSrc(0) == succBB->getLabel())) {
+            Head = succBB;
+            break;
+          }
+        }
+        vASSERT(Head != nullptr);
+
+        // If Head's divergence level is already higher than Tail, no
+        // propagation needed as Head's divergence has been propagated already.
+        if (nestedDivergentBBs.count(Head) > 0 &&
+            nestedDivergentBBs[Head] >= nestedDivergentBBs[Tail]) {
+          continue;
+        }
+
+        // Follow physical succs to visit all BBs in this loop
+        for (G4_BB *tBB = Head; tBB != nullptr && tBB != Tail;
+             tBB = tBB->getPhysicalSucc()) {
+          auto miter = nestedDivergentBBs.find(tBB);
+          if (miter == nestedDivergentBBs.end() ||
+              miter->second < nestedDivergentBBs[Tail]) {
+            // Propagate Tail's divergence. If the new BB is a tail (another
+            // loop), add it to workset for the further propagation.
+            nestedDivergentBBs[tBB] = nestedDivergentBBs[Tail];
+            auto lastOp = tBB->getLastOpcode();
+            if (lastOp == G4_while ||
+                ((lastOp == G4_goto || lastOp == G4_jmpi) &&
+                 tBB->back()->asCFInst()->isBackward())) {
+              newWorkset.push_back(tBB);
+            }
+          }
+        }
+      }
+
+      workset = std::move(newWorkset);
+    }
+  };
+
+  if (BBs.empty()) {
+    // Sanity check
+    return;
+  }
+
+  // If -noMaskWAOnStackCall is prsent, all BBs inside stack functions are
+  // assumed to need NoMaskWA.
+  if (builder->getOption(vISA_noMaskWAOnFuncEntry) &&
+      builder->getIsFunction()) {
+    for (auto bb : BBs) {
+      nestedDivergentBBs[bb] = 2;
+      bb->setBBType(G4_BB_NM_WA_TYPE);
+    }
+    return;
+  }
+
+  // Analyze subroutines in topological order. As there is no recursion
+  // and no indirect call,  a subroutine will be analyzed only if all
+  // its callers have been analyzed.
+  //
+  // If no subroutine, sortedFuncTable is empty. Here keep the entry and
+  // subroutines in a vector first (it works with and without subroutines),
+  // then scan subroutines in topological order.
+  struct StartEndIter {
+    BB_LIST_ITER StartI;
+    BB_LIST_ITER EndI;
+
+    // When a subroutine is entered, the entry could be in either divergent
+    // branch (correct fused mask) or nested divergent branch (possible wrong
+    // fused mask).
+    bool isInDivergentBranch;
+    bool isInNestedDivergentBranch;
+  };
+  int numFuncs = (int)sortedFuncTable.size();
+  std::vector<StartEndIter> allFuncs;
+  std::unordered_map<FuncInfo *, uint32_t> funcInfoIndex;
+  if (numFuncs == 0) {
+    numFuncs = 1;
+    allFuncs.resize(1);
+    allFuncs[0].StartI = BBs.begin();
+    allFuncs[0].EndI = BBs.end();
+    allFuncs[0].isInDivergentBranch = false;
+    allFuncs[0].isInNestedDivergentBranch = false;
+  } else {
+    allFuncs.resize(numFuncs);
+    for (int i = numFuncs; i > 0; --i) {
+      uint32_t ix = (uint32_t)(i - 1);
+      FuncInfo *pFInfo = sortedFuncTable[ix];
+      G4_BB *StartBB = pFInfo->getInitBB();
+      G4_BB *EndBB = pFInfo->getExitBB();
+      uint32_t ui = (uint32_t)(numFuncs - i);
+      allFuncs[ui].StartI = std::find(BBs.begin(), BBs.end(), StartBB);
+      auto nextI = std::find(BBs.begin(), BBs.end(), EndBB);
+      vISA_ASSERT(nextI != BBs.end(), "ICE: subroutine's end BB not found!");
+      allFuncs[ui].EndI = (++nextI);
+      allFuncs[ui].isInDivergentBranch = false;
+      allFuncs[ui].isInNestedDivergentBranch = false;
+
+      funcInfoIndex[pFInfo] = ui;
+    }
+  }
+
+  for (int i = 0; i < numFuncs; ++i) {
+    // each function: [IT, IE)
+    BB_LIST_ITER &IB = allFuncs[i].StartI;
+    BB_LIST_ITER &IE = allFuncs[i].EndI;
+    if (IB == IE) {
+      // Sanity check
+      continue;
+    }
+
+    // The main code for each subroutine, including kernel, assumes that
+    // the fused Mask is correct always on entry to subroutine/kernel.
+    //
+    // This is true for kernel entry function, but the fused mask could be
+    // incorrect on entry to subroutine. Here, handle this case specially.
+    // This case happens if subroutine's isInNestedDivergentBranch is true.
+    if (i > 0 && allFuncs[i].isInNestedDivergentBranch) {
+      for (BB_LIST_ITER IT = IB; IT != IE; ++IT) {
+        G4_BB* BB = *IT;
+        nestedDivergentBBs[BB] = 2;
+
+        if (BB->size() > 0) {
+          G4_INST* lastInst = BB->back();
+          if (lastInst->opcode() == G4_call) {
+            FuncInfo* calleeFunc = BB->getCalleeInfo();
+            if (funcInfoIndex.count(calleeFunc)) {
+              int ix = funcInfoIndex[calleeFunc];
+              allFuncs[ix].isInDivergentBranch = true;
+              allFuncs[ix].isInNestedDivergentBranch = true;
+            }
+          }
+        }
+      }
+      // go to next subroutine
+      continue;
+    }
+
+    CFState cfs;
+    if (allFuncs[i].isInDivergentBranch) {
+      // subroutine's divergent on entry. Mark [StartBB, EndBB) as divergent
+      auto prevI = IE;
+      --prevI;
+      G4_BB *EndBB = *prevI;
+      cfs.pushJoin(EndBB);
+    }
+
+    // FusedMask does not correct itself. Once the fusedMask goes wrong, it
+    // stays wrong until the control-flow reaches non-divergent BB. Thus, some
+    // BBs, which are not nested-divergent, may need NoMask WA as they might
+    // inherit the wrong fusedMask from the previous nested-divergent BBs.
+    //
+    // Here, we make adjustment for this reason.
+    bool seenNestedDivergent = false;
+    for (BB_LIST_ITER IT = IB; IT != IE; ++IT) {
+      G4_BB *BB = *IT;
+
+      // This handles cases in which BB has endif/while/join as well as others
+      // so we don't need to explicitly check whether BB has endif/while/join,
+      // etc.
+      cfs.popJoinIfMatching(BB);
+
+      G4_INST *firstInst = BB->getFirstInst();
+      if (firstInst == nullptr) {
+        // empty BB or BB with only label inst
+        continue;
+      }
+
+      // Handle loop
+      for (G4_BB *predBB : BB->Preds) {
+        G4_INST *lastInst = predBB->back();
+        if ((lastInst->opcode() == G4_while &&
+             lastInst->asCFInst()->getJip() == BB->getLabel()) ||
+            (lastInst->opcode() == G4_goto &&
+             lastInst->asCFInst()->isBackward() &&
+             lastInst->asCFInst()->getUip() == BB->getLabel())) {
+          // joinBB is the BB right after goto/while
+          BB_LIST_ITER predIter = std::find(BBs.begin(), BBs.end(), predBB);
+          ++predIter;
+          // if predBB is the last BB then joinBB is not available
+          if (predIter == BBs.end())
             continue;
+          G4_BB *joinBB = *predIter;
+          cfs.pushLoop(joinBB);
         }
+      }
 
-        if (activeJoinBlocks.size() > 0)
-        {
-            if (bb == activeJoinBlocks.front().first)
-            {
-                // This block is the target of one or more forward goto,
-                // or the fall-thru of a backward goto, needs to insert a join
-                int execSize = activeJoinBlocks.front().second;
-                G4_Label* joinJIP = NULL;
-
-                activeJoinBlocks.pop_front();
-                if (activeJoinBlocks.size() > 0)
-                {
-                    //set join JIP to the next active join
-                    G4_BB* joinBlock = activeJoinBlocks.front().first;
-                    joinJIP = joinBlock->getLabel();
-                }
-
-                insertJoinToBB(bb, (uint8_t)execSize, joinJIP);
-            }
+      if (cfs.isInNestedDivergentBranch()) {
+        nestedDivergentBBs[BB] = 2;
+        seenNestedDivergent = true;
+      } else if (cfs.isInDivergentBranch()) {
+        if (seenNestedDivergent) {
+          // divergent and might inherit wrong fusedMask
+          // set it to nested divergent so we can apply WA.
+          nestedDivergentBBs[BB] = 2;
+        } else {
+          nestedDivergentBBs[BB] = 1;
         }
+      } else {
+        // Reach non-divergent BB
+        seenNestedDivergent = false;
+      }
 
-        // check to see if this block is the target of one (or more) backward goto
-        // If so, we process the backward goto and push its fall-thru block to the
-        // active join list
-        for (std::list<G4_BB*>::iterator iter = bb->Preds.begin(), iterEnd = bb->Preds.end(); iter != iterEnd; ++iter)
-        {
-            G4_BB* predBB = *iter;
-            G4_INST *lastInst = predBB->back();
-            if (lastInst->opcode() == G4_goto && lastInst->asCFInst()->isBackward() &&
-                lastInst->asCFInst()->getUip() == bb->getLabel())
-            {
-                // backward goto
-                bool isUniform = lastInst->getExecSize() == 1 || lastInst->getPredicate() == NULL;
-                if (isUniform && doScalarJmp)
-                {
-                    // can always convert a uniform backward goto into a jmp
-                    convertGotoToJmpi(lastInst);
+      G4_INST *lastInst = BB->back();
 
-                    // No need to do the following for scalar jump. If there are gotos inside loop,
-                    // the join point will be updated when handling gotos.
-
-                    // we still have to add a join point at the BB immediately after the back edge,
-                    // since there may be subsequent loop breaks that are waiting there.
-                    // example:
-                    // L1:
-                    // (P1) goto exit
-                    // (P2) goto L2
-                    // goto L1
-                    // L2:
-                    // ...
-                    // exit:
-                    //
-                    // In this case the goto exit's JIP should be set to L2 as there may be channels
-                    // waiting there due to "goto L2"
-                    G4_BB* loopExitBB = predBB->getPhysicalSucc();
-                    // loop exit may be null if the loop is the outer-most one
-                    // (i.e., the loop has no breaks but only EOT sends)
-                    if (loopExitBB != NULL)
-                    {
-                        addBBToActiveJoinList(activeJoinBlocks, loopExitBB, lastInst->getExecSize());
-                    }
-
-                }
-                else
-                {
-                    uint8_t eSize = lastInst->getExecSize() > 1 ? lastInst->getExecSize() : pKernel->getSimdSize();
-                    if (lastInst->getExecSize() == 1)
-                    {   // For simd1 goto, convert it to a goto with the right execSize.
-                        lastInst->setExecSize(eSize);
-                        // This should have noMask removed if any
-                        lastInst->setOptions(InstOpt_M0);
-                    }
-                    // add join to the fall-thru BB
-                    if (G4_BB* fallThruBB = predBB->getPhysicalSucc())
-                    {
-                        addBBToActiveJoinList(activeJoinBlocks, fallThruBB, eSize);
-                        lastInst->asCFInst()->setJip(fallThruBB->getLabel());
-                    }
-                }
-            }
+      // Need to check whether to propagate WA marking to entire loop!
+      if (nestedDivergentBBs.count(BB) > 0 && nestedDivergentBBs[BB] >= 2) {
+        if (lastInst->opcode() == G4_while ||
+            ((lastInst->opcode() == G4_goto || lastInst->opcode() == G4_jmpi) &&
+             lastInst->asCFInst()->isBackward())) {
+          propLoopDivergence(BB);
         }
+      }
 
-        // at this point if there are active join blocks, we are in SIMD control flow
-        // FIXME: This is over pessimistic for kernels with actual simd cf.
-        if (HasSIMDCF && !activeJoinBlocks.empty())
-        {
-            bb->setInSimdFlow(true);
+      if ((lastInst->opcode() == G4_goto &&
+           !lastInst->asCFInst()->isBackward()) ||
+          lastInst->opcode() == G4_break) {
+        // forward goto/break : the last Succ BB is our target BB
+        // For break, it should be the BB right after while inst.
+        G4_BB *joinBB = BB->Succs.back();
+        cfs.pushJoin(joinBB);
+      } else if (lastInst->opcode() == G4_if) {
+        G4_Label *UIPLabel = lastInst->asCFInst()->getUip();
+        G4_BB *joinBB = findLabelBB(IT, IE, UIPLabel);
+        vISA_ASSERT(joinBB, "ICE(vISA) : missing endif label!");
+        cfs.pushJoin(joinBB);
+      } else if (lastInst->opcode() == G4_call) {
+        // If this function is already in divergent branch, the callee
+        // must be in a divergent branch!.
+        bool divergent = (allFuncs[i].isInDivergentBranch ||
+          cfs.isInDivergentBranch());
+        bool nestedDivergent = (cfs.isInNestedDivergentBranch() ||
+          (divergent && lastInst->getPredicate() != nullptr));
+        if (divergent || nestedDivergent) {
+          FuncInfo *calleeFunc = BB->getCalleeInfo();
+          if (funcInfoIndex.count(calleeFunc)) {
+            int ix = funcInfoIndex[calleeFunc];
+            allFuncs[ix].isInDivergentBranch = true;
+            allFuncs[ix].isInNestedDivergentBranch = nestedDivergent;
+          }
         }
-
-        G4_INST* lastInst = bb->back();
-        if (lastInst->opcode() == G4_goto && !lastInst->asCFInst()->isBackward())
-        {
-            // forward goto
-            // the last Succ BB is our goto target
-            G4_BB* gotoTargetBB = bb->Succs.back();
-            bool isUniform = lastInst->getExecSize() == 1 || lastInst->getPredicate() == NULL;
-
-            if (isUniform && doScalarJmp &&
-                (activeJoinBlocks.size() == 0 || activeJoinBlocks.front().first->getId() > gotoTargetBB->getId()))
-            {
-                // can convert goto into a scalar jump to UIP, if the jmp will not make us skip any joins
-                // CFG itself does not need to be updated
-                convertGotoToJmpi(lastInst);
-            }
-            else
-            {
-                //set goto JIP to the first active block
-                uint8_t eSize = lastInst->getExecSize() > 1 ? lastInst->getExecSize() : pKernel->getSimdSize();
-                addBBToActiveJoinList(activeJoinBlocks, gotoTargetBB, eSize);
-                G4_BB* joinBlock = activeJoinBlocks.front().first;
-                if (lastInst->getExecSize() == 1)
-                {   // For simd1 goto, convert it to a goto with the right execSize.
-                    lastInst->setExecSize(eSize);
-                    lastInst->setOptions(InstOpt_M0);
-                }
-                lastInst->asCFInst()->setJip(joinBlock->getLabel());
-
-                if (!builder->gotoJumpOnTrue())
-                {
-                    // For BDW/SKL goto, the false channels are the ones that actually will take the jump,
-                    // and we thus have to flip the predicate
-                    G4_Predicate *pred = lastInst->getPredicate();
-                    if (pred != NULL)
-                    {
-                        pred->setState(pred->getState() == PredState_Plus ? PredState_Minus : PredState_Plus);
-                    }
-                    else
-                    {
-                        // if there is no predicate, generate a predicate with all 0s.
-                        // if predicate is SIMD32, we have to use a :ud dst type for the move
-                        uint8_t execSize = lastInst->getExecSize() > 16 ? 2 : 1;
-                        G4_Declare* tmpFlagDcl = builder->createTempFlag(execSize);
-                        G4_DstRegRegion* newPredDef = builder->createDstRegRegion(Direct, tmpFlagDcl->getRegVar(), 0, 0, 1, execSize == 2 ? Type_UD : Type_UW);
-                        G4_INST *predInst = builder->createMov(1, newPredDef, builder->createImm(0, Type_UW),
-                            InstOpt_WriteEnable, false);
-                        INST_LIST_ITER iter = bb->end();
-                        iter--;
-                        bb->insert(iter, predInst);
-
-                        pred = builder->createPredicate(
-                            PredState_Plus,
-                            tmpFlagDcl->getRegVar(),
-                            0);
-                        lastInst->setPredicate(pred);
-                    }
-                }
-            }
-        }
+      }
     }
-}
 
-//
-// Evaluate AddrExp/AddrExpList to Imm
-//
-void G4_Kernel::evalAddrExp()
-{
-    for (std::list<G4_BB*>::iterator it = fg.begin(), itEnd = fg.end(); it != itEnd; ++it)
-    {
-        G4_BB* bb = (*it);
+    // Once all BBs are precessed, cfs should be clear
+    vISA_ASSERT((!cfs.isInDivergentBranch()),
+           "ICE(vISA): there is an error in divergence tracking!");
+  }
 
-        for (INST_LIST_ITER i = bb->begin(), iEnd = bb->end(); i != iEnd; i++)
-        {
-            G4_INST* inst = (*i);
-
-            //
-            // process each source operand
-            //
-            for (unsigned j = 0; j < G4_MAX_SRCS; j++)
-            {
-                G4_Operand* opnd = inst->getSrc(j);
-
-                if (opnd == NULL) continue;
-
-                if (opnd->isAddrExp())
-                {
-                    int val = opnd->asAddrExp()->eval();
-                    G4_Type ty = opnd->asAddrExp()->getType();
-
-                    G4_Imm* imm = fg.builder->createImm(val, ty);
-                    inst->setSrc(imm, j);
-                }
-            }
-        }
+  for (const auto &MI : nestedDivergentBBs) {
+    G4_BB *bb = MI.first;
+    if (MI.second >= 2) {
+      bb->setBBType(G4_BB_NM_WA_TYPE);
     }
+  }
+  return;
 }
 
 //
 // Add declares for the stack and frame pointers.
 //
-void FlowGraph::addFrameSetupDeclares(IR_Builder& builder, PhyRegPool& regPool)
-{
-    if (framePtrDcl == NULL)
-    {
-        framePtrDcl = builder.getBEFP();
-    }
-    if (stackPtrDcl == NULL)
-    {
-        stackPtrDcl = builder.getBESP();
-    }
-    if (scratchRegDcl == NULL)
-    {
-        scratchRegDcl = builder.createDeclareNoLookup("SR", G4_GRF, 8, 2, Type_UD);
-        scratchRegDcl->getRegVar()->setPhyReg(regPool.getGreg(builder.kernel.getStackCallStartReg() + 1), 0);
-    }
+void FlowGraph::addFrameSetupDeclares(IR_Builder &builder,
+                                      PhyRegPool &regPool) {
+  if (framePtrDcl == NULL) {
+    framePtrDcl = builder.getBEFP();
+  }
+  if (stackPtrDcl == NULL) {
+    stackPtrDcl = builder.getBESP();
+  }
+  if (scratchRegDcl == NULL) {
+    scratchRegDcl = builder.createDeclare(
+        "SR", G4_GRF, builder.numEltPerGRF<Type_UD>(), 1, Type_UD);
+    scratchRegDcl->getRegVar()->setPhyReg(
+        regPool.getGreg(getKernel()->stackCall.getSpillHeaderGRF()), 0);
+    // Note that scratch reg dcl assignment could change later in code based on
+    // platform/config (eg, stackcall).
+  }
 }
 
 //
 // Insert pseudo dcls to represent the caller-save and callee-save registers.
-// This is only required when there is more than one graph cut due to the presence
-// of function calls using a stack calling convention.
+// This is only required when there is more than one graph cut due to the
+// presence of function calls using a stack calling convention.
 //
-void FlowGraph::addSaveRestorePseudoDeclares(IR_Builder& builder)
-{
+void FlowGraph::addSaveRestorePseudoDeclares(IR_Builder &builder) {
+  //
+  // VCE_SAVE (r60.0-r125.0) [r125-127 is reserved]
+  //
+  if (pseudoVCEDcl == NULL) {
+    unsigned numRowsVCE = getKernel()->stackCall.getNumCalleeSaveRegs();
+    pseudoVCEDcl = builder.createDeclare(
+        "VCE_SAVE", G4_GRF, builder.numEltPerGRF<Type_UD>(),
+        static_cast<unsigned short>(numRowsVCE), Type_UD);
+    pseudoDcls.insert(pseudoVCEDcl);
+  } else {
+    pseudoVCEDcl->getRegVar()->setPhyReg(NULL, 0);
+  }
 
-    //
-    // VCE_SAVE (r60.0-r125.0) [r125-127 is reserved]
-    //
-    if (pseudoVCEDcl == NULL)
-    {
-        unsigned int numRowsVCE = getKernel()->getNumCalleeSaveRegs();
-        pseudoVCEDcl = builder.createDeclareNoLookup("VCE_SAVE", G4_GRF, 8, static_cast<unsigned short>(numRowsVCE), Type_UD);
+  //
+  // Insert caller save decls for VCA/A0/Flag (one per call site)
+  // VCA_SAVE (r1.0-r60.0) [r0 is reserved] - one required per stack call,
+  // but will be reused across cuts.
+  //
+  INST_LIST callSites;
+  for (auto bb : builder.kernel.fg) {
+    if (bb->isEndWithFCall()) {
+      // Non-returning fcalls don't need caller-save storage — skip.
+      auto fcallInfo = builder.getFcallInfo(bb->back());
+      if (fcallInfo && fcallInfo->isNoReturn())
+        continue;
+      callSites.push_back(bb->back());
     }
-    else
-    {
-        pseudoVCEDcl->getRegVar()->setPhyReg(NULL, 0);
-    }
+  }
 
-    //
-    // Insert caller save decls for VCA/A0/Flag (one per call site)
-    // VCA_SAVE (r1.0-r60.0) [r0 is reserved] - one required per stack call,
-    // but will be reused across cuts.
-    //
-    INST_LIST callSites;
-    for (auto bb : builder.kernel.fg)
-    {
-        if (bb->isEndWithFCall())
-        {
-            callSites.push_back(bb->back());
-        }
-    }
+  unsigned i = 0;
+  for (auto callSite : callSites) {
+    const char *nameBase =
+        "VCA_SAVE"; // sizeof(nameBase) = 9, including ending 0
+    const int maxIdLen = 10;
+    const char *name = builder.getNameString(sizeof(nameBase) + maxIdLen,
+                                             "%s_%d", nameBase, i);
+    G4_Declare *VCA = builder.createDeclare(
+        name, G4_GRF, builder.numEltPerGRF<Type_UD>(),
+        getKernel()->stackCall.getCallerSaveLastGRF(), Type_UD);
+    name = builder.getNameString(50, "SA0_%d", i);
+    G4_Declare *saveA0 = builder.createDeclare(
+        name, G4_ADDRESS, (uint16_t)builder.getNumAddrRegisters(), 1, Type_UW);
+    name = builder.getNameString(64, "SFLAG_%d", i);
+    G4_Declare *saveFLAG = builder.createDeclare(
+        name, G4_FLAG, (uint16_t)builder.getNumFlagRegisters(), 1, Type_UW);
+    fillPseudoDclMap(callSite->asCFInst(), VCA, saveA0, saveFLAG);
+    i++;
+  }
+}
 
-    unsigned int i = 0;
-    for (auto callSite : callSites)
-    {
-        const char* nameBase = "VCA_SAVE";
-        const int maxIdLen = 3;
-        const char* name = builder.getNameString(mem, strlen(nameBase) + maxIdLen + 1, "%s_%d", nameBase, i);
-        G4_Declare* VCA = builder.createDeclareNoLookup(name, G4_GRF, 8, 59, Type_UD);
-        name = builder.getNameString(mem, 50, builder.getIsKernel() ? "k%d_SA0_%d" : "f%d_SA0_%d", builder.getCUnitId(), i);
-        G4_Declare* saveA0 = builder.createDeclareNoLookup(name, G4_ADDRESS, (uint16_t)getNumAddrRegisters(), 1, Type_UW);
-        name = builder.getNameString(mem, 64, builder.getIsKernel() ? "k%d_SFLAG_%d" : "f%d_SFLAG_%d", builder.getCUnitId(), i);
-        G4_Declare* saveFLAG = builder.createDeclareNoLookup(name, G4_FLAG, (uint16_t) builder.getNumFlagRegisters(), 1, Type_UW);
-        fcallToPseudoDclMap[callSite->asCFInst()] = { VCA, saveA0, saveFLAG };
-        i++;
-    }
+void FlowGraph::fillPseudoDclMap(G4_InstCF *cfInst, G4_Declare *VCA,
+                                 G4_Declare *saveA0, G4_Declare *saveFlag) {
+  fcallToPseudoDclMap[cfInst] = {VCA, saveA0, saveFlag};
+  pseudoDcls.insert({VCA, saveA0, saveFlag});
+  pseudoVCADcls.insert(VCA);
+  pseudoA0Dcls.insert(saveA0);
+  vISA_ASSERT((3 * fcallToPseudoDclMap.size() + 1) == pseudoDcls.size(),
+              "Found inconsistency between fcallToPseudoDclMap and pseudoDcls");
+  vISA_ASSERT(fcallToPseudoDclMap.size() == pseudoVCADcls.size(),
+              "Found inconsistency between fcallToPseudoDclMap and pseudoVCADcls");
+  vISA_ASSERT(fcallToPseudoDclMap.size() == pseudoA0Dcls.size(),
+              "Found inconsistency between fcallToPseudoDclMap and pseudoA0Dcls");
 }
 
 //
@@ -3124,2378 +3840,550 @@ void FlowGraph::addSaveRestorePseudoDeclares(IR_Builder& builder)
 // computed correctly, if conservatively. This also applies to any goto BB and
 // its JIP join block
 //
-void FlowGraph::addSIMDEdges()
-{
-    std::map<G4_Label*, G4_BB*> joinBBMap;
-    for (auto bb : BBs)
-    {
-        if (bb->size() > 0 && bb->back()->opcode() == G4_else)
-        {
-            addUniquePredSuccEdges(bb, bb->getPhysicalSucc());
+void FlowGraph::addSIMDEdges() {
+  std::map<G4_Label *, G4_BB *> joinBBMap;
+  for (auto bb : BBs) {
+    if (bb->size() > 0 && bb->back()->opcode() == G4_else) {
+      addUniquePredSuccEdges(bb, bb->getPhysicalSucc());
+    } else {
+      // check goto case
+      auto instIter = std::find_if(bb->begin(), bb->end(), [](G4_INST *inst) {
+        return !inst->isLabel();
+      });
+      if (instIter != bb->end() && (*instIter)->opcode() == G4_join) {
+        G4_INST *firstInst = bb->front();
+        if (firstInst->isLabel()) {
+          joinBBMap[firstInst->getLabel()] = bb;
         }
-        else
-        {
-            // check goto case
-            auto instIter = std::find_if(bb->begin(), bb->end(),
-                [](G4_INST* inst) { return !inst->isLabel(); });
-            if (instIter != bb->end() && (*instIter)->opcode() == G4_join)
-            {
-                G4_INST* firstInst = bb->front();
-                if (firstInst->isLabel())
-                {
-                    joinBBMap[firstInst->getLabel()] = bb;
-                }
-            }
+      }
+    }
+  }
+
+  if (!joinBBMap.empty()) {
+    for (auto bb : BBs) {
+      if (bb->isEndWithGoto()) {
+        G4_INST *gotoInst = bb->back();
+        auto iter = joinBBMap.find(gotoInst->asCFInst()->getJip()->asLabel());
+        if (iter != joinBBMap.end()) {
+          addUniquePredSuccEdges(bb, iter->second);
         }
+      }
     }
-
-    if (!joinBBMap.empty())
-    {
-        for (auto bb : BBs)
-        {
-            if (bb->isEndWithGoto())
-            {
-                G4_INST* gotoInst = bb->back();
-                auto iter = joinBBMap.find(gotoInst->asCFInst()->getJip()->asLabel());
-                if (iter != joinBBMap.end())
-                {
-                    addUniquePredSuccEdges(bb, iter->second);
-                }
-            }
-        }
-    }
-}
-
-// Dump the instructions into a file
-void G4_Kernel::dumpPassInternal(const char* appendix)
-{
-    MUST_BE_TRUE(appendix != NULL, ERROR_INTERNAL_ARGUMENT);
-    if (!m_options->getOption(vISA_DumpPasses))  // skip dumping dot files
-        return;
-
-
-    char fileName[256];
-    MUST_BE_TRUE(strlen(appendix) < 40, ERROR_INVALID_VISA_NAME(appendix));
-    if (name != NULL)
-    {
-        MUST_BE_TRUE(strlen(name) < 206, ERROR_INVALID_VISA_NAME(name));
-        SNPRINTF(fileName, sizeof(fileName), "%s.%03d.%s.dump", name, dotDumpCount++, appendix);
-    }
-    else
-    {
-        SNPRINTF(fileName, sizeof(fileName), "%s.%03d.%s.dump", "UnknownKernel", dotDumpCount++, appendix);
-    }
-
-    std::string fname(fileName);
-    fname = sanitizePathString(fname);
-
-    fstream ofile(fname, ios::out);
-    if (!ofile)
-    {
-        MUST_BE_TRUE(false, ERROR_FILE_READ(fileName));
-    }
-
-    const char* asmFileName = NULL;
-    m_options->getOption(VISA_AsmFileName, asmFileName);
-    if (asmFileName == NULL)
-        ofile << "UnknownKernel" << std::endl << std::endl;
-    else
-        ofile << asmFileName << std::endl << std::endl;
-
-    for (std::list<G4_BB*>::iterator it = fg.begin();
-        it != fg.end(); ++it)
-    {
-        // Emit BB number
-        G4_BB* bb = (*it);
-        bb->writeBBId(ofile);
-        ofile << "\tPreds: ";
-        for (auto pred : bb->Preds)
-        {
-            pred->writeBBId(ofile);
-            ofile << " ";
-        }
-        ofile << "\tSuccs: ";
-        for (auto succ : bb->Succs)
-        {
-            succ->writeBBId(ofile);
-            ofile << " ";
-        }
-        ofile << "\n";
-
-        bb->emit(ofile);
-        ofile << "\n\n";
-    } // bbs
-
-    ofile.close();
+  }
 }
 
 //
-// This routine dumps out the dot file of the control flow graph along with instructions.
-// dot is drawing graph tool from AT&T.
+// Perform DFS traversal on the flow graph (do not enter subroutine, but mark
+// subroutine blocks so that they will be processed independently later)
 //
-void G4_Kernel::dumpDotFileInternal(const char* appendix)
-{
-    MUST_BE_TRUE(appendix != NULL, ERROR_INTERNAL_ARGUMENT);
-    if (!m_options->getOption(vISA_DumpDot))  // skip dumping dot files
-        return;
+void FlowGraph::DFSTraverse(G4_BB *startBB, unsigned &preId, unsigned &postId,
+                            FuncInfo *fn, BBPrePostIDMap &BBPrePostId) {
+  vISA_ASSERT(fn, "Invalid func info");
 
-    //
-    // open the dot file
-    //
-    char fileName[256];
-    MUST_BE_TRUE(strlen(appendix) < 40, ERROR_INVALID_VISA_NAME(appendix));
-    if (name != NULL)
-    {
-        MUST_BE_TRUE(strlen(name) < 206, ERROR_INVALID_VISA_NAME(name));
-        SNPRINTF(fileName, sizeof(fileName), "%s.%03d.%s.dot", name, dotDumpCount++, appendix);
-    }
-    else
-    {
-        SNPRINTF(fileName, sizeof(fileName), "%s.%03d.%s.dot", "UnknownKernel", dotDumpCount++, appendix);
-    }
+  // clear fields that will be reset by this function.
+  fn->clear();
 
-    std::string fname(fileName);
-    fname = sanitizePathString(fname);
+  std::stack<G4_BB *> traversalStack;
+  traversalStack.push(startBB);
 
-    fstream ofile(fname, ios::out);
-    if (!ofile)
-    {
-        MUST_BE_TRUE(false, ERROR_FILE_READ(fname));
-    }
-    //
-    // write digraph KernelName {"
-    //          size = "8, 10";
-    //
-    const char* asmFileName = NULL;
-    m_options->getOption(VISA_AsmFileName, asmFileName);
-    if (asmFileName == NULL)
-        ofile << "digraph UnknownKernel" << " {" << std::endl;
-    else
-        ofile << "digraph " << asmFileName << " {" << std::endl;
-    //
-    // keep the graph width 8, estimate a reasonable graph height
-    //
-    const unsigned itemPerPage = 64;                                        // 60 instructions per Letter page
-    unsigned totalItem = (unsigned)Declares.size();
-    for (std::list<G4_BB*>::iterator it = fg.begin(); it != fg.end(); ++it)
-        totalItem += ((unsigned int)(*it)->size());
-    totalItem += (unsigned)fg.size();
-    float graphHeight = (float)totalItem / itemPerPage;
-    graphHeight = graphHeight < 100.0f ? 100.0f : graphHeight;    // minimal size: Letter
-    ofile << endl << "\t// Setup" << endl;
-    ofile << "\tsize = \"80.0, " << graphHeight << "\";\n";
-    ofile << "\tpage= \"80.5, 110\";\n";
-    ofile << "\tpagedir=\"TL\";\n";
-    //
-    // dump out declare information
-    //     Declare [label="
-    //
-    //if (name == NULL)
-    //  ofile << "\tDeclares [shape=record, label=\"{kernel:UnknownKernel" << " | ";
-    //else
-    //  ofile << "\tDeclares [shape=record, label=\"{kernel:" << name << " | ";
-    //for (std::list<G4_Declare*>::iterator it = Declares.begin(); it != Declares.end(); ++it)
-    //{
-    //  (*it)->emit(ofile, true, Options::symbolReg);   // Solve the DumpDot error on representing <>
-    //
-    //  ofile << "\\l";  // left adjusted
-    //}
-    //ofile << "}\"];" << std::endl;
-    //
-    // dump out flow graph
-    //
-    for (std::list<G4_BB*>::iterator it = fg.begin(); it != fg.end(); ++it)
-    {
-        G4_BB* bb = (*it);
+  constexpr int PRE_ID = 0, POST_ID = 1;
+
+  auto getPreId = [&](G4_BB *bb) {
+    auto iter = BBPrePostId.find(bb);
+    return iter != BBPrePostId.end() ? iter->second[PRE_ID] : UINT_MAX;
+  };
+  auto getPostId = [&](G4_BB *bb) {
+    auto iter = BBPrePostId.find(bb);
+    return iter != BBPrePostId.end() ? iter->second[POST_ID] : UINT_MAX;
+  };
+
+  while (!traversalStack.empty()) {
+    G4_BB *bb = traversalStack.top();
+    if (getPreId(bb) != UINT_MAX) {
+      // Pre-processed already and continue to the next one.
+      // Before doing so, set postId if not set before.
+      traversalStack.pop();
+      if (getPostId(bb) == UINT_MAX) {
+        // All bb's succ has been visited (PreId is set) at this time.
+        // if any of its succ has not been finished (RPostId not set),
+        // bb->succ forms a backedge.
         //
-        // write:   BB0 [shape=plaintext, label=<
-        //                      <TABLE BORDER="0" CELLBORDER="1" CELLSPACING="0">
-        //                          <TR><TD ALIGN="CENTER">BB0: TestRA_Dot</TD></TR>
-        //                          <TR><TD>
-        //                              <TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0">
-        //                                  <TR><TD ALIGN="LEFT">TestRA_Dot:</TD></TR>
-        //                                  <TR><TD ALIGN="LEFT"><FONT color="red">add (8) Region(0,0)[1] Region(0,0)[8;8,1] PAYLOAD(0,0)[8;8,1] [NoMask]</FONT></TD></TR>
-        //                              </TABLE>
-        //                          </TD></TR>
-        //                      </TABLE>>];
-        // print out label if the first inst is a label inst
-        //
-        ofile << "\t";
-        bb->writeBBId(ofile);
-        ofile << " [shape=plaintext, label=<" << std::endl;
-        ofile << "\t\t\t    <TABLE BORDER=\"0\" CELLBORDER=\"1\" CELLSPACING=\"0\">" << std::endl;
-        ofile << "\t\t\t\t<TR><TD ALIGN=\"CENTER\">";
-        bb->writeBBId(ofile);
-        ofile << ": ";
-
-        if (!bb->empty() && bb->front()->isLabel())
-        {
-            bb->front()->getSrc(0)->emit(ofile);
-        }
-        ofile << "</TD></TR>" << std::endl;
-        //emit all instructions within basic block
-        ofile << "\t\t\t\t<TR><TD>" << std::endl;
-
-        if (!bb->empty())
-        {
-            ofile << "\t\t\t\t\t    <TABLE BORDER=\"0\" CELLBORDER=\"0\" CELLSPACING=\"0\">" << std::endl;
-            for (INST_LIST_ITER i = bb->begin(); i != bb->end(); i++)
-            {
-                //
-                // detect if there is spill code first, set different color for it
-                //
-                std::string fontColor = "black";
-                //
-                // emit the instruction
-                //
-                ofile << "\t\t\t\t\t\t<TR><TD ALIGN=\"LEFT\"><FONT color=\"" << fontColor << "\">";
-                std::ostringstream os;
-                (*i)->emit(os, m_options->getOption(vISA_SymbolReg), true);
-                std::string dotStr(os.str());
-                //TODO: dot doesn't like '<', '>', '{', or '}' (and '&') this code below is a hack. need to replace with delimiters.
-                std::replace_if(dotStr.begin(), dotStr.end(), bind2nd(equal_to<char>(), '<'), '[');
-                std::replace_if(dotStr.begin(), dotStr.end(), bind2nd(equal_to<char>(), '>'), ']');
-                std::replace_if(dotStr.begin(), dotStr.end(), bind2nd(equal_to<char>(), '{'), '[');
-                std::replace_if(dotStr.begin(), dotStr.end(), bind2nd(equal_to<char>(), '}'), ']');
-                std::replace_if(dotStr.begin(), dotStr.end(), bind2nd(equal_to<char>(), '&'), '$');
-                ofile << dotStr;
-
-                ofile << "</FONT></TD></TR>" << std::endl;
-                //ofile << "\\l"; // left adjusted
+        // Note: originally, CALL and EXIT will not check back-edges, here
+        //       we skip checking for them as well. (INIT & RETURN should
+        //       be checked as well ?)
+        if (!(bb->getBBType() & (G4_BB_CALL_TYPE | G4_BB_EXIT_TYPE))) {
+          for (auto succBB : bb->Succs) {
+            if (getPostId(succBB) == UINT_MAX) {
+              backEdges.push_back(Edge(bb, succBB));
             }
-            ofile << "\t\t\t\t\t    </TABLE>" << std::endl;
+          }
         }
 
-        ofile << "\t\t\t\t</TD></TR>" << std::endl;
-        ofile << "\t\t\t    </TABLE>>];" << std::endl;
-        //
-        // dump out succ edges
-        // BB12 -> BB10
-        //
-        for (std::list<G4_BB*>::iterator sit = bb->Succs.begin(); sit != bb->Succs.end(); ++sit)
-        {
-            bb->writeBBId(ofile);
-            ofile << " -> ";
-            (*sit)->writeBBId(ofile);
-            ofile << std::endl;
-        }
+        // Need to keep this after backedge checking so that self-backedge
+        // (single-bb loop) will not be missed.
+        BBPrePostId[bb][POST_ID] = postId++;
+      }
+      continue;
     }
-    //
-    // write "}" to end digraph
-    //
-    ofile << std::endl << " }" << std::endl;
-    //
-    // close dot file
-    //
-    ofile.close();
+
+    fn->addBB(bb);
+    BBPrePostId[bb][PRE_ID] = preId++;
+
+    if (bb->getBBType() & G4_BB_CALL_TYPE) {
+      G4_BB *returnBB = bb->BBAfterCall();
+      // If call is predicated, first item in Succs is physically consecutive BB
+      // and second (or last) item is sub-routine entry BB.
+      vISA_ASSERT(bb->Succs.back()->getBBType() & G4_BB_INIT_TYPE,
+                   ERROR_FLOWGRAPH);
+      // bb->Succs size may be 2 if call is predicated.
+      vISA_ASSERT(bb->Succs.size() == 1 || bb->Succs.size() == 2,
+                   ERROR_FLOWGRAPH);
+
+      {
+        bool found = false;
+        for (auto func : fn->getCallees()) {
+          if (func == bb->getCalleeInfo())
+            found = true;
+        }
+        if (!found) {
+          fn->addCallee(bb->getCalleeInfo());
+        }
+      }
+
+      if (getPreId(returnBB) == UINT_MAX) {
+        traversalStack.push(returnBB);
+      } else {
+        vISA_ASSERT(false, ERROR_FLOWGRAPH);
+      }
+    } else if (bb->getBBType() & G4_BB_EXIT_TYPE) {
+      // Skip
+    } else {
+      // To be consistent with previous behavior, use reverse_iter.
+      BB_LIST_RITER RIE = bb->Succs.rend();
+      for (BB_LIST_RITER rit = bb->Succs.rbegin(); rit != RIE; ++rit) {
+        G4_BB *succBB = *rit;
+        if (getPreId(succBB) == UINT_MAX) {
+          traversalStack.push(succBB);
+        }
+      }
+    }
+  }
 }
 
-// Wrapper function
-void G4_Kernel::dumpDotFile(const char* appendix)
-{
-    if (m_options->getOption(vISA_DumpDot))
-        dumpDotFileInternal(appendix);
-    if (m_options->getOption(vISA_DumpPasses))
-        dumpPassInternal(appendix);
-}
-
-static const char* const RATypeString[] =
-{
-    RA_TYPE(STRINGIFY)
-};
-
-static iga_gen_t getIGAPlatform()
-{
-    iga_gen_t platform = IGA_GEN_INVALID;
-    switch (getGenxPlatform())
-    {
-    case GENX_BDW:
-        platform = IGA_GEN8;
-        break;
-    case GENX_CHV:
-        platform = IGA_GEN8lp;
-        break;
-    case GENX_SKL:
-        platform = IGA_GEN9;
-        break;
-    case GENX_BXT:
-        platform = IGA_GEN9lp;
-        break;
-    case GENX_CNL:
-        platform = IGA_GEN10;
-        break;
-    case GENX_ICL:
-    case GENX_ICLLP:
-        platform = IGA_GEN11;
-        break;
-    case GENX_TGLLP:
-        platform = IGA_GEN12p1;
-        break;
-    default:
-        break;
-    }
-
-    return platform;
-}
-
-vector<string>
-split(const string & str, const char * delimiter) {
-    vector<string> v;
-    string::size_type start = 0;
-
-    for (auto pos = str.find_first_of(delimiter, start); pos != string::npos; start = pos + 1, pos = str.find_first_of(delimiter, start))
-    {
-        if (pos != start)
-        {
-            v.emplace_back(str, start, pos - start);
-        }
-
-
-    }
-
-    if (start < str.length())
-        v.emplace_back(str, start, str.length() - start);
-    return v;
-}
-#ifdef DEBUG_VERBOSE_ON
-static int noBankCount = 0;
-#endif
-void G4_Kernel::emit_asm(std::ostream& output, bool beforeRegAlloc, void * binary, uint32_t binarySize)
-{
-    //
-    // for GTGPU lib release, don't dump out asm
-    //
-#ifdef NDEBUG
-#ifdef GTGPU_LIB
-    return;
-#endif
-#endif
-    bool newAsm = false;
-    if (m_options->getOption(vISA_dumpNewSyntax) && !(binary == NULL || binarySize == 0))
-    {
-        newAsm = true;
-    }
-
-    if (!m_options->getOption(vISA_StripComments))
-    {
-        output << "//.kernel ";
-        if (name != NULL)
-        {
-            // some 3D kernels do not have name
-            output << name;
-        }
-
-        output << "\n" << "//.platform " << platformString[getGenxPlatform()];
-        output << "\n" << "//.stepping " << GetSteppingString();
-        output << "\n" << "//.CISA version " << (unsigned int)major_version
-            << "." << (unsigned int)minor_version;
-        output << "\n" << "//.options " << m_options->getArgString().str();
-        output << "\n" << "//.instCount " << asmInstCount;
-        output << "\n//.RA type\t" << RATypeString[RAType];
-
-        if (auto jitInfo = fg.builder->getJitInfo())
-        {
-            if (jitInfo->numGRFUsed != 0)
-            {
-                output << "\n" << "//.GRF count " << jitInfo->numGRFUsed;
-            }
-            if (jitInfo->spillMemUsed > 0)
-            {
-                output << "\n" << "//.spill size " << jitInfo->spillMemUsed;
-            }
-            if (jitInfo->numGRFSpillFill > 0)
-            {
-                output << "\n" << "//.spill GRF ref count " << jitInfo->numGRFSpillFill;
-            }
-            if (jitInfo->numFlagSpillStore > 0)
-            {
-                output << "\n//.spill flag store " << jitInfo->numFlagSpillStore;
-                output << "\n//.spill flag load " << jitInfo->numFlagSpillLoad;
-            }
-        }
-
-        output << "\n\n";
-
-        //Step2: emit declares (as needed)
-        //
-        // firstly, emit RA declare as comments or code depends on Options::symbolReg
-        // we check if the register allocation is successful here
-        //
-
-        for (auto dcl : Declares)
-        {
-            dcl->emit(output, false, m_options->getOption(vISA_SymbolReg));
-            output << "\n";
-        }
-
-        // emit input location and size
-        output << "//.kernel_reordering_info_start" << std::endl;
-        output << "//id\tbyte_offset\tbyte_size\tkind\timplicit_kind" << std::endl;
-
-        unsigned int inputCount = fg.builder->getInputCount();
-        for (unsigned int id = 0; id < inputCount; id++)
-        {
-            input_info_t* input_info = fg.builder->getInputArg(id);
-            output << "//.arg_" << (id + 1) << "\t" << input_info->offset
-                << "\t" << input_info->size << "\t"
-                << (int)input_info->getInputClass() << "\t"
-                << (int)input_info->getImplicitKind() << std::endl;
-        }
-
-        output << "//.kernel_reordering_info_end" << std::endl;
-        if (getPlatformGeneration(getGenxPlatform()) < PlatformGen::GEN12)
-        {
-            fg.BCStats.clear();
-        }
-        else
-        {
-            fg.G12BCStats.clear();
-        }
-        fg.numRMWs = 0;
-    }
-
-
-    // Set this to NULL to always print filename for each kernel
-    prevFilename = nullptr;
-    prevSrcLineNo = 0;
-
-    if (!newAsm)
-    {
-        //Step3: emit code and subroutines
-        output << std::endl << ".code";
-    }
-
-    if (newAsm)
-    {
-        char stringBuffer[512];
-        uint32_t pc = 0;
-        output << std::endl;
-        bool dissasemblyFailed = false;
-#define ERROR_STRING_MAX_LENGTH 1024*16
-        char* errBuf = new char[ERROR_STRING_MAX_LENGTH];
-
-        KernelView kView(getIGAPlatform(), binary, binarySize,
-                         BinaryEncodingIGA::getIGASWSBEncodeMode(*fg.builder),
-                         errBuf, ERROR_STRING_MAX_LENGTH);
-        dissasemblyFailed = !kView.decodeSucceeded();
-
-        std::string igaErrMsgs;
-        std::vector<std::string> igaErrMsgsVector;
-        std::map<int, std::string> errorToStringMap;
-        if (dissasemblyFailed)
-        {
-            std::cerr << "Failed to decode binary for asm output. Please report the issue and try disabling IGA disassembler for now." << std::endl;
-            igaErrMsgs = std::string(errBuf);
-            igaErrMsgsVector = split(igaErrMsgs, "\n");
-            for (auto msg : igaErrMsgsVector)
-            {
-                auto pos = msg.find("ERROR");
-                if (pos != string::npos)
-                {
-                    std::cerr << msg.c_str() << std::endl;
-                    std::vector<string> aString = split(msg, " ");
-                    for (auto token : aString)
-                    {
-                        if (token.find_first_of("0123456789") != string::npos)
-                        {
-                            int errorPC = std::atoi(token.c_str());
-                            errorToStringMap[errorPC] = msg;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        //
-        // For label, generate a label with uniqueLabel as prefix (required by some tools).
-        // We do so by using labeler callback.  If uniqueLabels is not present, use iga's
-        // default label.  For example,
-        //   Without option -uniqueLabels:
-        //      generating default label,   L1234
-        //   With option -uniqueLabels <sth>:
-        //      generating label with <sth> as prefix, <sth>_L1234
-        //
-        const char* labelPrefix = nullptr;
-        if (m_options->getOption(vISA_UniqueLabels))
-        {
-            m_options->getOption(vISA_LabelStr, labelPrefix);
-        }
-        typedef struct {
-            char m_labelString[128]; // label string for uniqueLabels
-            char* m_labelPrefix;    // label prefix
-            char m_tmpString[64];   // tmp storage, default label
-            KernelView *m_pkView;   // handle to KernelView object.
-        } lambdaArg_t;
-        lambdaArg_t lambdaArg;
-        lambdaArg.m_labelPrefix = const_cast<char*>(labelPrefix);
-        lambdaArg.m_pkView = &kView;
-
-        // Labeler callback function.
-        auto labelerLambda = [](int32_t pc, void *data) -> const char*
-        {
-            lambdaArg_t *pArg = (lambdaArg_t *)data;
-            char* tmpString = pArg->m_tmpString;
-            char* labelString = pArg->m_labelString;
-
-            pArg->m_pkView->getDefaultLabelName(pc, tmpString, 64);
-            const char *retString;
-            if (pArg->m_labelPrefix != nullptr)
-            {
-                SNPRINTF(labelString, 128, "%s_%s", (const char*)pArg->m_labelPrefix, tmpString);
-                retString = labelString;
-            }
-            else
-            {
-                retString = tmpString;
-            }
-            return retString;
-        };
-
-        int suppressRegs[5];
-        int lastRegs[3];
-        for (int i = 0; i < 3; i++)
-        {
-            suppressRegs[i] = -1;
-            lastRegs[i] = -1;
-        }
-
-        suppressRegs[4] = 0;
-
-        uint32_t lastLabelPC = 0;
-        for (BB_LIST_ITER itBB = fg.begin(); itBB != fg.end(); ++itBB)
-        {
-            for (INST_LIST_ITER itInst = (*itBB)->begin(); itInst != (*itBB)->end(); ++itInst)
-            {
-
-                bool isInstTarget = kView.isInstTarget(pc);
-                if (isInstTarget)
-                {
-                    const char* stringLabel = labelerLambda(pc, (void *)&lambdaArg);
-
-                    if ((*itInst)->isLabel())
-                    {
-                        output << "\n\n//" << (*itInst)->getLabelStr() << ":";
-                        //handling the case where there is an empty block with just label.
-                        //this way we don't print IGA label twice
-                        if ((*itBB)->size() == 1)
-                        {
-                            break;
-                        }
-                    }
-
-                    //preventing the case where there are two labels in G4 IR so duplicate IGA labels are printed
-                    //then parser asserts.
-                    /*
-                        //label_cf_20_particle:
-                        L3152:
-
-                        //label12_particle:
-                        L3152:
-
-                        endif (32|M0)                        L3168                            // [3152]: #218 //:$239:%332
-                        */
-                    if (pc != lastLabelPC || pc == 0)
-                    {
-                        output << "\n" << stringLabel << ":" << std::endl;
-                        lastLabelPC = pc;
-                    }
-
-                    if ((*itInst)->isLabel())
-                    {
-                        ++itInst;
-                        //G4_IR has instruction for label.
-                        if (itInst == (*itBB)->end())
-                        {
-                            break;
-                        }
-                    }
-                }
-                else if ((*itInst)->isLabel())
-                {
-                    output << "\n\n//" << (*itInst)->getLabelStr() << ":";
-                    continue;
-                }
-
-                (*itBB)->emitInstructionInfo(output, itInst);
-                output << std::endl;
-
-                auto errString = errorToStringMap.find(pc);
-                if (errString != errorToStringMap.end())
-                {
-                    output << "// " << errString->second.c_str() << std::endl;
-                    output << "// Text representation might not be correct" << std::endl;
-                }
-
-                kView.getInstSyntax(pc, stringBuffer, 512, labelerLambda, (void*)&lambdaArg);
-                pc += kView.getInstSize(pc);
-
-                (*itBB)->emitBasicInstructionIga(stringBuffer, output, itInst, suppressRegs, lastRegs);
-            }
-        }
-
-        delete [] errBuf;
-    }
-    else
-    {
-        for (BB_LIST_ITER it = fg.begin(); it != fg.end(); ++it)
-        {
-            output << std::endl;
-            (*it)->emit(output);
-
-        }
-    }
-#ifdef DEBUG_VERBOSE_ON
-    printf("noBankCount: %d\n", noBankCount);
-#endif
-    if (!newAsm)
-    {
-        //Step4: emit clean-up.
-        output << std::endl;
-        output << ".end_code" << std::endl;
-        output << ".end_kernel" << std::endl;
-        output << std::endl;
-    }
-    if (newAsm)
-    {
-        if (getPlatformGeneration(getGenxPlatform()) >= PlatformGen::GEN12)
-        {
-            output << "\n\n//.BankConflicts: " <<  fg.G12BCStats.BCNum << "\n";
-            output << "//.sameBankConflicts: " <<  fg.G12BCStats.sameBankConflicts << "\n";
-            output << "//.simd16ReadSuppression: " <<  fg.G12BCStats.simd16ReadSuppression << "\n";
-            output << "//.twoSrcBankConflicts: " <<  fg.G12BCStats.twoSrcBC << "\n";
-            output << "//.SIMD8s: " <<  fg.G12BCStats.simd8 << "\n//\n";
-            output << "//.RMWs: " << fg.numRMWs << "\n//\n";
-        }
-        else
-        {
-            output << "// Bank Conflict Statistics: \n";
-            output << "// -- GOOD: " << fg.BCStats.NumOfGoodInsts << "\n";
-            output << "// --  BAD: " << fg.BCStats.NumOfBadInsts << "\n";
-            output << "// --   OK: " << fg.BCStats.NumOfOKInsts << "\n";
-        }
-    }
-}
-
-//
-//  Add an EOT send to the end of this BB.
-//
-void G4_BB::addEOTSend(G4_INST* lastInst)
-{
-    // mov (8) r1.0<1>:ud r0.0<8;8,1>:ud {NoMask}
-    // send (8) null r1 0x27 desc
-    IR_Builder* builder = parent->builder;
-    G4_Declare *dcl = builder->createSendPayloadDcl(NUM_DWORDS_PER_GRF, Type_UD);
-    G4_DstRegRegion* movDst = builder->Create_Dst_Opnd_From_Dcl(dcl, 1);
-    G4_SrcRegRegion* r0Src = builder->Create_Src_Opnd_From_Dcl(
-        builder->getBuiltinR0(), builder->getRegionStride1());
-    G4_INST *movInst = builder->createMov(NUM_DWORDS_PER_GRF, movDst, r0Src, InstOpt_WriteEnable, false);
-    if (lastInst)
-    {
-        movInst->setLocation(lastInst->getLocation());
-    }
-    instList.push_back(movInst);
-
-    auto EOT_SFID = builder->getEOTSFID();
-
-    int exdesc = (0x1 << 5) + SFIDtoInt(EOT_SFID);
-    // response len = 0, msg len = 1
-    int desc = (0x1 << 25) + (0x1 << 4);
-
-    G4_SrcRegRegion* sendSrc = builder->Create_Src_Opnd_From_Dcl(
-        dcl, builder->getRegionStride1());
-
-    G4_DstRegRegion *sendDst = builder->createNullDst(Type_UD);
-
-    auto msgDesc = builder->createGeneralMsgDesc(desc, exdesc, SendAccess::WRITE_ONLY);
-    G4_INST* sendInst = builder->createSendInst(
-        NULL,
-        G4_send,
-        8,
-        sendDst,
-        sendSrc,
-        builder->createImm(desc, Type_UD),
-        InstOpt_WriteEnable,
-        msgDesc,
-        0);
-    // need to make sure builder list is empty since later phases do a splice on the entire list
-    builder->instList.pop_back();
-    // createSendInst incorrectly sets its cisa offset to the last value of the counter.
-    sendInst->setCISAOff(movInst->getCISAOff());
-    sendInst->setLocation(movInst->getLocation());
-    instList.push_back(sendInst);
-
-    if (builder->getHasNullReturnSampler())
-    {
-        addSamplerFlushBeforeEOT();
-    }
-}
-
-void G4_BB::emitInstructionInfo(std::ostream& output, INST_LIST_ITER &it)
-{
-    bool emitFile = false, emitLineNo = false;
-    const char* curFilename = (*it)->getSrcFilename();
-    int curSrcLineNo = (*it)->getLineNo();
-
-    if ((*it)->isLabel())
-    {
-        return;
-    }
-
-    if (curFilename && (prevFilename == nullptr || strcmp(prevFilename, curFilename) != 0))
-    {
-        emitFile = true;
-    }
-
-    if (prevSrcLineNo != curSrcLineNo && curSrcLineNo != 0)
-    {
-        emitLineNo = true;
-    }
-
-    if (emitFile)
-    {
-        output << "// File: " << curFilename << "\n";
-    }
-
-    auto getSrcLine = [](std::string fileName, int srcLine)
-    {
-        std::ifstream ifs(fileName);
-        if (!ifs)
-        {
-            return std::string("Can't find src file");
-        }
-        std::string line;
-        int i = 0;
-        for (; i < srcLine && std::getline(ifs, line); i++)
-        {
-        }
-        return i == srcLine ? line : "Invalid line no";
-    };
-
-    if (emitLineNo)
-    {
-        output << "\n// Line " << curSrcLineNo << ":\t";
-        if (curFilename)
-        {
-            std::string curLine = getSrcLine(std::string(curFilename), curSrcLineNo);
-            auto isNotSpace = [](int ch) { return !std::isspace(ch); };
-            curLine.erase(curLine.begin(), std::find_if(curLine.begin(), curLine.end(), isNotSpace));
-            curLine.erase(std::find_if(curLine.rbegin(), curLine.rend(), isNotSpace).base(), curLine.end());
-            output << curLine << "\n";
-        }
-    }
-
-    if (emitFile)
-    {
-        prevFilename = curFilename;
-    }
-
-    if (emitLineNo)
-    {
-        prevSrcLineNo = curSrcLineNo;
-    }
-}
-
-void G4_BB::emitBankConflict(std::ostream& output, G4_INST *inst)
-{
-    int regNum[2][G4_MAX_SRCS];
-    int execSize[G4_MAX_SRCS];
-    int regSrcNum = 0;
-
-
-    if (inst->getNumSrc() == 3 && !inst->isSend())
-    {
-        for (unsigned i = 0; i < G4_Inst_Table[inst->opcode()].n_srcs; i++)
-        {
-            G4_Operand * srcOpnd = inst->getSrc(i);
-            regNum[1][i] = -1;
-            if (srcOpnd)
-            {
-                if (srcOpnd->isSrcRegRegion() &&
-                    srcOpnd->asSrcRegRegion()->getBase() &&
-                    srcOpnd->asSrcRegRegion()->getBase()->isRegVar())
-                {
-                    G4_RegVar* baseVar = static_cast<G4_RegVar*>(srcOpnd->asSrcRegRegion()->getBase());
-                    if (baseVar->isGreg()) {
-                        uint32_t byteAddress = srcOpnd->getLinearizedStart();
-                        if (byteAddress != 0) {
-                            regNum[0][i] = byteAddress / GENX_GRF_REG_SIZ;
-                        }
-                        else {
-                            // before RA, use the value in Greg directly
-                            regNum[0][i] = baseVar->getPhyReg()->asGreg()->getRegNum();
-                        }
-                        regNum[1][i] = regNum[0][i];
-                        regSrcNum++;
-                    }
-                    execSize[i] = srcOpnd->getLinearizedEnd() - srcOpnd->getLinearizedStart();
-                }
-            }
-        }
-    }
-
-
-    if (regSrcNum == 3)
-    {
-        int maxGRFNum = 0;
-        output << " {";
-        if (parent->builder->oneGRFBankDivision())
-        {//EVEN/ODD
-            for (int i = 0; i < 3; i++)
-            {
-                output << i << "=";
-                if (!(regNum[0][i] % 2) && regNum[0][i] < SECOND_HALF_BANK_START_GRF)
-                {
-                    output << "EL, ";
-                }
-                if (regNum[0][i] % 2 && regNum[0][i] < SECOND_HALF_BANK_START_GRF)
-                {
-                    output << "OL, ";
-                }
-                if (!(regNum[0][i] % 2) && regNum[0][i] >= SECOND_HALF_BANK_START_GRF)
-                {
-                    output << "EH, ";
-                }
-                if (regNum[0][i] % 2 && regNum[0][i] >= SECOND_HALF_BANK_START_GRF)
-                {
-                    output << "OH, ";
-                }
-            }
-        }
-        else
-        { //EVEN EVEN/ODD ODD
-            for (int i = 0; i < 3; i++)
-            {
-                output << i << "=";
-                for (int j = 0; j < (execSize[i] + GENX_GRF_REG_SIZ - 1) / GENX_GRF_REG_SIZ; j++)
-                {
-                    int reg_num = regNum[0][i] + j;
-                    if (!(reg_num & 0x02) && reg_num < SECOND_HALF_BANK_START_GRF)
-                    {
-                        output << "EL, ";
-                    }
-                    if ((reg_num & 0x02) && reg_num < SECOND_HALF_BANK_START_GRF)
-                    {
-                        output << "OL, ";
-                    }
-                    if (!(reg_num & 0x02) && reg_num >= SECOND_HALF_BANK_START_GRF)
-                    {
-                        output << "EH, ";
-                    }
-                    if ((reg_num & 0x02) && reg_num >= SECOND_HALF_BANK_START_GRF)
-                    {
-                        output << "OH, ";
-                    }
-                    if (j > 1)
-                    {
-                        regNum[1][i] = reg_num;
-                    }
-                }
-                maxGRFNum = ((execSize[i] + GENX_GRF_REG_SIZ - 1) / GENX_GRF_REG_SIZ) > maxGRFNum ?
-                    ((execSize[i] + GENX_GRF_REG_SIZ - 1) / GENX_GRF_REG_SIZ) : maxGRFNum;
-            }
-
-#ifdef DEBUG_VERBOSE_ON
-            if (((regNum[0][1] & 0x02) == (regNum[0][2] & 0x02)) &&
-                ((regNum[0][1] >= SECOND_HALF_BANK_START_GRF && regNum[0][2] < SECOND_HALF_BANK_START_GRF) ||
-                (regNum[0][1] < SECOND_HALF_BANK_START_GRF && regNum[0][2] >= SECOND_HALF_BANK_START_GRF)))
-            {
-                noBankCount++;
-            }
-#endif
-        }
-        output << "BC=";
-        if (!parent->builder->twoSourcesCollision())
-        {
-            if (!parent->builder->oneGRFBankDivision())
-            { //EVEN EVEN/ODD ODD
-                ASSERT_USER(maxGRFNum < 3, "Not supporting register size > 2");
-                if (maxGRFNum == 2)
-                {
-                    for (int i = 0; i < maxGRFNum; i++)
-                    {
-                        if ((regNum[i][1] & 0x02) == (regNum[i][2] & 0x02))
-                        {
-                            if ((regNum[i][1] < SECOND_HALF_BANK_START_GRF &&
-                                regNum[i][2] < SECOND_HALF_BANK_START_GRF) ||
-                                (regNum[i][1] >= SECOND_HALF_BANK_START_GRF &&
-                                    regNum[i][2] >= SECOND_HALF_BANK_START_GRF))
-                            {
-                                parent->BCStats.addBad();
-                                output << "BAD,";
-                            }
-                            else
-                            {
-                                parent->BCStats.addOK();
-                                output << "OK,";
-                            }
-                        }
-                        else
-                        {
-                            parent->BCStats.addGood();
-                            output << "GOOD,";
-                        }
-                    }
-                }
-                else
-                {
-                    for (int i = 0; i < maxGRFNum; i++)
-                    {
-                        if (((regNum[i][1] & 0x02) == (regNum[i][2] & 0x02)) &&
-                            ((regNum[i][0] & 0x02) == (regNum[i][1] & 0x02)))
-                        {
-                            if ((regNum[i][0] < SECOND_HALF_BANK_START_GRF &&
-                                regNum[i][1] < SECOND_HALF_BANK_START_GRF &&
-                                regNum[i][2] < SECOND_HALF_BANK_START_GRF) ||
-                                (regNum[i][0] >= SECOND_HALF_BANK_START_GRF &&
-                                    regNum[i][1] >= SECOND_HALF_BANK_START_GRF &&
-                                    regNum[i][2] >= SECOND_HALF_BANK_START_GRF))
-                            {
-                                parent->BCStats.addBad();
-                                output << "BAD,";
-                            }
-                            else
-                            {
-                                parent->BCStats.addOK();
-                                output << "OK,";
-                            }
-                        }
-                        else
-                        {
-                            parent->BCStats.addGood();
-                            output << "GOOD,";
-                        }
-                    }
-                }
-            }
-            else
-            {  //EVEN/ODD
-                if ((regNum[0][1] % 2) != (regNum[0][2] % 2) ||
-                    (regNum[0][0] % 2) != (regNum[0][1] % 2) ||
-                    (regNum[0][1] == regNum[0][2]))
-                {
-                    parent->BCStats.addGood();
-                    output << "GOOD";
-                }
-                else
-                {
-                    if ((regNum[0][0] < SECOND_HALF_BANK_START_GRF &&
-                        regNum[0][1] < SECOND_HALF_BANK_START_GRF &&
-                        regNum[0][2] < SECOND_HALF_BANK_START_GRF) ||
-                        (regNum[0][0] >= SECOND_HALF_BANK_START_GRF &&
-                            regNum[0][1] >= SECOND_HALF_BANK_START_GRF &&
-                            regNum[0][2] >= SECOND_HALF_BANK_START_GRF))
-                    {
-                        parent->BCStats.addBad();
-                        output << "BAD";
-                    }
-                    else
-                    {
-                        parent->BCStats.addOK();
-                        output << "OK";
-                    }
-                }
-            }
-        }
-        else  //Two source
-        {  //   EVEN/ODD
-            if ((regNum[0][1] != regNum[0][2]) &&
-                ((regNum[0][1] % 2) == (regNum[0][2] % 2)))
-            {
-                if ((regNum[0][1] < SECOND_HALF_BANK_START_GRF &&
-                    regNum[0][2] < SECOND_HALF_BANK_START_GRF) ||
-                    (regNum[0][1] >= SECOND_HALF_BANK_START_GRF &&
-                        regNum[0][2] >= SECOND_HALF_BANK_START_GRF))
-                {
-                    parent->BCStats.addBad();
-                    output << "BAD";
-                }
-                else
-                {
-                    parent->BCStats.addOK();
-                    output << "OK";
-                }
-            }
-            else
-            {
-                parent->BCStats.addGood();
-                output << "GOOD";
-            }
-        }
-        output << "}";
-    }
-}
-
-static bool hasInternalConflict(int reg1, int reg2)
-{
-    int bundleID1 = (reg1 % 16) / 2;
-    int bankID1 = reg1 % 2;
-    int bundleID2 = (reg2 % 16) / 2;
-    int bankID2 = reg2 % 2;
-
-
-    return ((bankID1 == bankID2) && (bundleID1 == bundleID2));
-}
-
-static bool isValidReg(int reg)
-{
-     return reg != -1;
-}
-
-static void setInValidReg(int &reg)
-{
-     reg = -1;
-}
-
-static int getConflictTimesForTGLLP(std::ostream& output, int *firstRegCandidate, int &sameBankConflicts)
-{
-    int conflictTimes = 0;
-    int bundles[2][8];
-    int bankSrcs[2];
-
-    for (int i = 0; i < 2; i++)
-    {
-        for (int j = 0; j < 8; j++)
-        {
-            bundles[i][j] = -1;
-        }
-        bankSrcs[i] = 0;
-    }
-
-    output << "{";
-    for (int i = 0; i < G4_MAX_SRCS; i++)
-    {
-        if (isValidReg(firstRegCandidate[i]))
-        {
-            int bundleID = (firstRegCandidate[i] % 16) / 2;
-            int bankID = firstRegCandidate[i] % 2;
-
-            //Same bank and same bundle
-            if (bundles[bankID][bundleID] != -1)
-            {
-                conflictTimes++;
-            }
-
-            bundles[bankID][bundleID] = i;
-            bankSrcs[bankID]++;
-            if (bankID == 0)
-            {
-                output << "E:";
-            }
-            else
-            {
-                output << "O:";
-            }
-            output << bundleID << ",";
-        }
-    }
-
-    //Same bank but different bundles
-    if (conflictTimes == 0 &&
-        (bankSrcs[0] > 2 ||
-            bankSrcs[1] > 2))
-    {
-        conflictTimes++;
-        sameBankConflicts ++;
-    }
-    else if  (bankSrcs[0] > 2 ||
-            bankSrcs[1] > 2)
-        {
-        sameBankConflicts ++;
-        }
-
-    output << "}, ";
-
-    return conflictTimes;
-}
-
-
-uint32_t G4_BB::emitBankConflictGen12lp(std::ostream& os_output, G4_INST *inst, int *suppressRegs, int *lastRegs, int &sameConflictTimes, int &twoSrcConflicts, int &simd16RS)
-{
-    std::stringstream output;
-
-    parent->G12BCStats.addSIMD8();
-
-    if (inst->isSend() ||
-        inst->isMath() ||
-        inst->isSWSBSync() ||
-        inst->isWait() ||
-        inst->isReturn() ||
-        inst->isCall())
-    { //Flush
-        for (int i = 0; i < 3; i++)
-        {
-            setInValidReg(suppressRegs[i]);
-            setInValidReg(lastRegs[i]);
-        }
-        return 0;
-    }
-
-    int currInstRegs[2][G4_MAX_SRCS];
-    int currInstExecSize[G4_MAX_SRCS] = {0};
-    int firstRegCandidate[G4_MAX_SRCS];
-    int secondRegCandidate[G4_MAX_SRCS];
-    int candidateNum = 0;
-    int dstExecSize = 0;
-    int dstRegs[2];
-
-    for (int i = 0; i < G4_MAX_SRCS; i++)
-    {
-        setInValidReg(firstRegCandidate[i]);
-        setInValidReg(secondRegCandidate[i]);
-        setInValidReg(currInstRegs[0][i]);
-        setInValidReg(currInstRegs[1][i]);
-    }
-    setInValidReg(dstRegs[0]);
-    setInValidReg(dstRegs[1]);
-
-    bool conflictWithPrevInst = true;
-    if (!isValidReg(lastRegs[1]) && !isValidReg(lastRegs[2]))
-    {
-        conflictWithPrevInst = false;
-    }
-
-    //Get the regsiters of previous instruction
-    //If there is potentail to conflict with it
-    if (conflictWithPrevInst)
-    {
-        if (isValidReg(lastRegs[1]))
-        {
-            firstRegCandidate[candidateNum] = lastRegs[1];
-            candidateNum++;
-        }
-        if (isValidReg(lastRegs[2]))
-        {
-            firstRegCandidate[candidateNum] = lastRegs[2];
-            candidateNum++;
-        }
-    }
-
-    bool instSplit = false;
-
-    //Get Dst
-    G4_DstRegRegion* dstOpnd = inst->getDst();
-    if (dstOpnd &&
-        !dstOpnd->isIndirect() &&
-        dstOpnd->isGreg())
-    {
-        dstExecSize = dstOpnd->getLinearizedEnd() - dstOpnd->getLinearizedStart() + 1;
-        uint32_t byteAddress = dstOpnd->getLinearizedStart();
-        dstRegs[0] = byteAddress / GENX_GRF_REG_SIZ;
-        if (dstExecSize > 32)
-        {
-            dstRegs[1] = dstRegs[0] + (dstExecSize + GENX_GRF_REG_SIZ - 1) / GENX_GRF_REG_SIZ - 1;
-            instSplit = true;
-
-        }
-    }
-
-    //Get src
-    for (unsigned i = 0; i < G4_Inst_Table[inst->opcode()].n_srcs; i++)
-    {
-        setInValidReg(currInstRegs[0][i]);
-        setInValidReg(currInstRegs[1][i]);
-        G4_Operand * srcOpnd = inst->getSrc(i);
-        if (srcOpnd)
-        {
-            if (srcOpnd->isSrcRegRegion() &&
-                srcOpnd->asSrcRegRegion()->getBase() &&
-                srcOpnd->asSrcRegRegion()->getBase()->isRegVar())
-            {
-                G4_RegVar* baseVar = static_cast<G4_RegVar*>(srcOpnd->asSrcRegRegion()->getBase());
-                currInstExecSize[i] = srcOpnd->getLinearizedEnd() - srcOpnd->getLinearizedStart() + 1;
-                if (baseVar->isGreg()) {
-                    uint32_t byteAddress = srcOpnd->getLinearizedStart();
-                    currInstRegs[0][i] = byteAddress / GENX_GRF_REG_SIZ;
-
-                    if (currInstExecSize[i] > 32)
-                    {
-                        currInstRegs[1][i] = currInstRegs[0][i] + (currInstExecSize[i] + GENX_GRF_REG_SIZ - 1) / GENX_GRF_REG_SIZ - 1;
-                        instSplit = true;
-                    }
-                    else if (srcOpnd->asSrcRegRegion()->isScalar()) //No Read suppression for SIMD 16/scalar src
-                    {
-                        currInstRegs[1][i] = currInstRegs[0][i];
-                    }
-                    else
-                    {
-                        setInValidReg(currInstRegs[1][i]);
-                    }
-                }
-            }
-        }
-    }
-
-    if (instSplit)
-    {
-        parent->G12BCStats.addSIMD8();
-    }
-
-    //Read Suppression for current instruction
-    output << " R{";
-    for (int i = 1; i < 3; i++)
-    {
-        if (isValidReg(suppressRegs[i]) &&
-            currInstRegs[0][i] == suppressRegs[i])
-        {
-            setInValidReg(currInstRegs[0][i]);
-            output << "r" << suppressRegs[i] << ",";
-        }
-        else
-        {
-            suppressRegs[i] = currInstRegs[0][i];
-        }
-    }
-    output << "}";
-
-    //Kill all previous read suppression candiadte if it wrote in DST
-    if (isValidReg(dstRegs[0]))
-    {
-        for (int i = 1; i < 3; i++)
-        {
-            if (suppressRegs[i] == dstRegs[0])
-            {
-                setInValidReg(suppressRegs[i]);
-            }
-        }
-    }
-
-    bool swap = false;
-    //SWAP: has lower proirity than read suppression
-    //For SIMD16, the SWAP is triggered by first register, but the second one will be swapped as well
-    if (isValidReg(currInstRegs[0][0]) && isValidReg(currInstRegs[0][1]) && isValidReg(currInstRegs[0][2]) &&
-        hasInternalConflict(currInstRegs[0][1], currInstRegs[0][2]))
-    {
-        int tmpReg = currInstRegs[0][1];
-        currInstRegs[0][1] = currInstRegs[0][0];
-        currInstRegs[0][0] = tmpReg;
-        output << " S{r" << currInstRegs[0][1] << ", r" << currInstRegs[0][0] << "} ";
-        swap = true;
-    }
-
-
-    //No suppression, update the suppressRegs[0] for gen12lp
-    //suppressRegs[1], suppressRegs[2] will be updated with next instruction
-
-    //src1 and src2 will be read with src0 of next instruction
-    lastRegs[1] = currInstRegs[0][1];
-    lastRegs[2] = currInstRegs[0][2];
-    //Conflict with previous instruction
-    int conflictTimes = 0;
-    if (conflictWithPrevInst)
-    {
-
-        if (isValidReg(currInstRegs[0][0]))
-        {
-            firstRegCandidate[candidateNum] = currInstRegs[0][0];
-            candidateNum++;
-        }
-        if (candidateNum > 1)
-        {
-            conflictTimes = getConflictTimesForTGLLP(output, firstRegCandidate, sameConflictTimes);
-            if (candidateNum == 2)
-            {
-                twoSrcConflicts += conflictTimes;
-            }
-        }
-    }
-
-    if (instSplit)
-    {
-        output << " R{";
-        for (int i = 1; i < 3; i++)
-        {
-            if (isValidReg(suppressRegs[i]) &&
-                currInstRegs[1][i] == suppressRegs[i])
-            {
-                setInValidReg(currInstRegs[1][i]);
-                output << "r" << suppressRegs[i] << ",";
-            }
-            else
-            {
-                suppressRegs[i] = currInstRegs[1][i];
-            }
-        }
-        output << "}";
-
-        if (isValidReg(dstRegs[1]))
-        {
-            for (int i = 1; i < 3; i++)
-            {
-                if (suppressRegs[i] == dstRegs[1])
-                {
-                    setInValidReg(suppressRegs[i]);
-                }
-            }
-        }
-
-        if (swap && isValidReg(currInstRegs[1][0]) && isValidReg(currInstRegs[1][1]) && isValidReg(currInstRegs[1][2]))
-        {
-            int tmpReg = currInstRegs[1][0];
-            currInstRegs[1][0] = currInstRegs[1][1];
-            currInstRegs[1][1] = tmpReg;
-            output << " S{r" << currInstRegs[1][1] << ", r" << currInstRegs[1][0] << "} ";
-        }
-
-        candidateNum = 0;
-        //For SIMD8, if any GRF0 of src1 or src2 of inst1 is GRF register
-        if (isValidReg(lastRegs[1])) // && lastRegs[1] != suppressRegs[1])
-        {
-            secondRegCandidate[candidateNum] = lastRegs[1];
-            candidateNum++;
-        }
-        if (isValidReg(lastRegs[2])) // && lastRegs[2] != suppressRegs[2])
-        {
-            secondRegCandidate[candidateNum] = lastRegs[2];
-            candidateNum++;
-        }
-
-        if (isValidReg(currInstRegs[1][0]))
-        {
-            secondRegCandidate[candidateNum] = currInstRegs[1][0];
-            candidateNum++;
-        }
-
-        lastRegs[1] = currInstRegs[1][1];
-        lastRegs[2] = currInstRegs[1][2];
-
-
-        if (candidateNum > 1)
-        {
-            int c = 0;
-            c = getConflictTimesForTGLLP(output, secondRegCandidate, sameConflictTimes);
-            conflictTimes += c;
-            if (candidateNum == 2)
-            {
-                twoSrcConflicts += c;
-            }
-            if (currInstExecSize[0] <= 16 || currInstExecSize[1] <= 16 || currInstExecSize[2] <= 16)
-            {
-                simd16RS += c;
-            }
-        }
-    }
-
-    if (conflictTimes != 0)
-    {
-        output << " {";
-        output << "BC=";
-        output << conflictTimes;
-        output << "}";
-        os_output << output.str();
-    }
-
-    return conflictTimes;
-}
-
-uint32_t G4_BB::countReadModifyWrite(std::ostream& output, G4_INST *inst)
-{
-    if (!inst->getDst() || inst->getDst()->isNullReg() ||
-        inst->isSend())
-    {
-        return 0;
-    }
-    auto dst = inst->getDst();
-    auto dstTy = dst->getType();
-    if (getTypeSize(dstTy) == 1 && dst->getHorzStride() > 1)
-    {
-        return 1;
-    }
-    return 0;
-}
-
-
-
-static void emitInstId(std::ostream& output, int srcLine, int vISAId, uint32_t genId, uint64_t pc)
-{
-    if (srcLine != 0)
-    {
-        output << "#" << srcLine << ":";
-    }
-    if (vISAId != -1)
-    {
-        output << "$" << vISAId << ":";
-    }
-    if (genId != -1)
-    {
-        output << "&" << genId;
-    }
-
-    if (pc != 0xffffffff)
-    {
-        output << ":%" << pc;
-    }
-}
-
-void G4_BB::emitBasicInstructionIga(char* instSyntax, std::ostream& output, INST_LIST_ITER &it, int *suppressRegs, int *lastRegs)
-{
-    G4_INST* inst = *it;
-
-    output << instSyntax;
-    if (!inst->isLabel() && inst->opcode() < G4_NUM_OPCODE)
-    {
-        output << " //";
-        emitInstId(output, inst->getLineNo(), inst->getCISAOff(), inst->getLexicalId(), inst->getGenOffset());
-
-        if (getPlatformGeneration(getGenxPlatform()) < PlatformGen::GEN12)
-        {
-            emitBankConflict(output, inst);
-        }
-        else
-        {
-            int sameBankConflicts = 0;
-            int twoSrcConflicts = 0;
-            int simd16SuppressionConflicts = 0;
-            unsigned BCNum = 0;
-            BCNum = emitBankConflictGen12lp(output, inst, suppressRegs, lastRegs, sameBankConflicts, twoSrcConflicts, simd16SuppressionConflicts);
-            parent->G12BCStats.addBC(BCNum);
-            parent->G12BCStats.addSameBankBC(sameBankConflicts);
-            parent->G12BCStats.add2SrcBC(twoSrcConflicts);
-            parent->G12BCStats.addSimd16RSBC(simd16SuppressionConflicts);
-            parent->numRMWs += countReadModifyWrite(output, inst);
-        }
-    }
-
-
-}
-void G4_BB::emitBasicInstruction(std::ostream& output, INST_LIST_ITER &it)
-{
-    if ((*it)->isSend())
-    {
-        //
-        // emit send instruction
-        //
-        G4_InstSend* SendInst = (*it)->asSendInst();
-        SendInst->emit_send(output);
-
-        output << " //";
-        emitInstId(output, SendInst->getLineNo(), SendInst->getCISAOff(), SendInst->getLexicalId(), SendInst->getGenOffset());
-        SendInst->emit_send_desc(output);
-    }
-    else
-    {
-        //
-        // emit label and instruction
-        //
-        G4_INST *inst = *it;
-        inst->emit(output, parent->builder->getOption(vISA_SymbolReg));
-        if ((*it)->isLabel() == false)
-        {
-            output << " //";
-            emitInstId(output, inst->getLineNo(), inst->getCISAOff(), inst->getLexicalId(), inst->getGenOffset());
-            emitBankConflict(output, inst);
-        }
-    }
-
-}
-void G4_BB::emitInstruction(std::ostream& output, INST_LIST_ITER &it)
-{
-    //prints out instruction line
-    emitInstructionInfo(output, it);
-
-    emitBasicInstruction(output, it);
-
-    output << std::endl;
-}
-void G4_BB::emit(std::ostream& output)
-{
-
-    for (INST_LIST_ITER it = instList.begin(); it != instList.end(); ++it)
-    {
-        emitInstruction(output, it);
-    }
-}
-
-void G4_BB::resetLocalId()
-{
-    int i = 0;
-
-    for (INST_LIST_ITER iter = instList.begin(), end = instList.end();
-        iter != end;
-        ++iter, ++i)
-    {
-        (*iter)->setLocalId(i);
-    }
-}
-
-void G4_BB::dump(bool printCFG = false) const
-{
-    if (printCFG)
-    {
-        std::cerr << "BB" << getId() << "\n";
-        std::cerr << "Pred: ";
-        for (auto pred : Preds)
-        {
-            std::cerr << pred->getId() << " ";
-        }
-        std::cerr << "\nSucc: ";
-        for (auto succ : Succs)
-        {
-            std::cerr << succ->getId() << " ";
-        }
-        std::cerr << "\n";
-        if (getBBType())
-        {
-            std::cerr << "BB type: " << getBBType() << "\n";
-        }
-    }
-    for (auto& x : instList)
-        x->dump();
-    std::cerr << "\n";
-}
-
-void G4_BB::dumpDefUse() const
-{
-    for (auto& x : instList)
-    {
-        x->dump();
-        if (x->def_size() > 0 || x->use_size() > 0)
-        {
-            x->dumpDefUse();
-            std::cerr << "\n\n\n";
-        }
-    }
-}
-
-// all of the operand in this table are srcRegion
-void GlobalOpndHashTable::addGlobalOpnd(G4_Operand *opnd)
-{
-    G4_Declare *topDcl = opnd->getTopDcl();
-
-    if (topDcl != NULL)
-    {
-
-        // global operands must have a declare
-        auto entry = globalOperands.find(topDcl);
-        if (entry != globalOperands.end())
-        {
-            entry->second->insert((uint16_t)opnd->getLeftBound(), (uint16_t)opnd->getRightBound());
-        }
-        else
-        {
-            HashNode* node = new (mem)HashNode(
-                (uint16_t)opnd->getLeftBound(),
-                (uint16_t)opnd->getRightBound(),
-                private_arena_allocator);
-            globalOperands[topDcl] = node;
-        }
-    }
-}
-
-// if def overlaps with any operand in this table, it is treated as global
-bool GlobalOpndHashTable::isOpndGlobal(G4_Operand *opnd)
-{
-
-    G4_Declare* dcl = opnd->getTopDcl();
-    if (dcl == NULL)
-    {
-        return false;
-    }
-    else if (dcl->getAddressed() == true)
-    {
-        // Conservatively assume that all address taken
-        // virtual registers are global
-        return true;
-    }
-    else
-    {
-        auto entry = globalOperands.find(dcl);
-        if (entry == globalOperands.end())
-        {
-            return false;
-        }
-        HashNode* node = entry->second;
-        return node->isInNode((uint16_t)opnd->getLeftBound(), (uint16_t)opnd->getRightBound());
-    }
-}
-
-void GlobalOpndHashTable::dump()
-{
-    for (auto&& entry : globalOperands)
-    {
-        G4_Declare* dcl = entry.first;
-        dcl->emit(std::cerr, false, false);
-        if ((dcl->getRegFile() & G4_FLAG) == 0)
-        {
-            std::vector<bool> globalElt;
-            globalElt.resize(dcl->getByteSize(), false);
-            auto ranges = entry.second;
-            for (auto bound : ranges->bounds)
-            {
-                uint16_t lb = getLB(bound);
-                uint16_t rb = getRB(bound);
-                for (int i = lb; i <= rb; ++i)
-                {
-                    globalElt[i] = true;
-                }
-            }
-            bool inRange = false;
-            for (int i = 0, size = (int)globalElt.size(); i < size; ++i)
-            {
-                if (globalElt[i] && !inRange)
-                {
-                    // start of new range
-                    std::cerr << "[" << i << ",";
-                    inRange = true;
-                }
-                else if (!globalElt[i] && inRange)
-                {
-                    // end of range
-                    std::cerr << i - 1 << "], ";
-                    inRange = false;
-                }
-            }
-            if (inRange)
-            {
-                // close last range
-                std::cerr << globalElt.size() - 1 << "]";
-            }
-        }
-        std::cerr << "\n";
-    }
-}
-
-void G4_Kernel::computeChannelSlicing()
-{
-    std::unordered_set<G4_Declare*> skipSendDcls;
-    unsigned int simdSize = getSimdSize();
-    channelSliced = true;
-
-    if (simdSize == 8 || simdSize == 16)
-    {
-        // SIMD8/16 kernels are not sliced
-        channelSliced = false;
-        return;
-    }
-
-    for (auto bb : fg)
-    {
-        for (auto inst : bb->getInstList())
-        {
-            if (inst->isPseudoKill() || inst->isWriteEnableInst())
-                continue;
-
-            if (inst->isSend())
-            {
-                auto dst = inst->getDst();
-                if (dst && dst->isDstRegRegion())
-                    skipSendDcls.insert(dst->getTopDcl());
-
-                auto src = inst->getSrc(0);
-                if (src && src->isSrcRegRegion())
-                    skipSendDcls.insert(src->getTopDcl());
-
-                src = inst->getSrc(1);
-                if (src && src->isSrcRegRegion())
-                    skipSendDcls.insert(src->getTopDcl());
-            }
-        }
-    }
-
-    // .dcl V1 size = 128 bytes
-    // op (16|M0) V1(0,0)     ..
-    // op (16|M16) V1(2,0)    ..
-    // For above sequence, return 32. Instruction
-    // is broken in to 2 only due to hw restriction.
-    // Allocation of dcl is still as if it were a
-    // SIMD32 kernel.
-
-    // dcl -> lb, rb, emask offset
-    std::unordered_map<G4_Declare*, std::vector<std::tuple<unsigned int, unsigned int, unsigned int>>> defaultDefs;
-    for (auto bb : fg)
-    {
-        for (auto inst : bb->getInstList())
-        {
-            auto dst = inst->getDst();
-            if (!dst || !dst->isDstRegRegion() || !dst->getTopDcl() ||
-                skipSendDcls.find(dst->getTopDcl()) != skipSendDcls.end() ||
-                dst->asDstRegRegion()->getHorzStride() != 1)
-                continue;
-
-            auto regFileKind = dst->getTopDcl()->getRegFile();
-            if (regFileKind != G4_RegFileKind::G4_GRF && regFileKind != G4_RegFileKind::G4_INPUT)
-                continue;
-
-            auto dstElemSize = G4_Type_Table[dst->getType()].byteSize;
-
-            if (dst->getTopDcl()->getByteSize() <= dstElemSize * simdSize)
-                continue;
-
-            std::vector<std::tuple<unsigned int, unsigned int, unsigned int>> v =
-                { std::make_tuple(dst->getLeftBound(), dst->getRightBound(), inst->getMaskOffset()) };
-            defaultDefs.insert(std::make_pair(dst->getTopDcl(), v));
-        }
-    }
-
-    for (auto dd : defaultDefs)
-    {
-        auto elemSize = dd.first->getElemSize();
-        for (auto defs : dd.second)
-        {
-            auto lb = std::get<0>(defs);
-            auto rb = std::get<1>(defs);
-            auto emaskOffset = std::get<2>(defs);
-
-            // Look for single instruction
-            if (emaskOffset == 0 && lb == 0 && rb == elemSize * 32)
-                channelSliced = false;
-            // Or broken instruction
-            if (emaskOffset == 16 && lb == elemSize * 16 && rb == elemSize * 32)
-                channelSliced = false;
-        }
-
-        if (!channelSliced)
-            break;
-    }
-
-    return;
-}
-
-void G4_Kernel::calculateSimdSize()
-{
-    // Iterate over all instructions in kernel to check
-    // whether default execution size of kernel is
-    // SIMD8/16. This is required for knowing alignment
-    // to use for GRF candidates.
-
-    // only do it once per kernel, as we should not introduce inst with larger simd size than in the input
-    if (simdSize != 0)
-    {
-        return;
-    }
-
-    simdSize = 8;
-
-    for (auto bb : fg)
-    {
-        for (auto inst : *bb)
-        {
-            // do not consider send since for certain messages we have to set its execution size
-            // to 16 even in simd8 shaders
-            if (!inst->isLabel() && !inst->isSend())
-            {
-                uint32_t size = inst->getMaskOffset() + inst->getExecSize();
-                if (size > 16)
-                {
-                    simdSize = 32;
-                    break;
-                }
-                else if (size > 8)
-                {
-                    simdSize = 16;
-                }
-            }
-        }
-        if (simdSize == 32)
-            break;
-    }
-
-    if(GlobalRA::useGenericAugAlign())
-        computeChannelSlicing();
-}
-
-void G4_Kernel::dump() const
-{
-    std::cerr << "G4_Kernel: " << this->name << "\n";
-    for (auto I = fg.cbegin(), E = fg.cend(); I != E; ++I)
-    {
-        auto& B = *I;
-        B->dump();
-    }
-}
-
-//
-// Perform DFS traversal on the flow graph (do not enter subroutine, but mark subroutine blocks
-// so that they will be processed independently later)
-//
-void FlowGraph::DFSTraverse(G4_BB* startBB, unsigned &preId, unsigned &postId, FuncInfo* fn)
-{
-    MUST_BE_TRUE(fn != NULL, "Invalid func info");
-    std::stack<G4_BB*> traversalStack;
-    traversalStack.push(startBB);
-
-    while (!traversalStack.empty())
-    {
-        G4_BB*  bb = traversalStack.top();
-        if (bb->getPreId() != UINT_MAX)
-        {
-            // Pre-processed already and continue to the next one.
-            // Before doing so, set postId if not set before.
-            traversalStack.pop();
-            if (bb->getRPostId() == UINT_MAX)
-            {
-                // All bb's succ has been visited (PreId is set) at this time.
-                // if any of its succ has not been finished (RPostId not set),
-                // bb->succ forms a backedge.
-                //
-                // Note: originally, CALL and EXIT will not check back-edges, here
-                //       we skip checking for them as well. (INIT & RETURN should
-                //       be checked as well ?)
-                if (!(bb->getBBType() & (G4_BB_CALL_TYPE | G4_BB_EXIT_TYPE)))
-                {
-                    for (auto succBB : bb->Succs)
-                    {
-                        if (succBB->getRPostId() == UINT_MAX)
-                        {
-                            backEdges.push_back(Edge(bb, succBB));
-                        }
-                    }
-                }
-
-                // Need to keep this after backedge checking so that self-backedge
-                // (single-bb loop) will not be missed.
-                bb->setRPostId(postId++);
-            }
-            continue;
-        }
-
-        fn->addBB(bb);
-        bb->setPreId(preId++);
-
-        if (bb->getBBType() & G4_BB_CALL_TYPE)
-        {
-            G4_BB* returnBB = bb->BBAfterCall();
-            MUST_BE_TRUE(bb->Succs.front()->getBBType() & G4_BB_INIT_TYPE, ERROR_FLOWGRAPH);
-            MUST_BE_TRUE(bb->Succs.size() == 1, ERROR_FLOWGRAPH);
-
-            {
-                bool found = false;
-                for (auto func : fn->getCallees())
-                {
-                    if (func == bb->getCalleeInfo())
-                        found = true;
-                }
-                if (!found)
-                {
-                    fn->addCallee(bb->getCalleeInfo());
-                }
-            }
-
-            if (returnBB->getPreId() == UINT_MAX)
-            {
-                traversalStack.push(returnBB);
-            }
-            else
-            {
-                MUST_BE_TRUE(false, ERROR_FLOWGRAPH);
-            }
-        }
-        else if (bb->getBBType() & G4_BB_EXIT_TYPE)
-        {
-            // Skip
-        }
-        else
-        {
-            // To be consistent with previous behavior, use reverse_iter.
-            BB_LIST_RITER RIE = bb->Succs.rend();
-            for (BB_LIST_RITER rit = bb->Succs.rbegin(); rit != RIE; ++rit)
-            {
-                G4_BB* succBB = *rit;
-                if (succBB->getPreId() == UINT_MAX)
-                {
-                    traversalStack.push(succBB);
-                }
-            }
-        }
-        // As the top of stack may be different than that at the
-        // beginning of this iteration, cannot do pop here. Instead,
-        // do pop and set RPostId at the beginning of each iteration.
-        //
-        // traversalStack.pop();
-        // bb->setRPostId(postId++);
-    }
-}
-
-void FlowGraph::markRPOTraversal()
-{
-    MUST_BE_TRUE(numBBId == BBs.size(), ERROR_FLOWGRAPH);
-
-    unsigned postID = 0;
-    backEdges.clear();
-
-    for (auto curBB : BBs)
-    {
-        curBB->setRPostId(postID++);
-
-        if (curBB->size() > 0)
-        {
-            if (curBB->getBBType() & G4_BB_CALL_TYPE)
-            {
-                // skip
-            }
-            else if (curBB->getBBType() & G4_BB_EXIT_TYPE)
-            {
-                // Skip
-            }
-            else
-            {
-                for (auto succBB : curBB->Succs)
-                {
-                    if (curBB->getId() >= succBB->getId())
-                    {
-                        backEdges.push_back(Edge(curBB, succBB));
-                    }
-                }
-            }
-        }
-    }
+void vISA::FlowGraph::markStale() {
+  // invoked whenever CFG structures changes.
+  // structural changes include addition/removal of BB or edge.
+  // mark analysis passes as stale so getters lazily re-run
+  // analysis when queried.
+  immDom.setStale();
+  pDom.setStale();
+  loops.setStale();
+
+  // any other analysis that becomes stale when FlowGraph changes
+  // should be marked as stale here.
 }
 
 //
 // Find back-edges in the flow graph.
 //
-void FlowGraph::findBackEdges()
-{
-    MUST_BE_TRUE(numBBId == BBs.size(), ERROR_FLOWGRAPH);
+void FlowGraph::findBackEdges() {
+  vISA_ASSERT(numBBId == BBs.size(), ERROR_FLOWGRAPH);
+  BBPrePostIDMap BBPrePostID;
 
-    for (auto bb : BBs)
-    {
-        bb->setPreId(UINT_MAX);
-        bb->setRPostId(UINT_MAX);
-    }
+  for (auto bb : BBs) {
+    BBPrePostID[bb] = {UINT_MAX, UINT_MAX};
+  }
 
-    unsigned preId = 0;
-    unsigned postID = 0;
-    backEdges.clear();
+  unsigned preId = 0;
+  unsigned postID = 0;
+  backEdges.clear();
 
-    DFSTraverse(getEntryBB(), preId, postID, kernelInfo);
+  setPhysicalPredSucc();
+  DFSTraverse(getEntryBB(), preId, postID, kernelInfo, BBPrePostID);
 
-    for (auto fn : funcInfoTable)
-    {
-        DFSTraverse(fn->getInitBB(), preId, postID, fn);
-    }
+  for (auto fn : funcInfoTable) {
+    DFSTraverse(fn->getInitBB(), preId, postID, fn, BBPrePostID);
+  }
 }
 
 //
 // Find natural loops in the flow graph.
-// Assumption: the input FG is reducible.
+// If CFG is irreducible, we give up completely (i.e., no natural loops are
+// detected).
 //
-void FlowGraph::findNaturalLoops()
-{
-    for (auto&& backEdge : backEdges)
-    {
-        G4_BB* head = backEdge.second;
-        G4_BB* tail = backEdge.first;
-        std::list<G4_BB*> loopBlocks;
-        Blocks loopBody;
-        loopBlocks.push_back(tail);
-        loopBody.insert(tail);
+void FlowGraph::findNaturalLoops() {
+  // findNaturalLoops may be called mulitple times to get loop info when there
+  // is CFG change. The old natural loops info are invalid and need be
+  // cleared
+  naturalLoops.clear();
 
-        while (!loopBlocks.empty())
-        {
-            G4_BB* loopBlock = loopBlocks.front();
-            loopBlocks.pop_front();
-            loopBlock->setInNaturalLoop(true);
-            loopBlock->setNestLevel();
+  setPhysicalPredSucc();
+  std::unordered_set<G4_BB *> visited;
+  for (auto &&backEdge : backEdges) {
+    G4_BB *head = backEdge.second;
+    G4_BB *tail = backEdge.first;
+    std::list<G4_BB *> loopBlocks;
+    Blocks loopBody;
+    loopBlocks.push_back(tail);
+    loopBody.insert(tail);
 
-            if ((loopBlock == head) || (loopBlock->getBBType() & G4_BB_INIT_TYPE))
-            {
-                // Skip
-            }
-            else if (loopBlock->getBBType() & G4_BB_RETURN_TYPE)
-            {
-                if (!loopBlock->BBBeforeCall()->isInNaturalLoop())
-                {
-                    loopBlocks.push_front(loopBlock->BBBeforeCall());
-                    loopBody.insert(loopBlock->BBBeforeCall());
-                }
-            }
-            else
-            {
-                auto entryBB = getEntryBB();
-                for (auto predBB : loopBlock->Preds)
-                {
-                    if (!predBB->isInNaturalLoop())
-                    {
-                        if (predBB == entryBB && head != entryBB)
-                        {
-                            // graph is irreducible, punt natural loop detection for entire CFG
-                            this->reducible = false;
-                            naturalLoops.clear();
-                            for (auto BB : BBs)
-                            {
-                                BB->setInNaturalLoop(false);
-                                BB->resetNestLevel();
-                            }
-                            return;
-                        }
-                        MUST_BE_TRUE(predBB != entryBB || head == entryBB, ERROR_FLOWGRAPH);
-                        loopBlocks.push_front(predBB);
-                        loopBody.insert(predBB);
-                    }
-                }
-            }
+    while (!loopBlocks.empty()) {
+      G4_BB *loopBlock = loopBlocks.front();
+      loopBlocks.pop_front();
+      visited.emplace(loopBlock);
+      loopBlock->setNestLevel();
+
+      if ((loopBlock == head) || (loopBlock->getBBType() & G4_BB_INIT_TYPE)) {
+        // Skip
+      } else if (loopBlock->getBBType() & G4_BB_RETURN_TYPE) {
+        auto callBB = loopBlock->BBBeforeCall();
+        if (!visited.count(callBB)) {
+          loopBlocks.push_front(callBB);
+          loopBody.insert(callBB);
         }
-
-        for (auto loopBB : loopBody)
-        {
-            loopBB->setInNaturalLoop(false);
+      } else {
+        auto entryBB = getEntryBB();
+        for (auto predBB : loopBlock->Preds) {
+          if (!visited.count(predBB)) {
+            if (predBB == entryBB && head != entryBB) {
+              // graph is irreducible, punt natural loop detection for entire
+              // CFG
+              this->reducible = false;
+              naturalLoops.clear();
+              for (auto BB : BBs)
+                BB->resetNestLevel();
+              return;
+            }
+            vISA_ASSERT(predBB != entryBB || head == entryBB, ERROR_FLOWGRAPH);
+            loopBlocks.push_front(predBB);
+            loopBody.insert(predBB);
+          }
         }
-
-        naturalLoops.insert(pair<Edge, Blocks>(backEdge, loopBody));
+      }
     }
+    visited.clear();
+
+    naturalLoops.emplace(backEdge, loopBody);
+  }
 }
 
-void FlowGraph::traverseFunc(FuncInfo* func, unsigned int *ptr)
-{
-    func->setPreID((*ptr)++);
-    func->setVisited();
-    for (auto callee : func->getCallees())
-    {
-        if (!(callee->getVisited()))
-        {
-            traverseFunc(callee, ptr);
-        }
+void FlowGraph::traverseFunc(FuncInfo *func, unsigned *ptr) {
+  func->setPreID((*ptr)++);
+  func->setVisited();
+  for (auto callee : func->getCallees()) {
+    if (!(callee->getVisited())) {
+      traverseFunc(callee, ptr);
     }
-    sortedFuncTable.push_back(func);
-    func->setPostID((*ptr)++);
+  }
+  sortedFuncTable.push_back(func);
+  func->setPostID((*ptr)++);
 }
 
 //
 // Sort subroutines in topological order based on DFS
-// a topological order is guaranteed as recursion is not allowed for subroutine calls
-// results are stored in sortedFuncTable in reverse topological order
+// a topological order is guaranteed as recursion is not allowed for subroutine
+// calls results are stored in sortedFuncTable in reverse topological order
 //
-void FlowGraph::topologicalSortCallGraph()
-{
-    unsigned int visitID = 1;
-    traverseFunc(kernelInfo, &visitID);
+void FlowGraph::topologicalSortCallGraph() {
+  unsigned visitID = 1;
+  traverseFunc(kernelInfo, &visitID);
 }
 
 //
 // This should be called only after pre-/post-visit ID are set
 //
-static bool checkVisitID(FuncInfo* func1, FuncInfo* func2)
-{
-    if (func1->getPreID() < func2->getPreID() &&
-        func1->getPostID() > func2->getPostID())
-    {
-        return true;
-    }
-    else
-    {
-        return false;
-    }
+static bool checkVisitID(FuncInfo *func1, FuncInfo *func2) {
+  if (func1->getPreID() < func2->getPreID() &&
+      func1->getPostID() > func2->getPostID()) {
+    return true;
+  } else {
+    return false;
+  }
 }
 
 //
 // Find dominators for each function
 //
-void FlowGraph::findDominators(std::map<FuncInfo*, std::set<FuncInfo*>>& domMap)
-{
-    std::map<FuncInfo*, std::set<FuncInfo*>> predMap;
+void FlowGraph::findDominators(
+    std::map<FuncInfo *, std::set<FuncInfo *>> &domMap) {
+  std::map<FuncInfo *, std::set<FuncInfo *>> predMap;
 
-    for (auto func : sortedFuncTable)
-    {
-        if (func == kernelInfo)
-        {
-            std::set<FuncInfo*> initSet;
-            initSet.insert(kernelInfo);
-            domMap.insert(std::make_pair(kernelInfo, initSet));
-        }
-        else
-        {
-            std::set<FuncInfo*> initSet;
-            for (auto funcTmp : sortedFuncTable)
-            {
-                initSet.insert(funcTmp);
-            }
-            domMap.insert(std::make_pair(func, initSet));
-        }
-
-        for (auto callee : func->getCallees())
-        {
-            std::map<FuncInfo*, std::set<FuncInfo*>>::iterator predMapIter = predMap.find(callee);
-            if (predMapIter == predMap.end())
-            {
-                std::set<FuncInfo*> initSet;
-                initSet.insert(func);
-                predMap.insert(std::make_pair(callee, initSet));
-            }
-            else
-            {
-                (*predMapIter).second.insert(func);
-            }
-        }
+  for (auto func : sortedFuncTable) {
+    if (func == kernelInfo) {
+      std::set<FuncInfo *> initSet;
+      initSet.insert(kernelInfo);
+      domMap.insert(std::make_pair(kernelInfo, initSet));
+    } else {
+      std::set<FuncInfo *> initSet;
+      for (auto funcTmp : sortedFuncTable) {
+        initSet.insert(funcTmp);
+      }
+      domMap.insert(std::make_pair(func, initSet));
     }
 
-    bool changed = false;
-    do
-    {
-        changed = false;
+    for (auto callee : func->getCallees()) {
+      std::map<FuncInfo *, std::set<FuncInfo *>>::iterator predMapIter =
+          predMap.find(callee);
+      if (predMapIter == predMap.end()) {
+        std::set<FuncInfo *> initSet;
+        initSet.insert(func);
+        predMap.insert(std::make_pair(callee, initSet));
+      } else {
+        predMapIter->second.insert(func);
+      }
+    }
+  }
 
-        unsigned int funcTableSize = static_cast<unsigned int> (sortedFuncTable.size());
-        unsigned int funcID = funcTableSize - 1;
-        do
-        {
-            funcID--;
-            FuncInfo* func = sortedFuncTable[funcID];
+  bool changed = false;
+  do {
+    changed = false;
 
-            std::map<FuncInfo*, std::set<FuncInfo*>>::iterator predMapIter = predMap.find(func);
-            if (predMapIter != predMap.end())
-            {
-                std::set<FuncInfo*>& domSet = (*domMap.find(func)).second;
-                std::set<FuncInfo*> oldDomSet = domSet;
-                domSet.clear();
-                domSet.insert(func);
+    unsigned funcTableSize = static_cast<unsigned>(sortedFuncTable.size());
+    unsigned funcID = funcTableSize - 1;
+    do {
+      funcID--;
+      FuncInfo *func = sortedFuncTable[funcID];
 
-                std::vector<unsigned int> funcVec(funcTableSize);
-                for (unsigned int i = 0; i < funcTableSize; i++)
-                {
-                    funcVec[i] = 0;
-                }
+      std::map<FuncInfo *, std::set<FuncInfo *>>::iterator predMapIter =
+          predMap.find(func);
+      if (predMapIter != predMap.end()) {
+        std::set<FuncInfo *> &domSet = (*domMap.find(func)).second;
+        std::set<FuncInfo *> oldDomSet = domSet;
+        domSet.clear();
+        domSet.insert(func);
 
-                std::set<FuncInfo*>& predSet = (*predMapIter).second;
-                for (auto pred : predSet)
-                {
-                    for (auto predDom : (*domMap.find(pred)).second)
-                    {
-                        unsigned int domID = (predDom->getScopeID() == UINT_MAX) ? funcTableSize - 1 : predDom->getScopeID() - 1;
-                        funcVec[domID]++;
-                    }
-                }
+        std::vector<unsigned> funcVec(funcTableSize);
+        for (unsigned i = 0; i < funcTableSize; i++) {
+          funcVec[i] = 0;
+        }
 
-                unsigned int predSetSize = static_cast<unsigned int> (predSet.size());
-                for (unsigned int i = 0; i < funcTableSize; i++)
-                {
-                    if (funcVec[i] == predSetSize)
-                    {
-                        FuncInfo* newFunc = sortedFuncTable[i];
-                        domSet.insert(newFunc);
-                        if (oldDomSet.find(newFunc) == oldDomSet.end())
-                            changed = true;
-                    }
-                }
+        std::set<FuncInfo *> &predSet = (*predMapIter).second;
+        for (auto pred : predSet) {
+          for (auto predDom : (*domMap.find(pred)).second) {
+            unsigned domID = (predDom->getScopeID() == UINT_MAX)
+                                 ? funcTableSize - 1
+                                 : predDom->getScopeID() - 1;
+            funcVec[domID]++;
+          }
+        }
 
-                if (oldDomSet.size() != domSet.size())
-                {
-                    changed = true;
-                }
-            }
-        } while (funcID != 0);
+        unsigned predSetSize = static_cast<unsigned>(predSet.size());
+        for (unsigned i = 0; i < funcTableSize; i++) {
+          if (funcVec[i] == predSetSize) {
+            FuncInfo *newFunc = sortedFuncTable[i];
+            domSet.insert(newFunc);
+            if (oldDomSet.find(newFunc) == oldDomSet.end())
+              changed = true;
+          }
+        }
 
-    } while (changed);
+        if (oldDomSet.size() != domSet.size()) {
+          changed = true;
+        }
+      }
+    } while (funcID != 0);
+
+  } while (changed);
 }
 
 //
 // Check if func1 is a dominator of func2
 //
-static bool checkDominator(FuncInfo* func1, FuncInfo* func2, std::map<FuncInfo*, std::set<FuncInfo*>>& domMap)
-{
-    std::map<FuncInfo*, std::set<FuncInfo*>>::iterator domMapIter = domMap.find(func2);
+static bool checkDominator(FuncInfo *func1, FuncInfo *func2,
+                           std::map<FuncInfo *, std::set<FuncInfo *>> &domMap) {
+  std::map<FuncInfo *, std::set<FuncInfo *>>::iterator domMapIter =
+      domMap.find(func2);
 
-    if (domMapIter != domMap.end())
-    {
-        std::set<FuncInfo*> domSet = (*domMapIter).second;
-        std::set<FuncInfo*>::iterator domSetIter = domSet.find(func1);
+  if (domMapIter != domMap.end()) {
+    std::set<FuncInfo *> domSet = (*domMapIter).second;
+    std::set<FuncInfo *>::iterator domSetIter = domSet.find(func1);
 
-        if (domSetIter != domSet.end())
-        {
-            return true;
-        }
+    if (domSetIter != domSet.end()) {
+      return true;
     }
+  }
 
-    return false;
+  return false;
 }
 
 //
 // Determine the scope of a varaible based on different contexts
 //
-unsigned int FlowGraph::resolveVarScope(G4_Declare* dcl, FuncInfo* func)
-{
-    unsigned int oldID = dcl->getScopeID();
-    unsigned int newID = func->getScopeID();
+unsigned FlowGraph::resolveVarScope(G4_Declare *dcl, FuncInfo *func) {
+  unsigned oldID = dcl->getScopeID();
+  unsigned newID = func->getScopeID();
 
-    if (oldID == newID)
-    {
-        return oldID;
-    }
-    else if (oldID == 0)
-    {
-        return newID;
-    }
-    else if (oldID == UINT_MAX ||
-        newID == UINT_MAX)
-    {
-        return UINT_MAX;
-    }
-    else if (builder->getOption(vISA_EnableGlobalScopeAnalysis))
-    {
-        // This is safe if the global variable usage is
-        // self-contained under the calling function
-        std::map<FuncInfo*, std::set<FuncInfo*>> domMap;
-
-        findDominators(domMap);
-
-        FuncInfo* oldFunc = sortedFuncTable[oldID - 1];
-
-        if (checkVisitID(func, oldFunc) &&
-            checkDominator(func, oldFunc, domMap))
-        {
-            return newID;
-        }
-        else if (checkVisitID(oldFunc, func) &&
-            checkDominator(oldFunc, func, domMap))
-        {
-            return oldID;
-        }
-        else
-        {
-            unsigned int start = (newID > oldID) ? newID : oldID;
-            unsigned int end = static_cast<unsigned int> (sortedFuncTable.size());
-
-            for (unsigned int funcID = start; funcID != end; funcID++)
-            {
-                FuncInfo* currFunc = sortedFuncTable[funcID];
-                if (checkVisitID(currFunc, func) &&
-                    checkDominator(currFunc, func, domMap) &&
-                    checkVisitID(currFunc, oldFunc) &&
-                    checkDominator(currFunc, oldFunc, domMap))
-                {
-                    return currFunc->getScopeID();
-                }
-            }
-        }
-    }
-
+  if (oldID == newID) {
+    return oldID;
+  } else if (oldID == 0) {
+    return newID;
+  } else if (oldID == UINT_MAX || newID == UINT_MAX) {
     return UINT_MAX;
+  } else if (builder->getOption(vISA_EnableGlobalScopeAnalysis)) {
+    // This is safe if the global variable usage is
+    // self-contained under the calling function
+    std::map<FuncInfo *, std::set<FuncInfo *>> domMap;
+
+    findDominators(domMap);
+
+    FuncInfo *oldFunc = sortedFuncTable[oldID - 1];
+
+    if (checkVisitID(func, oldFunc) && checkDominator(func, oldFunc, domMap)) {
+      return newID;
+    } else if (checkVisitID(oldFunc, func) &&
+               checkDominator(oldFunc, func, domMap)) {
+      return oldID;
+    } else {
+      unsigned start = (newID > oldID) ? newID : oldID;
+      unsigned end = static_cast<unsigned>(sortedFuncTable.size());
+
+      for (unsigned funcID = start; funcID != end; funcID++) {
+        FuncInfo *currFunc = sortedFuncTable[funcID];
+        if (checkVisitID(currFunc, func) &&
+            checkDominator(currFunc, func, domMap) &&
+            checkVisitID(currFunc, oldFunc) &&
+            checkDominator(currFunc, oldFunc, domMap)) {
+          return currFunc->getScopeID();
+        }
+      }
+    }
+  }
+
+  return UINT_MAX;
 }
 
 //
 // Visit all operands referenced in a function and update the varaible scope
 //
-void FlowGraph::markVarScope(std::vector<G4_BB*>& BBList, FuncInfo* func)
-{
-    for (auto bb : BBList)
-    {
-        for (auto it = bb->begin(), end = bb->end(); it != end; it++)
-        {
-            G4_INST* inst = (*it);
+void FlowGraph::markVarScope(std::vector<G4_BB *> &BBList, FuncInfo *func) {
+  for (auto bb : BBList) {
+    for (auto it = bb->begin(), end = bb->end(); it != end; it++) {
+      G4_INST *inst = (*it);
 
-            G4_DstRegRegion* dst = inst->getDst();
+      G4_DstRegRegion *dst = inst->getDst();
 
-            if (dst &&
-                !dst->isAreg() &&
-                dst->getBase())
-            {
-                G4_Declare* dcl = GetTopDclFromRegRegion(dst);
-                unsigned int scopeID = resolveVarScope(dcl, func);
-                dcl->updateScopeID(scopeID);
-            }
+      if (dst && !dst->isAreg() && dst->getBase()) {
+        G4_Declare *dcl = GetTopDclFromRegRegion(dst);
+        unsigned scopeID = resolveVarScope(dcl, func);
+        dcl->updateScopeID(scopeID);
+      }
 
-            for (int i = 0; i < G4_MAX_SRCS; i++)
-            {
-                G4_Operand* src = inst->getSrc(i);
+      for (int i = 0, numSrc = inst->getNumSrc(); i < numSrc; i++) {
+        G4_Operand *src = inst->getSrc(i);
 
-                if (src && !src->isAreg())
-                {
-                    if (src->isSrcRegRegion() &&
-                        src->asSrcRegRegion()->getBase())
-                    {
-                        G4_Declare* dcl = GetTopDclFromRegRegion(src);
-                        unsigned int scopeID = resolveVarScope(dcl, func);
-                        dcl->updateScopeID(scopeID);
-                    }
-                    else if (src->isAddrExp() &&
-                        src->asAddrExp()->getRegVar())
-                    {
-                        G4_Declare* dcl = src->asAddrExp()->getRegVar()->getDeclare()->getRootDeclare();
-                        unsigned int scopeID = resolveVarScope(dcl, func);
-                        dcl->updateScopeID(scopeID);
-                    }
-                }
-            }
+        if (src && !src->isAreg()) {
+          if (src->isSrcRegRegion() && src->asSrcRegRegion()->getBase()) {
+            G4_Declare *dcl = GetTopDclFromRegRegion(src);
+            unsigned scopeID = resolveVarScope(dcl, func);
+            dcl->updateScopeID(scopeID);
+          } else if (src->isAddrExp() && src->asAddrExp()->getRegVar()) {
+            G4_Declare *dcl =
+                src->asAddrExp()->getRegVar()->getDeclare()->getRootDeclare();
+            unsigned scopeID = resolveVarScope(dcl, func);
+            dcl->updateScopeID(scopeID);
+          }
         }
+      }
     }
+  }
 }
 
 //
 // Traverse the call graph and mark varaible scope
 //
-void FlowGraph::markScope()
-{
-    if (funcInfoTable.size() == 0)
-    {
-        // no subroutines
-        return;
-    }
-    unsigned id = 1;
-    std::vector<FuncInfo *>::iterator kernelIter = sortedFuncTable.end();
-    kernelIter--;
-    for (std::vector<FuncInfo *>::iterator funcIter = sortedFuncTable.begin();
-        funcIter != sortedFuncTable.end();
-        ++funcIter)
-    {
-        if (funcIter == kernelIter)
-        {
-            id = UINT_MAX;
-        }
-
-        FuncInfo* func = (*funcIter);
-        func->setScopeID(id);
-
-        for (auto bb : func->getBBList())
-        {
-            bb->setScopeID(id);
-        }
-
-        id++;
+void FlowGraph::markScope() {
+  if (funcInfoTable.size() == 0) {
+    // no subroutines
+    return;
+  }
+  unsigned id = 1;
+  std::vector<FuncInfo *>::iterator kernelIter = sortedFuncTable.end();
+  kernelIter--;
+  for (std::vector<FuncInfo *>::iterator funcIter = sortedFuncTable.begin();
+       funcIter != sortedFuncTable.end(); ++funcIter) {
+    if (funcIter == kernelIter) {
+      id = UINT_MAX;
     }
 
-    for (auto func : sortedFuncTable)
-    {
-        markVarScope(func->getBBList(), func);
+    FuncInfo *func = (*funcIter);
+    func->setScopeID(id);
+
+    for (auto bb : func->getBBList()) {
+      bb->setScopeID(id);
     }
+
+    id++;
+  }
+
+  for (auto func : sortedFuncTable) {
+    markVarScope(func->getBBList(), func);
+  }
 }
 
 // Return the mask for anyH or allH predicate control in the goto to be emitted.
-static uint32_t getFlagMask(G4_Predicate_Control pCtrl)
-{
-    switch (pCtrl)
-    {
-    case G4_Predicate_Control::PRED_ALL2H:
-        return 0xFFFFFFFC;
-    case G4_Predicate_Control::PRED_ALL4H:
-        return 0xFFFFFFF0;
-    case G4_Predicate_Control::PRED_ALL8H:
-        return 0xFFFFFF00;
-    case G4_Predicate_Control::PRED_ALL16H:
-        return 0xFFFF0000;
-    case G4_Predicate_Control::PRED_ALL32H:
-        return 0x00000000;
-    case G4_Predicate_Control::PRED_ANY2H:
-        return 0x00000003;
-    case G4_Predicate_Control::PRED_ANY4H:
-        return 0x0000000F;
-    case G4_Predicate_Control::PRED_ANY8H:
-        return 0x000000FF;
-    case G4_Predicate_Control::PRED_ANY16H:
-        return 0x0000FFFF;
-    case G4_Predicate_Control::PRED_ANY32H:
-        return 0xFFFFFFFF;
-    default:
-        MUST_BE_TRUE(false, "only for AllH or AnyH predicate control");
-        break;
-    }
-    return 0;
+static uint32_t getFlagMask(G4_Predicate_Control pCtrl) {
+  switch (pCtrl) {
+  case G4_Predicate_Control::PRED_ALL2H:
+    return 0xFFFFFFFC;
+  case G4_Predicate_Control::PRED_ALL4H:
+    return 0xFFFFFFF0;
+  case G4_Predicate_Control::PRED_ALL8H:
+    return 0xFFFFFF00;
+  case G4_Predicate_Control::PRED_ALL16H:
+    return 0xFFFF0000;
+  case G4_Predicate_Control::PRED_ALL32H:
+    return 0x00000000;
+  case G4_Predicate_Control::PRED_ANY2H:
+    return 0x00000003;
+  case G4_Predicate_Control::PRED_ANY4H:
+    return 0x0000000F;
+  case G4_Predicate_Control::PRED_ANY8H:
+    return 0x000000FF;
+  case G4_Predicate_Control::PRED_ANY16H:
+    return 0x0000FFFF;
+  case G4_Predicate_Control::PRED_ANY32H:
+    return 0xFFFFFFFF;
+  default:
+    vISA_ASSERT_UNREACHABLE("only for AllH or AnyH predicate control");
+    break;
+  }
+  return 0;
 }
 
 // Given a predicate ctrl for jmpi, return the adjusted predicate ctrl in a new
 // simd size.
 static G4_Predicate_Control getPredCtrl(unsigned simdSize,
-    G4_Predicate_Control pCtrl)
-{
-    if (G4_Predicate::isAllH(pCtrl))
-        return (simdSize == 8)
-        ? PRED_ALL8H
-        : (simdSize == 16) ? PRED_ALL16H
-        : G4_Predicate_Control::PRED_ALL32H;
+                                        G4_Predicate_Control pCtrl,
+                                        bool predCtrlHasWidth) {
+  if (!predCtrlHasWidth) {
+    return G4_Predicate::isAllH(pCtrl) ? PRED_ALL_WHOLE : PRED_ANY_WHOLE;
+  }
 
-    // Any or default
-    return (simdSize == 8)
-        ? PRED_ANY8H
-        : (simdSize == 16) ? PRED_ANY16H
-        : G4_Predicate_Control::PRED_ANY32H;
+  if (G4_Predicate::isAllH(pCtrl))
+    return (simdSize == 8)    ? PRED_ALL8H
+           : (simdSize == 16) ? PRED_ALL16H
+                              : G4_Predicate_Control::PRED_ALL32H;
+
+  // Any or default
+  return (simdSize == 8)    ? PRED_ANY8H
+         : (simdSize == 16) ? PRED_ANY16H
+                            : G4_Predicate_Control::PRED_ANY32H;
+}
+
+// If BB has only one predecessor, return it;
+// if BB has two predecessors and one is ExcludedPred, return the other
+// predecessor; otherwise, return nullptr.
+G4_BB *FlowGraph::getSinglePredecessor(G4_BB *BB, G4_BB *ExcludedPred) const {
+  if (BB->Preds.size() != 1) {
+    if (BB->Preds.size() == 2) {
+      if (BB->Preds.front() == ExcludedPred)
+        return BB->Preds.back();
+      if (BB->Preds.back() == ExcludedPred)
+        return BB->Preds.front();
+    }
+    return nullptr;
+  }
+  return BB->Preds.front();
 }
 
 // Convert jmpi to goto. E.g.
@@ -5524,683 +4412,384 @@ static G4_Predicate_Control getPredCtrl(unsigned simdSize,
 // or (1) P1 P1 0b11111100
 // (!P1.all) goto (M1, 8) BB1
 //
-bool FlowGraph::convertJmpiToGoto()
-{
-    bool Changed = false;
-    for (auto bb : BBs)
-    {
-        for (auto I = bb->begin(), IEnd = bb->end(); I != IEnd; ++I)
-        {
-            G4_INST *inst = *I;
-            if (inst->opcode() != G4_jmpi)
-                continue;
+bool FlowGraph::convertJmpiToGoto() {
+  bool Changed = false;
+  for (auto bb : BBs) {
+    for (auto I = bb->begin(), IEnd = bb->end(); I != IEnd; ++I) {
+      G4_INST *inst = *I;
+      if (inst->opcode() != G4_jmpi)
+        continue;
 
-            unsigned predSize = pKernel->getSimdSize();
-            G4_Predicate *newPred = nullptr;
+      unsigned predSize = pKernel->getSimdSize();
+      G4_Predicate *newPred = nullptr;
 
-            if (G4_Predicate *pred = inst->getPredicate())
-            {
-                // The number of bool elements in vISA decl.
-                unsigned nElts = pred->getTopDcl()->getNumberFlagElements();
+      if (G4_Predicate *pred = inst->getPredicate()) {
+        // The number of bool elements in vISA decl.
+        unsigned nElts = pred->getTopDcl()->getNumberFlagElements();
 
-                // Since we need to turn this into goto, set high bits properly.
-                if (nElts != predSize)
-                {
-                    // The underlying dcl type is either uw or ud.
-                    G4_Type SrcTy = pred->getTopDcl()->getElemType();
-                    G4_Type DstTy = (predSize > 16) ? Type_UD : Type_UW;
+        // Since we need to turn this into goto, set high bits properly.
+        if (nElts != predSize) {
+          // The underlying dcl type is either uw or ud.
+          G4_Type SrcTy = pred->getTopDcl()->getElemType();
+          G4_Type DstTy = (predSize > 16) ? Type_UD : Type_UW;
 
-                    G4_Predicate_Control pCtrl = pred->getControl();
-                    MUST_BE_TRUE(nElts == 1 ||
-                        G4_Predicate::isAnyH(pCtrl) ||
-                        G4_Predicate::isAllH(pCtrl),
-                        "predicate control not handled yet");
+          G4_Predicate_Control pCtrl = pred->getControl();
+          vISA_ASSERT(nElts == 1 || G4_Predicate::isAnyH(pCtrl) ||
+                           G4_Predicate::isAllH(pCtrl),
+                       "predicate control not handled yet");
 
-                    // Common dst and src0 operand for flag.
-                    G4_Declare *newDcl = builder->createTempFlag(predSize > 16 ? 2 : 1);
-                    auto pDst = builder->createDstRegRegion(
-                        G4_RegAccess::Direct, newDcl->getRegVar(), 0, 0, 1, DstTy);
-                    auto pSrc0 = builder->createSrcRegRegion(
-                        G4_SrcModifier::Mod_src_undef, G4_RegAccess::Direct,
-                        pred->getBase(), 0, 0, builder->getRegionScalar(), SrcTy);
+          // Common dst and src0 operand for flag.
+          G4_Declare *newDcl = builder->createTempFlag(predSize > 16 ? 2 : 1);
+          auto pDst = builder->createDst(newDcl->getRegVar(), 0, 0, 1, DstTy);
+          auto pSrc0 = builder->createSrc(pred->getBase(), 0, 0,
+                                          builder->getRegionScalar(), SrcTy);
 
-                    auto truncMask = [](uint32_t mask, G4_Type Ty) -> uint64_t
-                    {
-                        return (Ty == Type_UW) ? uint16_t(mask) : mask;
-                    };
+          auto truncMask = [](uint32_t mask, G4_Type Ty) -> uint64_t {
+            return (Ty == Type_UW) ? uint16_t(mask) : mask;
+          };
 
-                    if (pCtrl == G4_Predicate_Control::PRED_DEFAULT)
-                    {
-                        // P = P & 1
-                        auto pSrc1 = builder->createImm(1, Type_UW);
-                        auto pInst = builder->createInternalInst(
-                            nullptr, G4_and, nullptr, false, 1, pDst, pSrc0, pSrc1,
-                            InstOpt_M0 | InstOpt_WriteEnable);
-                        bb->insert(I, pInst);
-                    }
-                    else if (G4_Predicate::isAnyH(pCtrl))
-                    {
-                        // P = P & mask
-                        uint32_t mask = getFlagMask(pCtrl);
-                        auto pSrc1 = builder->createImm(truncMask(mask, DstTy), DstTy);
-                        auto pInst = builder->createInternalInst(
-                            nullptr, G4_and, nullptr, false, 1, pDst, pSrc0, pSrc1,
-                            InstOpt_M0 | InstOpt_WriteEnable);
-                        bb->insert(I, pInst);
-                    }
-                    else
-                    {
-                        // AllH
-                        // P = P | mask
-                        uint32_t mask = getFlagMask(pCtrl);
-                        auto pSrc1 = builder->createImm(truncMask(mask, DstTy), DstTy);
-                        auto pInst = builder->createInternalInst(
-                            nullptr, G4_or, nullptr, false, 1, pDst, pSrc0, pSrc1,
-                            InstOpt_M0 | InstOpt_WriteEnable);
-                        bb->insert(I, pInst);
-                    }
+          if (pCtrl == G4_Predicate_Control::PRED_DEFAULT) {
+            // P = P & 1
+            auto pSrc1 = builder->createImm(1, Type_UW);
+            auto pInst =
+                builder->createBinOp(G4_and, g4::SIMD1, pDst, pSrc0, pSrc1,
+                                     InstOpt_M0 | InstOpt_WriteEnable, false);
+            bb->insertBefore(I, pInst);
+          } else if (G4_Predicate::isAnyH(pCtrl)) {
+            // P = P & mask
+            uint32_t mask = getFlagMask(pCtrl);
+            auto pSrc1 = builder->createImm(truncMask(mask, DstTy), DstTy);
+            auto pInst =
+                builder->createBinOp(G4_and, g4::SIMD1, pDst, pSrc0, pSrc1,
+                                     InstOpt_M0 | InstOpt_WriteEnable, false);
+            bb->insertBefore(I, pInst);
+          } else {
+            // AllH
+            // P = P | mask
+            uint32_t mask = getFlagMask(pCtrl);
+            auto pSrc1 = builder->createImm(truncMask(mask, DstTy), DstTy);
+            auto pInst =
+                builder->createBinOp(G4_or, g4::SIMD1, pDst, pSrc0, pSrc1,
+                                     InstOpt_M0 | InstOpt_WriteEnable, false);
+            bb->insertBefore(I, pInst);
+          }
 
-                    // Adjust pred control to the new execution size and build the
-                    // new predicate.
-                    pCtrl = getPredCtrl(predSize, pCtrl);
-                    newPred = builder->createPredicate(
-                        pred->getState(), newDcl->getRegVar(), 0, pCtrl);
-                }
-            }
-
-            // (!P) jmpi L
-            // becomes:
-            // P = P & MASK
-            // (!P.anyN) goto (N) L
-            inst->setOpcode(G4_goto);
-            inst->setExecSize((unsigned char)predSize);
-            if (newPred)
-                inst->setPredicate(newPred);
-            inst->asCFInst()->setUip(inst->getSrc(0)->asLabel());
-            inst->setSrc(nullptr, 0);
-            inst->setOptions(InstOpt_M0);
-            Changed = true;
+          // Adjust pred control to the new execution size and build the
+          // new predicate.
+          pCtrl = getPredCtrl(predSize, pCtrl, builder->predCtrlHasWidth());
+          newPred = builder->createPredicate(pred->getState(),
+                                             newDcl->getRegVar(), 0, pCtrl);
         }
+      }
+
+      // (!P) jmpi L
+      // becomes:
+      // P = P & MASK
+      // (!P.anyN) goto (N) L
+      inst->setOpcode(G4_goto);
+      inst->setExecSize(G4_ExecSize(predSize));
+      if (newPred)
+        inst->setPredicate(newPred);
+      inst->asCFInst()->setUip(inst->getSrc(0)->asLabel());
+      inst->setSrc(nullptr, 0);
+      inst->setOptions(InstOpt_M0);
+      Changed = true;
     }
-    return Changed;
+  }
+  return Changed;
 }
 
-FlowGraph::~FlowGraph()
-{
-    // even though G4_BBs are allocated in a mem pool and freed in one shot,
-    // we must call each BB's desstructor explicitly to free up the memory used
-    // by the STL objects(list, vector, etc.) in each BB
-    for (unsigned i = 0, size = (unsigned)BBAllocList.size(); i < size; i++)
-    {
-        G4_BB* bb = BBAllocList[i];
-        bb->~G4_BB();
-    }
-    BBAllocList.clear();
-    globalOpndHT.clearHashTable();
-    for (auto funcInfo : funcInfoTable)
-    {
-        funcInfo->~FuncInfo();
-    }
-    if (kernelInfo)
-    {
-        kernelInfo->~FuncInfo();
-    }
-    for (auto summary : localRASummaries)
-    {
-        summary->~PhyRegSummary();
-    }
-}
-
-KernelDebugInfo* G4_Kernel::getKernelDebugInfo()
-{
-    if (kernelDbgInfo == nullptr)
-    {
-        kernelDbgInfo = new(fg.mem)KernelDebugInfo();
-    }
-
-    return kernelDbgInfo;
-}
-
-G4_Kernel::~G4_Kernel()
-{
-    if (kernelDbgInfo)
-    {
-        kernelDbgInfo->~KernelDebugInfo();
-    }
-
-    if (gtPinInfo)
-    {
-        gtPinInfo->~gtPinData();
-    }
-
-    Declares.clear();
-}
-
+// Changes a predicated call to a unpredicated call like the following:
+//    BB:
+//      (p) call (execSize) ...
+//    NextBB:
 //
-// rename non-root declares to their root decl name to make
-// it easier to read IR dump
+// It is changed to
+//    BB:
+//      p1 = simdsize > execSize ? (p & ((1<<execSize) - 1)) : p
+//      (~p1) goto (simdsize) target_lbl
+//    newCallBB:
+//         call (execSize) ...
+//    newNextBB:
+//    NextBB:
+//  where target_lbl is newTargetBB.
 //
-void G4_Kernel::renameAliasDeclares()
-{
-#if _DEBUG
-    for (auto dcl : Declares)
-    {
-        if (dcl->getAliasDeclare())
-        {
-            uint32_t offset = 0;
-            G4_Declare* rootDcl = dcl->getRootDeclare(offset);
-            std::string newName(rootDcl->getName());
-            if (rootDcl->getElemType() != dcl->getElemType())
-            {
-                newName += "_";
-                newName += G4_Type_Table[dcl->getElemType()].str;
-            }
-            if (offset != 0)
-            {
-                newName += "_" + to_string(offset);
-            }
-            dcl->setName(fg.builder->getNameString(fg.mem, 64, newName.c_str()));
-        }
+bool FlowGraph::convertPredCall(
+    std::unordered_map<G4_Label *, G4_BB *> &aLabelMap) {
+  bool changed = false;
+  // Add BB0 and BB1 into the subroutine in which aAnchorBB is.
+  auto updateSubroutineTab = [&](G4_BB *aAnchorBB, G4_BB *BB0, G4_BB *BB1) {
+    for (auto &MI : subroutines) {
+      std::vector<G4_BB *> &bblists = MI.second;
+      auto BI = std::find(bblists.begin(), bblists.end(), aAnchorBB);
+      if (BI == bblists.end()) {
+        continue;
+      }
+      bblists.push_back(BB0);
+      bblists.push_back(BB1);
     }
-#endif
+  };
+
+  const G4_ExecSize SimdSize = pKernel->getSimdSize();
+  G4_Type PredTy = SimdSize > 16 ? Type_UD : Type_UW;
+  auto NextBI = BBs.begin();
+  for (auto BI = NextBI, BE = BBs.end(); BI != BE; BI = NextBI) {
+    ++NextBI;
+    G4_BB *BB = *BI;
+    if (BB->empty()) {
+      continue;
+    }
+    G4_BB *NextBB = (NextBI == BE ? nullptr : *NextBI);
+
+    G4_INST *Inst = BB->back();
+    G4_Predicate *Pred = Inst->getPredicate();
+    if (!(Pred && (Inst->isCall() || Inst->isFCall()))) {
+      continue;
+    }
+
+    const bool hasFallThru =
+        (NextBB && BB->Succs.size() >= 1 && BB->Succs.front() == NextBB);
+
+    G4_BB *newCallBB = createNewBBWithLabel("predCallWA");
+    insert(NextBI, newCallBB);
+    G4_Label *callBB_lbl = newCallBB->getLabel();
+    vASSERT(callBB_lbl);
+    aLabelMap.insert(std::make_pair(callBB_lbl, newCallBB));
+
+    G4_BB *targetBB = createNewBBWithLabel("predCallWA");
+    insert(NextBI, targetBB);
+    G4_Label *target_lbl = targetBB->getLabel();
+    aLabelMap.insert(std::make_pair(target_lbl, targetBB));
+
+    // relink call's succs
+    if (hasFallThru) {
+      removePredSuccEdges(BB, NextBB);
+    }
+    auto SI = BB->Succs.begin(), SE = BB->Succs.end();
+    while (SI != SE) {
+      G4_BB *Succ = *SI;
+      ++SI;
+      removePredSuccEdges(BB, Succ);
+      addPredSuccEdges(newCallBB, Succ, false);
+    }
+    addPredSuccEdges(BB, newCallBB, true);
+    addPredSuccEdges(BB, targetBB, false);
+    addPredSuccEdges(newCallBB, targetBB, true);
+    if (hasFallThru) {
+      addPredSuccEdges(targetBB, NextBB, true);
+    }
+
+    // delink call inst
+    BB->pop_back();
+
+    G4_Predicate *newPred;
+    const G4_ExecSize ExecSize = Inst->getExecSize();
+    if (SimdSize == ExecSize) {
+      // negate predicate
+      newPred = builder->createPredicate(
+          Pred->getState() == PredState_Plus ? PredState_Minus : PredState_Plus,
+          Pred->getBase()->asRegVar(), 0, Pred->getControl());
+    } else {
+      // Common dst and src0 operand for flag.
+      G4_Type oldPredTy = ExecSize > 16 ? Type_UD : Type_UW;
+      G4_Declare *newDcl = builder->createTempFlag(PredTy == Type_UD ? 2 : 1);
+      auto pDst = builder->createDst(newDcl->getRegVar(), 0, 0, 1, PredTy);
+      auto pSrc0 = builder->createSrc(Pred->getBase(), 0, 0,
+                                      builder->getRegionScalar(), oldPredTy);
+      auto pSrc1 = builder->createImm((1 << ExecSize) - 1, PredTy);
+      auto pInst =
+          builder->createBinOp(G4_and, g4::SIMD1, pDst, pSrc0, pSrc1,
+                               InstOpt_M0 | InstOpt_WriteEnable, false);
+      BB->push_back(pInst);
+
+      newPred = builder->createPredicate(
+          Pred->getState() == PredState_Plus ? PredState_Minus : PredState_Plus,
+          newDcl->getRegVar(), 0, Pred->getControl());
+    }
+
+    G4_INST *gotoInst = builder->createGoto(newPred, SimdSize, target_lbl,
+                                            InstOpt_NoOpt, false);
+    BB->push_back(gotoInst);
+
+    Inst->setPredicate(nullptr);
+    newCallBB->push_back(Inst);
+
+    updateSubroutineTab(BB, newCallBB, targetBB);
+    changed = true;
+  }
+  // if changed is true, it means goto has been added.
+  return changed;
 }
 
-void gtPinData::setGTPinInit(void* buffer)
-{
-    MUST_BE_TRUE(sizeof(gtpin::igc::igc_init_t) <= 200, "Check size of igc_init_t");
-    gtpin_init = (gtpin::igc::igc_init_t*)buffer;
-
-    if (gtpin_init->re_ra)
-        kernel.getOptions()->setOption(vISA_ReRAPostSchedule, true);
-    if (gtpin_init->grf_info)
-        kernel.getOptions()->setOption(vISA_GetFreeGRFInfo, true);
+void FlowGraph::print(std::ostream &OS) const {
+  const char *kname = nullptr;
+  if (getKernel()) {
+    kname = getKernel()->getName();
+  }
+  kname = kname ? kname : "unnamed";
+  OS << "\n\nCFG: " << kname
+     << (builder->getIsKernel() ? " [kernel]" : " [non-kernel function]")
+     << "\n\n";
+  for (auto BB : BBs) {
+    BB->print(OS);
+  }
 }
 
-template<typename T>
-void writeBuffer(std::vector<unsigned char>& buffer, unsigned int& bufferSize, const T* t, unsigned int numBytes)
-{
-    const unsigned char* data = (const unsigned char*)t;
-    for (unsigned int i = 0; i != numBytes; i++)
-    {
-        buffer.push_back(data[i]);
-    }
-    bufferSize += numBytes;
+void FlowGraph::dump() const { print(std::cerr); }
+
+FlowGraph::~FlowGraph() {
+  // even though G4_BBs are allocated in a mem pool and freed in one shot,
+  // we must call each BB's desstructor explicitly to free up the memory used
+  // by the STL objects(list, vector, etc.) in each BB
+  for (G4_BB *bb : BBAllocList) {
+    bb->~G4_BB();
+  }
+  BBAllocList.clear();
+  globalOpndHT.clearHashTable();
+  for (auto funcInfo : funcInfoTable) {
+    funcInfo->~FuncInfo();
+  }
+  if (kernelInfo) {
+    kernelInfo->~FuncInfo();
+  }
 }
 
-void* gtPinData::getGTPinInfoBuffer(unsigned int &bufferSize)
-{
-    gtpin::igc::igc_init_t t;
-    std::vector<unsigned char> buffer;
-    unsigned int numTokens = 0;
-    bufferSize = 0;
-
-    memset(&t, 0, sizeof(t));
-
-    t.version = gtpin::igc::GTPIN_IGC_INTERFACE_VERSION;
-    if (gtpin_init->grf_info)
-    {
-        t.grf_info = 1;
-        numTokens++;
-    }
-
-    if (gtpin_init->re_ra)
-        t.re_ra = 1;
-
-    if (gtpin_init->srcline_mapping && kernel.getOptions()->getOption(vISA_GenerateDebugInfo))
-        t.srcline_mapping = 1;
-
-    if (gtpin_init->scratch_area_size > 0)
-    {
-        t.scratch_area_size = gtpin_init->scratch_area_size;
-        numTokens++;
-    }
-
-    writeBuffer(buffer, bufferSize, &t, sizeof(t));
-    writeBuffer(buffer, bufferSize, &numTokens, sizeof(uint32_t));
-
-    if (t.grf_info)
-    {
-        // create token
-        void* rerabuffer = nullptr;
-        unsigned int rerasize = 0;
-
-        rerabuffer = getFreeGRFInfo(rerasize);
-
-        gtpin::igc::igc_token_header_t th;
-        th.token = gtpin::igc::GTPIN_IGC_TOKEN::GTPIN_IGC_TOKEN_GRF_INFO;
-        th.token_size = sizeof(gtpin::igc::igc_token_header_t) + rerasize;
-
-        // write token and data to buffer
-        writeBuffer(buffer, bufferSize, &th, sizeof(th));
-        writeBuffer(buffer, bufferSize, rerabuffer, rerasize);
-
-        free(rerabuffer);
-    }
-
-    if (t.scratch_area_size)
-    {
-        gtpin::igc::igc_token_scratch_area_info_t scratchSlotData;
-        scratchSlotData.scratch_area_size = t.scratch_area_size;
-        scratchSlotData.scratch_area_offset = nextScratchFree;
-
-        // gtpin scratch slots are beyond spill memory
-        scratchSlotData.token = gtpin::igc::GTPIN_IGC_TOKEN_SCRATCH_AREA_INFO;
-        scratchSlotData.token_size = sizeof(scratchSlotData);
-
-        writeBuffer(buffer, bufferSize, &scratchSlotData, sizeof(scratchSlotData));
-    }
-
-    void* gtpinBuffer = allocCodeBlock(bufferSize);
-
-    memcpy_s(gtpinBuffer, bufferSize, (const void*)(buffer.data()), bufferSize);
-
-    return gtpinBuffer;
+RelocationEntry &
+RelocationEntry::createRelocation(G4_Kernel &kernel, G4_INST &inst, int opndPos,
+                                  const std::string &symbolName,
+                                  RelocationType type) {
+  // Force NoCompact to the instructions having relocations so the relocation
+  // target offset RelocationEntry::getTargetOffset is correct
+  inst.setOptionOn(InstOpt_NoCompact);
+  kernel.getRelocationTable().emplace_back(
+      RelocationEntry(&inst, opndPos, type, symbolName));
+  auto &entry = kernel.getRelocationTable().back();
+  inst.addComment(std::string(entry.getTypeString()) + ": " + symbolName);
+  return entry;
 }
 
-void gtPinData::markInsts()
-{
-    // Take a snapshot of instructions in kernel.
-    for (auto bb : kernel.fg)
-    {
-        for (auto inst : *bb)
-        {
-            markedInsts.insert(inst);
-        }
-    }
+void RelocationEntry::doRelocation(const G4_Kernel &kernel, void *binary,
+                                   uint32_t binarySize) {
+  // FIXME: nothing to do here
+  // we have only dynamic relocations now, which cannot be resolved at
+  // compilation time
 }
 
-bool isMarked(G4_INST* inst, std::set<G4_INST*>& insts)
-{
-    if (insts.find(inst) == insts.end())
-    {
-        return false;
+uint32_t RelocationEntry::getTargetOffset(const IR_Builder &builder) const {
+  // Instructions must not be compacted so the offset below can be correct
+  vASSERT(inst->isNoCompactedInst());
+
+  switch (inst->opcode()) {
+  case G4_mov:
+  {
+    // When src0 type is 64 bits:
+    //   On Pre-Xe:
+    //     Src0.imm[63:0] mapped to Instruction [127:64]   // R_SYM_ADDR
+    //   On Xe+:
+    //     Src0.imm[31:0] mapped to Instruction [127:96]   // R_SYM_ADDR_32
+    //     Src0.imm[63:32] mapped to Instruction [95:64]   // R_SYM_ADDR_32_HI
+    //   Note that we cannot use "R_SYM_ADDR" relocation on XE+ imm64 since
+    //   the low32 and high32 bits of imm64 are flipped in the instruction
+    //   bit fields.
+    //
+    // When src0 type is 32 bits:
+    //   Src0.imm[31:0] mapped to instruction [127:96]
+    G4_Operand* target_operand = inst->getSrc(opndPos);
+    vASSERT(target_operand->isRelocImm());
+
+    if (target_operand->getTypeSize() == 8) {
+      if (relocType == RelocationType::R_SYM_ADDR) {
+        vASSERT(builder.getPlatform() < GENX_TGLLP);
+        return 8;
+      } else {
+        vASSERT(builder.getPlatform() >= GENX_TGLLP);
+        return relocType == RelocationType::R_SYM_ADDR_32_HI ?
+            8 : 12;
+      }
+    } else if (target_operand->getTypeSize() == 4) {
+      return 12;
     }
-    return true;
+    // Unreachable: mov with relocation must have 32b or 64b type
+    break;
+  }
+  case G4_add:
+    // add instruction cannot have 64-bit imm
+    vASSERT(relocType != R_SYM_ADDR && relocType != R_SYM_ADDR_32_HI);
+    vASSERT(opndPos == 1);
+    // Src1.imm[31:0] mapped to Instruction [127:96]
+    return 12;
+  case G4_mad:
+    vASSERT(relocType == R_SYM_ADDR_16);
+    // Src0.imm[15:0] mapped to Instruction [79:64]
+    // Src2.imm[15:0] mapped to Instruction [127:112]
+    if (opndPos == 1)
+      return 8;
+    else if (opndPos == 3)
+      return 14;
+    break;
+  case G4_send:
+  case G4_sendc:
+  case G4_sends:
+  case G4_sendsc:
+  case G4_sendg:
+  case G4_sendgc:
+  case G4_sendgx:
+  case G4_sendgxc:
+      vISA_ASSERT(relocType == R_SEND,
+          "Invalid relocation entry type for send instruction");
+      // R_SEND relocation symbol is send's instruction starting offset.
+      // This type of symbol is used to patch the imm descriptor contents,
+      // e.g. render target BTI
+      return 0;
+  default:
+    break;
+  }
+
+  vISA_ASSERT_UNREACHABLE("Invalid RelocationEntry");
+  return 0;
 }
 
-void gtPinData::removeUnmarkedInsts()
-{
-    if (!kernel.fg.getIsStackCallFunc() &&
-        !kernel.fg.getHasStackCalls())
-    {
-        // Marked instructions correspond to caller/callee save
-        // and FP/SP manipulation instructions.
-        return;
-    }
-
-    MUST_BE_TRUE(whichRAPass == ReRAPass, "Unexpectedly removing unmarked instructions in first RA pass");
-    // Instructions not seen in "marked" snapshot will be removed by this function.
-    for (auto bb : kernel.fg)
-    {
-        for (auto it = bb->begin(), itEnd = bb->end();
-            it != itEnd;)
-        {
-            auto inst = (*it);
-
-            if (markedInsts.find(inst) == markedInsts.end())
-            {
-                it = bb->erase(it);
-                continue;
-            }
-            it++;
-        }
-    }
+const char *RelocationEntry::getTypeString(RelocationType relocType) {
+  switch (relocType) {
+  case RelocationType::R_SYM_ADDR:
+    return "R_SYM_ADDR";
+  case RelocationType::R_SYM_ADDR_32:
+    return "R_SYM_ADDR_32";
+  case RelocationType::R_SYM_ADDR_32_HI:
+    return "R_SYM_ADDR_32_HI";
+  case RelocationType::R_PER_THREAD_PAYLOAD_OFFSET_32:
+    return "R_PER_THREAD_PAYLOAD_OFFSET_32";
+  case RelocationType::R_GLOBAL_IMM_32:
+    return "R_GLOBAL_IMM_32";
+  case RelocationType::R_SEND:
+    return "R_SEND";
+  case RelocationType::R_SYM_ADDR_16:
+    return "R_SYM_ADDR_16";
+  default:
+    vISA_ASSERT_UNREACHABLE("unhandled relocation type");
+    return "??";
+  }
 }
 
-unsigned int G4_Kernel::calleeSaveStart()
-{
-    return getCallerSaveLastGRF() + 1;
+void RelocationEntry::dump(std::ostream &os) const {
+  os << "Relocation entry: " << getTypeString(relocType) << "\n";
+  os << "\t";
+  inst->dump();
+  os << "  symbol = " << symName << "; src" << opndPos << "\n";
 }
 
-unsigned int G4_Kernel::getStackCallStartReg()
-{
-    // Last 3 GRFs to be used as scratch
-    unsigned int totalGRFs = getNumRegTotal();
-    unsigned int startReg = totalGRFs - getNumScratchRegs();
-    return startReg;
-}
-
-unsigned int G4_Kernel::getNumCalleeSaveRegs()
-{
-    unsigned int totalGRFs = getNumRegTotal();
-    return totalGRFs - calleeSaveStart() - getNumScratchRegs();
-}
-
-void RelocationEntry::doRelocation(const G4_Kernel& kernel, void* binary, uint32_t binarySize)
-{
-    // FIXME: nothing to do here
-    // we have only dynamic relocations now, which cannot be resolved at compilation time
-}
-
-void RelocationEntry::dump() const
-{
-    std::cerr << "Relocation entry: " << getTypeString() << "\n";
-    std::cerr << "\t";
-    inst->dump();
-    switch (relocType)
-    {
-        case RelocationType::R_NONE:
-            std::cerr << "R_NONE: symbol name = " << symName;
-            break;
-        case RelocationType::R_SYM_ADDR:
-            std::cerr << "R_SYM_ADDR: symbol name = " << symName;
-            break;
-        case RelocationType::R_SYM_ADDR_32:
-            std::cerr << "R_SYM_ADDR_32: symbol name = " << symName;
-            break;
-        case RelocationType::R_SYM_ADDR_32_HI:
-            std::cerr << "R_SYM_ADDR_32_HI: symbol name = " << symName;
-            break;
-    }
-    std::cerr << "\n";
-}
-
-//
-// perform relocation for every entry in the allocation table
-//
-void G4_Kernel::doRelocation(void* binary, uint32_t binarySize)
-{
-    for (auto&& entry : relocationTable)
-    {
-        entry.doRelocation(*this, binary, binarySize);
-    }
-}
-
-G4_INST* G4_Kernel::getFirstNonLabelInst() const
-{
-    for (auto I = fg.cbegin(), E = fg.cend(); I != E; ++I)
-    {
-        auto bb = *I;
-        G4_INST* firstInst = bb->getFirstInst();
-        if (firstInst)
-        {
-            return firstInst;
-        }
-    }
-    // empty kernel
-    return nullptr;
-}
-
-void SCCAnalysis::run()
-{
-    SCCNodes.resize(cfg.getNumBB());
-    for (auto I = cfg.cbegin(), E = cfg.cend(); I != E; ++I)
-    {
-        auto BB = *I;
-        if (!SCCNodes[BB->getId()])
-        {
-            findSCC(createSCCNode(BB));
-        }
-    }
-}
-
-void SCCAnalysis::findSCC(SCCNode* node)
-{
-    SCCStack.push(node);
-    for (auto succBB : node->bb->Succs)
-    {
-        if (succBB == node->bb)
-        {
-            // no self loop
-            continue;
-        }
-        else if (node->bb->isEndWithCall())
-        {
-            // ignore call edges and replace it with physical succ instead
-            succBB = node->bb->getPhysicalSucc();
-            if (!succBB)
-            {
-                continue;
-            }
-        }
-        else if (node->bb->getBBType() & G4_BB_RETURN_TYPE)
-        {
-            // stop at return BB
-            // ToDo: do we generate (P) ret?
-            continue;
-        }
-        SCCNode* succNode = SCCNodes[succBB->getId()];
-        if (!succNode)
-        {
-            succNode = createSCCNode(succBB);
-            findSCC(succNode);
-            node->lowLink = std::min(node->lowLink, succNode->lowLink);
-        }
-        else if (succNode->isOnStack)
-        {
-            node->lowLink = std::min(node->lowLink, succNode->index);
-        }
-    }
-
-    // root of SCC
-    if (node->lowLink == node->index)
-    {
-        SCC newSCC(node->bb);
-        SCCNode* bodyNode = nullptr;
-        do
-        {
-            bodyNode = SCCStack.top();
-            SCCStack.pop();
-            bodyNode->isOnStack = false;
-            newSCC.addBB(bodyNode->bb);
-        } while (bodyNode != node);
-        SCCs.push_back(newSCC);
-    }
-}
-
-void FuncInfo::dump() const
-{
-    std::cerr << "subroutine " << getId() << "(" << getInitBB()->front()->getLabelStr() << ")\n";
-    std::cerr << "\tentryBB=" << getInitBB()->getId() << ", exitBB=" << getExitBB()->getId() << "\n";
-    std::cerr << "\tCallees: ";
-    for (auto callee : callees)
-    {
-        std::cerr << callee->getId() << " ";
-    }
-    std::cerr << "\n\tBB list: ";
-    for (auto bb : BBList)
-    {
-        std::cerr << bb->getId() << " ";
-    }
-    std::cerr << "\n";
-}
-
-PostDom::PostDom(G4_Kernel& k) : kernel(k)
-{
-    auto numBBs = k.fg.size();
-    postDoms.resize(numBBs);
-    immPostDoms.resize(numBBs);
-}
-
-void PostDom::run()
-{
-    exitBB = nullptr;
-    for (auto bb_rit = kernel.fg.rbegin(); bb_rit != kernel.fg.rend(); bb_rit++)
-    {
-        auto bb = *bb_rit;
-        if (bb->size() > 0)
-        {
-            auto lastInst = bb->back();
-            if (lastInst->isEOT())
-            {
-                exitBB = bb;
-                break;
-            }
-        }
-    }
-
-    MUST_BE_TRUE(exitBB != nullptr, "Exit BB not found!");
-
-    postDoms[exitBB->getId()] = { exitBB };
-    std::unordered_set<G4_BB*> allBBs;
-    for (auto I = kernel.fg.cbegin(), E = kernel.fg.cend(); I != E; ++I)
-    {
-        auto bb = *I;
-        allBBs.insert(bb);
-    }
-
-    for (auto I = kernel.fg.cbegin(), E = kernel.fg.cend(); I != E; ++I)
-    {
-        auto bb = *I;
-        if (bb != exitBB)
-        {
-            postDoms[bb->getId()] = allBBs;
-        }
-    }
-
-    // Actual post dom computation
-    bool change = true;
-    while (change)
-    {
-        change = false;
-        for (auto I = kernel.fg.cbegin(), E = kernel.fg.cend(); I != E; ++I)
-        {
-            auto bb = *I;
-            if (bb == exitBB)
-                continue;
-
-            std::unordered_set<G4_BB*> tmp = { bb };
-            // Compute intersection of pdom of successors
-            std::unordered_map<G4_BB*, unsigned int> numInstances;
-            for (auto succs : bb->Succs)
-            {
-                auto& pdomSucc = postDoms[succs->getId()];
-                for (auto pdomSuccBB : pdomSucc)
-                {
-                    auto it = numInstances.find(pdomSuccBB);
-                    if (it == numInstances.end())
-                        numInstances.insert(std::make_pair(pdomSuccBB, 1));
-                    else
-                        it->second = it->second + 1;
-                }
-            }
-
-            // Common BBs appear in numInstances map with second value == bb->Succs count
-            for (auto commonBBs : numInstances)
-            {
-                if (commonBBs.second == bb->Succs.size())
-                    tmp.insert(commonBBs.first);
-            }
-
-            // Check if postDom set changed for bb in current iter
-            if (tmp.size() != postDoms[bb->getId()].size())
-            {
-                postDoms[bb->getId()] = tmp;
-                change = true;
-                continue;
-            }
-            else
-            {
-                auto& pdomBB = postDoms[bb->getId()];
-                for (auto tmpBB : tmp)
-                {
-                    if (pdomBB.find(tmpBB) == pdomBB.end())
-                    {
-                        postDoms[bb->getId()] = tmp;
-                        change = true;
-                        break;
-                    }
-                    if (change)
-                        break;
-                }
-            }
-        }
-    }
-
-    updateImmPostDom();
-}
-
-std::unordered_set<G4_BB*>& PostDom::getPostDom(G4_BB* bb)
-{
-    return postDoms[bb->getId()];
-}
-
-void PostDom::dumpImmDom()
-{
-    for (auto I = kernel.fg.cbegin(), E = kernel.fg.cend(); I != E; ++I)
-    {
-        auto bb = *I;
-        printf("BB%d - ", bb->getId());
-        auto& pdomBBs = immPostDoms[bb->getId()];
-        for (auto pdomBB : pdomBBs)
-        {
-            printf("BB%d", pdomBB->getId());
-            if (pdomBB->getLabel())
-            {
-                printf(" (%s)", pdomBB->getLabel()->getLabel());
-            }
-            printf(", ");
-        }
-        printf("\n");
-    }
-}
-
-std::vector<G4_BB*>& PostDom::getImmPostDom(G4_BB* bb)
-{
-    return immPostDoms[bb->getId()];
-}
-
-void PostDom::updateImmPostDom()
-{
-    // Update immPostDom vector with correct ordering
-    for (auto I = kernel.fg.cbegin(), E = kernel.fg.cend(); I != E; ++I)
-    {
-        auto bb = *I;
-        {
-            auto& postDomBBs = postDoms[bb->getId()];
-            auto& immPostDomBB = immPostDoms[bb->getId()];
-            immPostDomBB.resize(postDomBBs.size());
-            immPostDomBB[0] = bb;
-
-            for (auto pdomBB : postDomBBs)
-            {
-                if (pdomBB == bb)
-                    continue;
-
-                immPostDomBB[postDomBBs.size() - postDoms[pdomBB->getId()].size()] = pdomBB;
-            }
-        }
-    }
-}
-
-G4_BB* PostDom::getCommonImmDom(std::unordered_set<G4_BB*>& bbs)
-{
-    if (bbs.size() == 0)
-        return nullptr;
-
-    unsigned int maxId = (*bbs.begin())->getId();
-
-    auto commonImmDoms = getImmPostDom(*bbs.begin());
-    for (auto bb : bbs)
-    {
-        if (bb->getId() > maxId)
-            maxId = bb->getId();
-
-        auto& postDomBB = postDoms[bb->getId()];
-        for (unsigned int i = 0, size = commonImmDoms.size(); i != size; i++)
-        {
-            if (commonImmDoms[i])
-            {
-                if (postDomBB.find(commonImmDoms[i]) == postDomBB.end())
-                {
-                    commonImmDoms[i] = nullptr;
-                }
-            }
-        }
-    }
-
-    // Return first imm dom that is not a BB from bbs set
-    for (unsigned int i = 0, size = commonImmDoms.size(); i != size; i++)
-    {
-        if (commonImmDoms[i] &&
-            // Common imm pdom must be lexically last BB
-            commonImmDoms[i]->getId() >= maxId &&
-            ((commonImmDoms[i]->size() > 1 && commonImmDoms[i]->front()->isLabel()) ||
-            (commonImmDoms[i]->size() > 0 && !commonImmDoms[i]->front()->isLabel())))
-        {
-            return commonImmDoms[i];
-        }
-    }
-
-    return exitBB;
+void FuncInfo::dump(std::ostream &os) const {
+  os << "subroutine " << getId() << "("
+            << getInitBB()->front()->getLabelStr() << ")\n";
+  os << "\tentryBB=" << getInitBB()->getId()
+            << ", exitBB=" << getExitBB()->getId() << "\n";
+  os << "\tCallees: ";
+  for (auto callee : callees) {
+    os << callee->getId() << " ";
+  }
+  os << "\n\tBB list: ";
+  for (auto bb : BBList) {
+    os << bb->getId() << " ";
+  }
+  os << "\n";
 }

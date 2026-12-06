@@ -1,75 +1,56 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
-
-#include "../include/BiF_Definitions.cl"
+#include "../include/BiF_Definitions.h"
 #include "../../Headers/spirv.h"
-
-    #include "../ExternalLibraries/libclc/trig.cl"
-
+#include "../IMF/FP32/sinpi_s_la.h"
+#include "../IMF/FP32/sinpi_s_noLUT.h"
 
 #if defined(cl_khr_fp64)
-
-    #include "../ExternalLibraries/libclc/doubles.cl"
-
+#include "../IMF/FP64/sinpi_d_la.h"
 #endif // defined(cl_khr_fp64)
 
-INLINE float __builtin_spirv_OpenCL_sinpi_f32( float x )
-{
-    bool useNative = __FastRelaxedMath && (!__APIRS);
+INLINE float __attribute__((overloadable)) __spirv_ocl_sinpi(float x) {
+  bool useNative = BIF_FLAG_CTRL_GET(FastRelaxedMath) && (!BIF_FLAG_CTRL_GET(APIRS));
 
-    if(useNative)
-    {
-        return __builtin_spirv_OpenCL_sin_f32(x * M_PI_F);
+  float result;
+  if (useNative) {
+    result = __spirv_ocl_sin(x * M_PI_F);
+  } else {
+    if (BIF_FLAG_CTRL_GET(UseMathWithLUT)) {
+      result = __ocl_svml_sinpif(x);
+    } else {
+      result = __ocl_svml_sinpif_noLUT(x);
     }
-    else
-    {
-            return libclc_sinpi_f32(x);
-    }
+  }
+
+  // OpenCL C spec, 7.5.1. Additional Requirements Beyond C99 TC2, requires that:
+  //  - "sinpi(+-0) returns +-0",
+  //  - "sinpi(-n) returns -0 for negative integers n".
+  //  When the result is zero, ensure the sign matches the input.
+  result = (result == 0.0f) ? __builtin_copysignf(0.0f, x) : result;
+  return result;
 }
 
-GENERATE_VECTOR_FUNCTIONS_1ARG_LOOP( __builtin_spirv_OpenCL_sinpi, float, float, f32 )
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1ARG_LOOP(sinpi, float, float, f32)
 
 #if defined(cl_khr_fp64)
 
-INLINE double __builtin_spirv_OpenCL_sinpi_f64( double x )
-{
-        return libclc_sinpi_f64(x);
-}
+INLINE double __attribute__((overloadable)) __spirv_ocl_sinpi(double x) { return __ocl_svml_sinpi(x); }
 
-GENERATE_VECTOR_FUNCTIONS_1ARG_LOOP( __builtin_spirv_OpenCL_sinpi, double, double, f64 )
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1ARG_LOOP(sinpi, double, double, f64)
 
 #endif // defined(cl_khr_fp64)
 
 #if defined(cl_khr_fp16)
 
-INLINE half __builtin_spirv_OpenCL_sinpi_f16( half x )
-{
-    return __builtin_spirv_OpenCL_sinpi_f32((float)x);
-}
+INLINE half __attribute__((overloadable)) __spirv_ocl_sinpi(half x) { return __spirv_ocl_sinpi((float)x); }
 
-GENERATE_VECTOR_FUNCTIONS_1ARG_LOOP( __builtin_spirv_OpenCL_sinpi, half, half, f16 )
+GENERATE_SPIRV_OCL_VECTOR_FUNCTIONS_1ARG_LOOP(sinpi, half, half, f16)
 
 #endif // defined(cl_khr_fp16)

@@ -1,0 +1,17 @@
+#=========================== begin_copyright_notice ============================
+#
+# Copyright (C) 2026 Intel Corporation
+#
+# SPDX-License-Identifier: MIT
+#
+#============================ end_copyright_notice =============================
+
+REQUIRES: regkeys
+
+# RUN: env IGC_EnableVISANoSchedule=1 IGC_ForceOCLSIMDWidth=8 \
+# RUN: IGCOCLInterfaceTester regkey 2>&1 | FileCheck %s
+
+# Check each env-provided regkey independently so unrelated registry-persisted
+# keys interleaved in the override list don't break the match.
+# CHECK: EnableVISANoSchedule=1
+# CHECK: ForceOCLSIMDWidth=8

@@ -1,28 +1,11 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
 /*****************************************************************************\
 Abstract:  Provides all the registry reading/writing code for Intel
            registry keys.
@@ -33,27 +16,27 @@ Abstract:  Provides all the registry reading/writing code for Intel
 #if defined(_DEBUG) || defined(_INTERNAL)
 
 #if defined _WIN32
-# define OCLRT_REGKEY   "Software\\Intel\\IGFX\\OCL"
+#define OCLRT_REGKEY "Software\\Intel\\IGFX\\OCL"
 
 // Prevent windows.h from defining max macro; its definition conflicts with MathExtras.h's usage.
 #ifndef NOMINMAX
-# define NOMINMAX
+#define NOMINMAX
 #endif
-# include <windows.h>
+#include <windows.h>
 
-# include <windef.h>
-# include <stdio.h>
+#include <windef.h>
+#include <stdio.h>
 #else
-# include <string.h>
+#include <stdint.h>
+#include <string.h>
+#include <string>
 #endif
 
 #include <stdlib.h>
 
-//TO REMOVE
-typedef unsigned char byte;
-
-namespace llvm
-{
+namespace llvm {
+// TO REMOVE
+// typedef unsigned char byte;
 
 /*****************************************************************************\
                                     Windows
@@ -66,35 +49,24 @@ Description:  Reads and returns a DWORD value from the key path specified.
 
 \*****************************************************************************/
 #if defined _WIN32
-inline DWORD ReadRegistry( const char* pKeyName, const DWORD defaultValue )
-{
-    HKEY Key;
-    DWORD value = defaultValue;
-    DWORD success = ERROR_SUCCESS;
+inline DWORD ReadRegistry(const char *pKeyName, const DWORD defaultValue) {
+  HKEY Key;
+  DWORD value = defaultValue;
+  DWORD success = ERROR_SUCCESS;
 
-    success = RegOpenKeyExA( HKEY_LOCAL_MACHINE,
-                             OCLRT_REGKEY,
-                             0,
-                             KEY_READ,
-                             &Key );
+  success = RegOpenKeyExA(HKEY_LOCAL_MACHINE, OCLRT_REGKEY, 0, KEY_READ, &Key);
 
-    if( ERROR_SUCCESS == success )
-    {
-        DWORD regType;
-        DWORD size = sizeof( ULONG );
+  if (ERROR_SUCCESS == success) {
+    DWORD regType;
+    DWORD size = sizeof(ULONG);
 
-        success = RegQueryValueExA( Key,
-                                    pKeyName,
-                                    NULL,
-                                    &regType,
-                                    (byte*) &value,
-                                    &size );
+    success = RegQueryValueExA(Key, pKeyName, NULL, &regType, (unsigned char *)&value, &size);
 
-        // close key
-        RegCloseKey( Key );
-    }
+    // close key
+    RegCloseKey(Key);
+  }
 
-    return value;
+  return value;
 }
 
 #else
@@ -109,21 +81,20 @@ Description:  Reads and returns a uint32_t value from the environment variable
               supplied will be returned.
 
 \*****************************************************************************/
-inline uint32_t ReadRegistry( const char* pKeyName, const uint32_t defaultValue )
-{
+inline uint32_t ReadRegistry(const char *pKeyName, const uint32_t defaultValue) {
 #ifdef ANDROID
-    const char* envVal = getenv(pKeyName);
+  const char *envVal = getenv(pKeyName);
 #else
-    std::string pKey = "OCL_";
-    pKey += pKeyName;
-    const char* envVal = getenv(pKey.c_str());
+  std::string pKey = "OCL_";
+  pKey += pKeyName;
+  const char *envVal = getenv(pKey.c_str());
 #endif
-    uint32_t value = defaultValue;
+  uint32_t value = defaultValue;
 
-    if (envVal)
-        value = (uint32_t)atoi(envVal);
+  if (envVal)
+    value = (uint32_t)atoi(envVal);
 
-    return value;
+  return value;
 }
 #endif
 
@@ -143,38 +114,27 @@ Description:  Reads and returns a value from the key path specified.
               or NULL pointers were supplied.
 
 \*****************************************************************************/
-inline bool ReadRegistryBinary( const char* pKeyName, DWORD regType, void* &pData, DWORD* pDataSize )
-{
-    HKEY Key;
-    DWORD success = ERROR_SUCCESS;
+inline bool ReadRegistryBinary(const char *pKeyName, DWORD regType, void *&pData, DWORD *pDataSize) {
+  HKEY Key;
+  DWORD success = ERROR_SUCCESS;
 
-    if ( !pKeyName || !pData || !pDataSize )
-        return false;
+  if (!pKeyName || !pData || !pDataSize)
+    return false;
 
-    success = RegOpenKeyExA( HKEY_LOCAL_MACHINE,
-                             OCLRT_REGKEY,
-                             0,
-                             KEY_READ,
-                             &Key );
+  success = RegOpenKeyExA(HKEY_LOCAL_MACHINE, OCLRT_REGKEY, 0, KEY_READ, &Key);
 
-    if( ERROR_SUCCESS == success )
-    {
-        success = RegQueryValueExA( Key,
-                                    pKeyName,
-                                    NULL,
-                                    &regType,
-                                    (BYTE*)pData,
-                                    pDataSize );
+  if (ERROR_SUCCESS == success) {
+    success = RegQueryValueExA(Key, pKeyName, NULL, &regType, (BYTE *)pData, pDataSize);
 
-        // close key
-        RegCloseKey( Key );
+    // close key
+    RegCloseKey(Key);
 
-        // If supplied buffer was too small, it is now undefined and shouldn't be used
-        if ( ERROR_MORE_DATA == success )
-            return false;
-    }
+    // If supplied buffer was too small, it is now undefined and shouldn't be used
+    if (ERROR_MORE_DATA == success)
+      return false;
+  }
 
-    return true;  /* Also returns TRUE when key is not found */
+  return true; /* Also returns TRUE when key is not found */
 }
 
 #else
@@ -195,35 +155,30 @@ Description:  Reads and returns a value from the environment variable specified.
               use data stored in pData.
 
 \*****************************************************************************/
-inline bool ReadRegistryBinary( const char* pKeyName, uint32_t regType, void* &pData, uint32_t* pDataSize )
-{
-    bool rvalue = true;
+inline bool ReadRegistryBinary(const char *pKeyName, uint32_t regType, void *&pData, uint32_t *pDataSize) {
+  bool rvalue = true;
 
-    if (!pData || !pKeyName || !pDataSize)
-        return false;
+  if (!pData || !pKeyName || !pDataSize)
+    return false;
 
 #ifdef ANDROID
-    const char* envVal = getenv(pKeyName);
+  const char *envVal = getenv(pKeyName);
 #else
-    std::string pKey = "OCL_";
-    pKey += pKeyName;
-    const char* envVal = getenv(pKey.c_str());
+  std::string pKey = "OCL_";
+  pKey += pKeyName;
+  const char *envVal = getenv(pKey.c_str());
 #endif
 
-    if (envVal)
-    {
-        if (*pDataSize <= strlen((const char*)pData))
-        {
-            *pDataSize = 0;
-            rvalue = false;
-        }
-        else
-        {
-            strncpy((char*)pData, envVal, *pDataSize);
-        }
+  if (envVal) {
+    if (*pDataSize <= strlen((const char *)pData)) {
+      *pDataSize = 0;
+      rvalue = false;
+    } else {
+      strncpy((char *)pData, envVal, *pDataSize);
     }
+  }
 
-    return rvalue;  /* Also returns TRUE when variable is not found */
+  return rvalue; /* Also returns TRUE when variable is not found */
 }
 #endif
 
@@ -236,35 +191,24 @@ Description:  Writes a DWORD to the specified key path.  Returns "true" if
               successful and "false" if the key cannot be written.
 
 \*****************************************************************************/
-inline bool WriteRegistry( const char* pKeyName, const unsigned long value )
-{
-    HKEY Key;
+inline bool WriteRegistry(const char *pKeyName, const unsigned long value) {
+  HKEY Key;
 
-    if ( ERROR_SUCCESS == RegOpenKeyExA( HKEY_LOCAL_MACHINE,
-                                        OCLRT_REGKEY,
-                                        0,
-                                        KEY_WRITE,
-                                        &Key ) )
-    {
-        //ULONG data = 0;
-        DWORD size = sizeof( ULONG );
+  if (ERROR_SUCCESS == RegOpenKeyExA(HKEY_LOCAL_MACHINE, OCLRT_REGKEY, 0, KEY_WRITE, &Key)) {
+    // ULONG data = 0;
+    DWORD size = sizeof(ULONG);
 
-        RegSetValueExA( Key,
-                        pKeyName,
-                        0,
-                        REG_DWORD,
-                        (byte*) &value,
-                        size );
+    RegSetValueExA(Key, pKeyName, 0, REG_DWORD, (unsigned char *)&value, size);
 
-        RegCloseKey( Key );
+    RegCloseKey(Key);
 
-        return true;
-    }
+    return true;
+  }
 
-    return false;
+  return false;
 }
 #endif
 
-} // namespace OCLRT
+} // namespace llvm
 
 #endif

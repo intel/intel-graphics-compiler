@@ -1,27 +1,12 @@
+/*========================== begin_copyright_notice ============================
+
+Copyright (C) 2017-2021 Intel Corporation
+
+SPDX-License-Identifier: MIT
+
+============================= end_copyright_notice ===========================*/
+
 %{
-/*
-Copyright (c) 2017 Intel Corporation
-
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
-
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-*/
-
 /*
  * Contains the lexical specification for Intel Gen Assembly.
  *
@@ -32,6 +17,12 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  * *** It should build without warnings. ***
  *   => It's nice to strip end of line whitespace on the generated files.
  */
+#if defined(_MSC_VER)
+#pragma warning(default : 4505)
+#pragma warning(disable:4701)
+#else
+#pragma GCC diagnostic ignored "-Wmissing-declarations"
+#endif
 
 #include "Lexemes.hpp"
 
@@ -57,6 +48,16 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 %x SLASH_STAR
 %x STRING_DBL
 %x STRING_SNG
+
+DEC_DIGIT    [0-9]
+DEC_DIGITS   {DEC_DIGIT}+
+/* DEC_FRAC     ({DEC_DIGITS}\.{DEC_DIGITS}?)|({DEC_DIGITS}?\.{DEC_DIGITS}) */
+HEX_DIGIT    [0-9A-Fa-f]
+HEX_DIGITS   {HEX_DIGIT}+
+HEX_FRAC     ({HEX_DIGITS}\.{HEX_DIGITS}?)|({HEX_DIGITS}?\.{HEX_DIGITS})
+
+EXP_SUFFIX   [-+]?{DEC_DIGITS}
+
 %%
 
 <SLASH_STAR>"*/"      { inp_off += 2; BEGIN(INITIAL); }
@@ -112,20 +113,27 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 \^                    return iga::Lexeme::CIRC;
 \|                    return iga::Lexeme::PIPE;
 
-0[bB][01]+             return iga::Lexeme::INTLIT02; /* 0b1101 */
-[0-9]+                 return iga::Lexeme::INTLIT10; /* 13 */
-0[xX][0-9A-Fa-f]+      return iga::Lexeme::INTLIT16; /* 0x13 */
+{DEC_DIGITS}          return iga::Lexeme::INTLIT10; /* 13 */
+0[xX]{HEX_DIGITS}     return iga::Lexeme::INTLIT16; /* 0x13 */
+0[bB][01]+            return iga::Lexeme::INTLIT02; /* 0b1101 */
 
-[0-9]+\.[0-9]+([eE][-+]?[0-9]+)?  return iga::Lexeme::FLTLIT; /* 3.14 */
-[0-9]+[eE][-+]?[0-9]+  return iga::Lexeme::FLTLIT; /* 3e-9 */
+{DEC_DIGITS}\.{DEC_DIGITS}                      return iga::Lexeme::FLTLIT; /* 3.14 (cannot have .3 because that screws up (f0.0)) */
+{DEC_DIGITS}(\.{DEC_DIGITS})?[eE]{EXP_SUFFIX}   return iga::Lexeme::FLTLIT; /* 3e-9/3.14e9*/
+0[xX]({HEX_FRAC}|{HEX_DIGITS})[pP]{EXP_SUFFIX}  return iga::Lexeme::FLTLIT; /* 0x1.2p3/0x.2p3/0x1.p3/ */
+[_a-zA-Z][_a-zA-Z0-9]*                          return iga::Lexeme::IDENT;
 
-[_a-zA-Z][_a-zA-Z0-9]*  return iga::Lexeme::IDENT;
-[0-9]+[_a-zA-Z]+[_a-zA-Z0-9]     return iga::Lexeme::IDENT; /* enables identifier such as "128x16"; not we treat 0x13 as a hex int */
+%{
+/*
+ * enables identifier such as "128x16"; this pattern requires a non-zero
+ * initial character so that 0x13 will be scanned as a hex int
+ */
+%}
+[1-9][0-9]*x[0-9]+     return iga::Lexeme::IDENT;
 
 
 \n                     return iga::Lexeme::NEWLINE; /* newlines are explicitly represented */
-[ \t\r]+               { inp_off += (unsigned int)yyget_leng(yyscanner); } /* whitespace */;
-"//"[^\n]*             { inp_off += (unsigned int)yyget_leng(yyscanner); } /* EOL comment ?*/
+[ \t\r]+               {inp_off += (unsigned int)yyget_leng(yyscanner);} /* whitespace */;
+"//"[^\n]*             {inp_off += (unsigned int)yyget_leng(yyscanner);} /* EOL comment ?*/
 
 .                    return iga::Lexeme::LEXICAL_ERROR;
 <<EOF>>              return iga::Lexeme::END_OF_FILE;

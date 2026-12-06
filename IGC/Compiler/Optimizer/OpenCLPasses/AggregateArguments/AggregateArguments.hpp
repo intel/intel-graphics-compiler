@@ -1,28 +1,11 @@
-/*===================== begin_copyright_notice ==================================
+/*========================== begin_copyright_notice ============================
 
-Copyright (c) 2017 Intel Corporation
+Copyright (C) 2017-2021 Intel Corporation
 
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
+SPDX-License-Identifier: MIT
 
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
+============================= end_copyright_notice ===========================*/
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
-======================= end_copyright_notice ==================================*/
 #pragma once
 
 #include "AdaptorCommon/ImplicitArgs.hpp"
@@ -31,78 +14,126 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/Pass.h>
 #include <llvm/IR/DataLayout.h>
-#include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include <llvmWrapper/IR/IRBuilder.h>
 
-namespace IGC
-{
-    class AggregateArgumentsAnalysis : public llvm::FunctionPass
-    {
-    public:
+namespace IGC {
+// Shared implementation. Holds the logic and is used by both the legacy and the
+// new-pass-manager wrappers below; it is not itself an llvm::Pass.
+class AggregateArgumentsAnalysis {
+public:
+  AggregateArgumentsAnalysis() {}
 
-        // Pass identification, replacement for typeid
-        static char ID;
+  static llvm::StringRef getPassName() { return "AggregateArgumentsAnalysis"; }
 
-        AggregateArgumentsAnalysis();
+  bool run(llvm::Module &M, IGCMD::MetaDataUtils *pMdUtils, IGC::CodeGenContext *pCtx);
 
-        ~AggregateArgumentsAnalysis() {}
+private:
+  void addImplictArgs(llvm::Type *type, uint64_t baseAllocaOffset);
 
-        virtual llvm::StringRef getPassName() const override
-        {
-            return "AggregateArgumentsAnalysis";
-        }
+private:
+  const llvm::DataLayout *m_pDL{};
+  ImplicitArg::StructArgList m_argList;
+  IGCMD::MetaDataUtils *m_pMdUtils = nullptr;
+};
 
-        virtual void getAnalysisUsage(llvm::AnalysisUsage& AU) const override
-        {
-            AU.setPreservesCFG();
-            AU.addRequired<MetaDataUtilsWrapper>();
-        }
+// Legacy Pass Manager wrapper.
+class AggregateArgumentsAnalysisLPM : public llvm::ModulePass {
+public:
+  static char ID;
 
-        virtual bool runOnFunction(llvm::Function& F) override;
+  AggregateArgumentsAnalysisLPM();
+  ~AggregateArgumentsAnalysisLPM() {}
 
-    private:
-        void addImplictArgs(llvm::Type* type, uint64_t baseAllocaOffset);
+  virtual llvm::StringRef getPassName() const override { return AggregateArgumentsAnalysis::getPassName(); }
 
-    private:
-        const llvm::DataLayout* m_pDL;
-        ImplicitArg::StructArgList m_argList;
+  virtual void getAnalysisUsage(llvm::AnalysisUsage &AU) const override {
+    AU.setPreservesCFG();
+    AU.addRequired<MetaDataUtilsWrapper>();
+    AU.addRequired<CodeGenContextWrapper>();
+  }
 
-    };
+  virtual bool runOnModule(llvm::Module &M) override {
+    return AggregateArgumentsAnalysis().run(M, getAnalysis<MetaDataUtilsWrapper>().getMetaDataUtils(),
+                                            getAnalysis<CodeGenContextWrapper>().getCodeGenContext());
+  }
+};
 
-    class ResolveAggregateArguments : public llvm::FunctionPass
-    {
-    public:
+#if LLVM_VERSION_MAJOR >= 16
+// New Pass Manager wrapper. name() returns the legacy pass argument so that
+// PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
+class AggregateArgumentsAnalysisNPM : public llvm::PassInfoMixin<AggregateArgumentsAnalysisNPM> {
+public:
+  llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
+  static llvm::StringRef name() { return "igc-agg-arg-analysis"; }
+  static bool isRequired() { return true; }
+};
+#endif // LLVM_VERSION_MAJOR >= 16
 
-        // Pass identification, replacement for typeid
-        static char ID;
+// Replaces uses of struct value val whose copy is in memory at basePtr of type baseTy: an extractvalue
+// of a scalar member becomes a load of that member, other uses get the whole value assembled from
+// member loads. Shared utility, also used by PullKernelArguments.
+void replaceStructValueUses(llvm::Value *val, llvm::Value *basePtr, llvm::Type *baseTy, llvm::Align baseAlign,
+                            IGCLLVM::IRBuilder<> &entryBuilder, bool invariantLoads = false);
 
-        ResolveAggregateArguments();
+// Shared implementation. Holds the logic and is used by both the legacy and the
+// new-pass-manager wrappers below; it is not itself an llvm::Pass.
+class ResolveAggregateArguments {
+public:
+  ResolveAggregateArguments() {}
 
-        ~ResolveAggregateArguments() {}
+  static llvm::StringRef getPassName() { return "ResolveAggregateArguments"; }
 
-        virtual llvm::StringRef getPassName() const override
-        {
-            return "ResolveAggregateArguments";
-        }
+  bool runOnFunction(llvm::Function &F, IGCMD::MetaDataUtils *pMdUtils, IGC::ModuleMetaData *pModMD);
 
-        virtual void getAnalysisUsage(llvm::AnalysisUsage& AU) const override
-        {
-            AU.setPreservesCFG();
-            AU.addRequired<MetaDataUtilsWrapper>();
-            AU.addRequired<CodeGenContextWrapper>();
-        }
+private:
+  void storeArgument(const llvm::Argument *, llvm::AllocaInst *base, IGCLLVM::IRBuilder<> &irBuilder);
 
-        virtual bool runOnFunction(llvm::Function& F) override;
+  void getImplicitArg(unsigned int explicitArgNo, unsigned int &startArgNo, unsigned int &endArgNo);
 
-    private:
-        void storeArgument(const llvm::Argument*, llvm::AllocaInst* base, llvm::IRBuilder<>& irBuilder);
+protected:
+  llvm::Function *m_pFunction = nullptr;
 
-        void getImplicitArg(unsigned int explicitArgNo, unsigned int& startArgNo, unsigned int& endArgNo);
+  ImplicitArgs m_implicitArgs;
+};
 
-    protected:
-        llvm::Function* m_pFunction;
+// Legacy Pass Manager wrapper.
+class ResolveAggregateArgumentsLPM : public llvm::FunctionPass {
+public:
+  static char ID;
 
-        ImplicitArgs m_implicitArgs;
-    };
+  ResolveAggregateArgumentsLPM();
+  ~ResolveAggregateArgumentsLPM() {}
+
+  virtual llvm::StringRef getPassName() const override { return ResolveAggregateArguments::getPassName(); }
+
+  virtual void getAnalysisUsage(llvm::AnalysisUsage &AU) const override {
+    AU.setPreservesCFG();
+    AU.addRequired<MetaDataUtilsWrapper>();
+    AU.addRequired<CodeGenContextWrapper>();
+  }
+
+  virtual bool runOnFunction(llvm::Function &F) override {
+    return m_impl.runOnFunction(F, getAnalysis<MetaDataUtilsWrapper>().getMetaDataUtils(),
+                                getAnalysis<MetaDataUtilsWrapper>().getModuleMetaData());
+  }
+
+private:
+  ResolveAggregateArguments m_impl;
+};
+
+#if LLVM_VERSION_MAJOR >= 16
+// New Pass Manager wrapper. Modeled as a module pass that loops over the defined
+// functions (the seeded MetaDataUtilsAnalysis is module-level; IGC passes never use
+// skipFunction). name() returns the legacy pass argument so PrintBefore/PrintAfter
+// matches under the new pass manager.
+class ResolveAggregateArgumentsNPM : public llvm::PassInfoMixin<ResolveAggregateArgumentsNPM> {
+public:
+  llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
+  static llvm::StringRef name() { return "igc-agg-arg"; }
+  static bool isRequired() { return true; }
+};
+#endif // LLVM_VERSION_MAJOR >= 16
 
 } // namespace IGC
