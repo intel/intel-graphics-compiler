@@ -1356,13 +1356,30 @@ SBFootprint *G4_BB_SB::getFootprintForGRF(G4_Operand *opnd,
     }
 
     // The bdpas scale operands (src3/src4) occupy only part of a GRF, but HW
-    // reads them as whole GRFs: a write to other bytes of the same GRF that is
-    // still in flight when the bdpas reads its scales corrupts them, e.g.
-    //   mov (16|M0) r4.48<1>:b r6.3<4;1,0>:b
-    //   bdpas.8x8 (16|M0) r26:f r18:f r246:hf8 r48.0:hf8 r4.0:ub r15.0:ub
-    // Track dependences on them at GRF granularity.
-    if (inst->opcode() == G4_bdpas &&
+    // reads them as whole GRFs into the read suppression buffer, and a later
+    // bdpas reading the same GRF reuses the buffered value instead of reading
+    // the GRF again, e.g.
+    //   W: mov (8|M0) r55.40<1>:ub r43.0<1;1,0>:ub
+    //      ...
+    //   M: bdpas.8x8 (16|M0) r27:bf null:bf r15:hf8 r51.0:hf8 r26.0:ub r55.8:ub
+    //      ...
+    //   R: bdpas.8x8 (16|M0) r43:bf null:bf r15:hf8 r51.0:hf8 r26.0:ub r55.40:ub
+    // M reads other bytes of r55 than W writes, so with byte granularity it
+    // does not wait for W. If M reads r55 before W completes, R, which does
+    // depend on W, gets the stale r55 from the read suppression buffer.
+    // Track dependences on them at GRF granularity so M waits for W.
+    if (builder.hasDPASGRFReadSuppression() && inst->opcode() == G4_bdpas &&
         (opnd_num == Opnd_src3 || opnd_num == Opnd_src4)) {
+      mustBeWholeGRF = true;
+    }
+
+    // DPAS src2 is subject to the same read suppression: each row is at most 32
+    // bytes, for smaller types, it would be less than 32 bytes. At the same
+    // time, with an odd repeat count (e.g. 8x1) src2 occupies only part of its
+    // last GRF, and dpas src2 may also start at a half-GRF offset. Track it at
+    // GRF granularity as well.
+    if (builder.hasDPASGRFReadSuppression() && inst->isDpas() &&
+        opnd_num == Opnd_src2) {
       mustBeWholeGRF = true;
     }
     break;

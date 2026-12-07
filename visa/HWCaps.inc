@@ -802,6 +802,10 @@ bool hasDPASSrc2ReadSuppressionDepIssue() const {
   return getPlatform() == Xe_PVC;
 }
 
+// DPAS read suppression buffers whole GRFs of src2 and the bdpas scale
+// operands, so SWSB must track the dependences on them at GRF granularity.
+bool hasDPASGRFReadSuppression() const { return getPlatform() >= Xe3P_CRI; }
+
 bool hasIntraReadSuppressionIssue() const {
   return (VISA_WA_CHECK(getPWaTable(), Wa_14018126777));
 }
