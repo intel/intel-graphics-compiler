@@ -360,16 +360,21 @@ void vISAVerifier::verifyVariableDecl(unsigned declID) {
     break; // Prevent gcc warning
   }
 
+  // Auto GRF selection can grow the GRF file up to the largest selectable mode.
+  const G4_Kernel &kernel = irBuilder->kernel;
+  const bool autoGRF = kernel.useAutoGRFSelection();
+  const unsigned maxNumGRF =
+      autoGRF ? kernel.grfMode.getMaxGRF() : kernel.getNumRegTotal();
+  const unsigned maxGRFBytes = maxNumGRF * kernel.getGRFSize();
   REPORT_HEADER(options,
-                !var->dcl->getAddressed() ||
-                    var->getSize() < irBuilder->kernel.getNumRegTotal() *
-                                         irBuilder->kernel.getGRFSize(),
-                "V%d (size = %d bytes) is indirectly addressed and spans "
-                "complete GRF file of %d GRFs. This cannot be allocated by "
+                !var->dcl->getAddressed() || var->getSize() < maxGRFBytes,
+                "V%d (size = %d bytes) is indirectly addressed and does not "
+                "fit in the %s%u GRFs (%u bytes). This cannot be allocated by "
                 "RA.",
                 declID + numPreDefinedVars, var->getSize(),
-                irBuilder->kernel.getNumRegTotal() *
-                    irBuilder->kernel.getGRFSize());
+                autoGRF ? "largest GRF file selectable by auto GRF selection, "
+                        : "GRF file of ",
+                maxNumGRF, maxGRFBytes);
   REPORT_HEADER(options,
                 var->num_elements != 0 &&
                     var->num_elements <= irBuilder->getMaxVariableSize(),
