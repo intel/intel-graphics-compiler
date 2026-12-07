@@ -259,6 +259,29 @@ public:
     return configs[currentMode].numThreads;
   }
 
+  // Get the largest GRF available for VRT that keeps the same threads/EU as
+  // the smallest VRT config holding numGRF registers. Returns numGRF if no
+  // such config exists.
+  unsigned getMaxGRFWithSameThreads(unsigned numGRF) const {
+    unsigned threads = 0;
+    unsigned maxGRF = numGRF;
+    for (const auto &c : configs) {
+      if (!c.VRTEnable || c.numGRF > upperBoundGRF)
+        continue;
+      if (threads == 0) {
+        if (c.numGRF >= numGRF) {
+          threads = c.numThreads;
+          maxGRF = c.numGRF;
+        }
+      } else if (c.numThreads == threads) {
+        maxGRF = c.numGRF;
+      } else {
+        break;
+      }
+    }
+    return maxGRF;
+  }
+
   // Get the next smaller GRF available
   unsigned getSmallerGRF() const {
     for (auto i = static_cast<int>(currentMode) - 1; i >= 0 ; --i) {

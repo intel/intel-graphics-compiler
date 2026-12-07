@@ -34,6 +34,9 @@ static const unsigned LARGE_BLOCK_SIZE_RPE = 32000;
 static const unsigned PRESSURE_REDUCTION_MIN_BENEFIT = 5; // percentage
 static const unsigned PRESSURE_REDUCTION_THRESHOLD = 110;
 static const unsigned PRESSURE_LATENCY_HIDING_THRESHOLD = 104;
+// Headroom below the GRF cap for latency hiding in small GRF configs, as RA
+// may need more registers than the pre-RA pressure estimate.
+static const unsigned PRESSURE_LATENCY_HIDING_SMALL_GRF_RESERVE = 8;
 static const unsigned PRESSURE_HIGH_THRESHOLD = 128;
 static const unsigned PRESSURE_REDUCTION_THRESHOLD_SIMD32 = 120;
 
@@ -604,7 +607,22 @@ static unsigned getLatencyHidingThreshold(G4_Kernel &kernel, unsigned NumGrfs) {
   if (RPThreshold == 0) {
     RPThreshold = PRESSURE_LATENCY_HIDING_THRESHOLD;
   }
-  return unsigned(RPThreshold * (std::max(NumGrfs, 128u) - 32u) / 96u);
+  unsigned Threshold =
+      unsigned(RPThreshold * (std::max(NumGrfs, 128u) - 32u) / 96u);
+  // The formula above is tuned for 128+ GRF. For smaller GRF configs (Xe3+
+  // VRT) it would accept latency schedules whose pressure exceeds the
+  // register file and force a GRF bump up that loses threads/EU. Cap the
+  // threshold at the largest GRF config that keeps the same occupancy (or at
+  // NumGrfs when the GRF count is fixed), minus some headroom for RA.
+  if (NumGrfs < 128) {
+    unsigned Cap = kernel.useAutoGRFSelection()
+                       ? kernel.grfMode.getMaxGRFWithSameThreads(NumGrfs)
+                       : NumGrfs;
+    if (Cap > PRESSURE_LATENCY_HIDING_SMALL_GRF_RESERVE)
+      Cap -= PRESSURE_LATENCY_HIDING_SMALL_GRF_RESERVE;
+    Threshold = std::min(Threshold, Cap);
+  }
+  return Threshold;
 }
 
 // Count high-latency send instructions in a BB (sampler reads for now).
