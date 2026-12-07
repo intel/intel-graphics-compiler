@@ -8752,14 +8752,26 @@ void SWSB::addGlobalDependence(unsigned globalSendNum,
     //    the order of the operands are scanned is not an issue anymore.
     //    i.e explicit RAW and WAW can cover all other dependences.
     // Only S0 and GRF regsiters can introduce global SBID dependence
-    std::vector<SBNode *> liveDPASNodes; // Record live in dpas nodes
+    // Live-in dpas must finish before ARF access, even without GRF overlap.
+    // One entry per dpas: checkAndRemoveDpasNode erases only one.
+    std::vector<SBNode *> liveDPASNodes;
+    for (unsigned GlobalID : sb_bb->send_live_in.dst) {
+      SBNode *Node = globalDstSBSendNodes[GlobalID].front()->node;
+      if (Node->getLastInstruction()->isDpas())
+        liveDPASNodes.push_back(Node);
+    }
+    for (unsigned GlobalID : sb_bb->send_live_in.src) {
+      if (sb_bb->send_live_in.dst.test(GlobalID))
+        continue;
+      SBNode *Node = globalSrcSBSendNodes[GlobalID].front()->node;
+      if (Node->getLastInstruction()->isDpas())
+        liveDPASNodes.push_back(Node);
+    }
+
     LiveGRFBuckets send_use_kills(globalRegisterNum);
     for (unsigned i : send_kill.dst) {
       for (SBBucketNode *sBucketNode : globalDstSBSendNodes[i]) {
         SBNode *sNode = sBucketNode->node;
-        if (sNode->getLastInstruction()->isDpas()) {
-          liveDPASNodes.push_back(sNode);
-        }
         sb_bb->getLiveBucketsFromFootprint(sNode->getFirstFootprint(Opnd_dst),
                                            sBucketNode, &send_use_kills);
         sNode->setInstKilled(false);
@@ -8770,9 +8782,6 @@ void SWSB::addGlobalDependence(unsigned globalSendNum,
     for (unsigned i : send_kill.src) {
       for (SBBucketNode *sBucketNode : globalSrcSBSendNodes[i]) {
         SBNode *sNode = sBucketNode->node;
-        if (sNode->getLastInstruction()->isDpas()) {
-          liveDPASNodes.push_back(sNode);
-        }
         sb_bb->getLiveBucketsFromFootprint(
             sNode->getFirstFootprint(sBucketNode->opndNum), sBucketNode,
             &send_use_kills);
