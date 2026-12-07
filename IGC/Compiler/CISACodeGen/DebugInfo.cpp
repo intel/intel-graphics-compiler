@@ -295,7 +295,8 @@ void DebugInfoPass::EmitDebugInfo(bool finalize, const IGC::VISADebugInfo &VisaD
 
 // Detect instructions with an address class pattern. Then remove all opcodes of this pattern from
 // this instruction's last operand (metadata of DIExpression).
-// Pattern: !DIExpression(DW_OP_constu, 4, DW_OP_swap, DW_OP_xderef)
+// Pattern: !DIExpression(DW_OP_constu, 4, DW_OP_swap, DW_OP_xderef). LLVM folds its
+// DW_OP_constu 0 into DW_OP_lit0 when it salvages debug info, so DW_OP_lit0 is matched too.
 void DebugInfoData::extractAddressClass(llvm::Function &F) {
   DIBuilder di(*F.getParent());
 
@@ -303,7 +304,7 @@ void DebugInfoData::extractAddressClass(llvm::Function &F) {
     const DIExpression *DIExpr = DI->getExpression();
     llvm::SmallVector<uint64_t, 5> newElements;
     for (auto I = DIExpr->expr_op_begin(), E = DIExpr->expr_op_end(); I != E; ++I) {
-      if (I->getOp() == dwarf::DW_OP_constu) {
+      if (I->getOp() == dwarf::DW_OP_constu || I->getOp() == dwarf::DW_OP_lit0) {
         auto patternI = I;
         if (++patternI != E && patternI->getOp() == dwarf::DW_OP_swap && ++patternI != E &&
             patternI->getOp() == dwarf::DW_OP_xderef) {
