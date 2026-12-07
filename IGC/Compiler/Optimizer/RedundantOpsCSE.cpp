@@ -103,16 +103,29 @@ bool RedundantOpsCSEPass::processRedundantOpsInBB(BasicBlock &BB) {
 
   unsigned MaxDist = IGC_GET_FLAG_VALUE(RedundantOpsIntraBBMaxDist);
 
+  // Distance guard: skip CSE if the two instructions are too far apart
+  // within the BB.  Merging distant identical operations extends the
+  // result's live range, which increases register pressure and can cause
+  // spilling in high-pressure shaders.  MaxDist=0 means unlimited.
+  // InstIndex grows along InstList, so the window start only moves forward.
+  size_t WindowStart = 0;
+
   // For each call, check if there's an earlier equivalent call
   for (size_t i = 1; i < InstList.size(); ++i) {
     Instruction *CurrentInst = InstList[i];
+
+    if (MaxDist > 0) {
+      unsigned CurIdx = InstIndex[CurrentInst];
+      while (CurIdx - InstIndex[InstList[WindowStart]] > MaxDist)
+        ++WindowStart;
+    }
 
     // Skip if already marked for removal
     if (RemoveSet.count(CurrentInst))
       continue;
 
     // Look for an earlier call with the same arguments
-    for (size_t j = 0; j < i; ++j) {
+    for (size_t j = WindowStart; j < i; ++j) {
       Instruction *EarlierInst = InstList[j];
 
       // Skip if already marked for removal
@@ -120,16 +133,6 @@ bool RedundantOpsCSEPass::processRedundantOpsInBB(BasicBlock &BB) {
         continue;
 
       if (CurrentInst->isIdenticalTo(EarlierInst)) {
-        // Distance guard: skip CSE if the two instructions are too far apart
-        // within the BB.  Merging distant identical operations extends the
-        // result's live range, which increases register pressure and can cause
-        // spilling in high-pressure shaders.  MaxDist=0 means unlimited.
-        if (MaxDist > 0) {
-          unsigned Dist = InstIndex[CurrentInst] - InstIndex[EarlierInst];
-          if (Dist > MaxDist)
-            continue;
-        }
-
         // Save the redundant instruction for removal
         RemoveSet.insert(CurrentInst);
         // Replace all uses of the current instruction with the earlier one
@@ -179,8 +182,22 @@ bool RedundantOpsCSEPass::processRedundantOpsAcrossBBs(ReversePostOrderTraversal
 
   SmallSetVector<Instruction *, 16> RemoveSet;
 
+  // Distance guard: skip CSE if the two instructions are too far apart
+  // in program order.  Merging distant identical operations extends the
+  // result's live range, which increases register pressure and can cause
+  // spilling in high-pressure SIMD32 compute shaders.
+  // MaxDist=0 means unlimited (reproduces original behavior for testing).
+  // InstIndex grows along AllInsts, so the window start only moves forward.
+  size_t WindowStart = 0;
+
   for (size_t i = 1; i < AllInsts.size(); ++i) {
     Instruction *CurrentInst = AllInsts[i];
+
+    if (MaxDist > 0) {
+      unsigned CurIdx = InstIndex[CurrentInst];
+      while (CurIdx - InstIndex[AllInsts[WindowStart]] > MaxDist)
+        ++WindowStart;
+    }
 
     // In invariant-only mode, skip instructions with non-invariant operands.
     if (!hasAllInvariantOperands(CurrentInst))
@@ -190,7 +207,7 @@ bool RedundantOpsCSEPass::processRedundantOpsAcrossBBs(ReversePostOrderTraversal
     if (RemoveSet.count(CurrentInst))
       continue;
 
-    for (size_t j = 0; j < i; ++j) {
+    for (size_t j = WindowStart; j < i; ++j) {
       Instruction *EarlierInst = AllInsts[j];
 
       // Skip if already marked for removal
@@ -200,17 +217,6 @@ bool RedundantOpsCSEPass::processRedundantOpsAcrossBBs(ReversePostOrderTraversal
       // Same BB case is already handled by ProcessRedundantOpsInBB
       if (EarlierInst->getParent() == CurrentInst->getParent())
         continue;
-
-      // Distance guard: skip CSE if the two instructions are too far apart
-      // in program order.  Merging distant identical operations extends the
-      // result's live range, which increases register pressure and can cause
-      // spilling in high-pressure SIMD32 compute shaders.
-      // MaxDist=0 means unlimited (reproduces original behavior for testing).
-      if (MaxDist > 0) {
-        unsigned Dist = InstIndex[CurrentInst] - InstIndex[EarlierInst];
-        if (Dist > MaxDist)
-          continue;
-      }
 
       if (CurrentInst->isIdenticalTo(EarlierInst) && DT.dominates(EarlierInst, CurrentInst)) {
         CurrentInst->replaceAllUsesWith(EarlierInst);
