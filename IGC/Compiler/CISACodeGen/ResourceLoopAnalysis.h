@@ -103,6 +103,12 @@ private:
 // unprofitable.
 constexpr const char *ResourceLoopPreparedRunMD = "igc.resource.loop.prepared";
 
+// Metadata ResourceLoopDecodeSink puts on the last send of a loop when it splits a run of exactly one send more than
+// MaxFuseResourceLoopSize into a loop of one send less than the maximum and a loop of two. ResourceLoopAnalysis does
+// not add the next send to a loop that ends in such a send. Without the split a run of four would be a loop of three
+// and a loop of one: the same number of loops as two loops of two, with more results live at once.
+constexpr const char *ResourceLoopRunEndMD = "igc.resource.loop.run.end";
+
 llvm::FunctionPass *createResourceLoopAnalysisPass();
 
 // Moves the dependent "decode" code of a lane-varying send (unpack, convert, scale) below the last send of

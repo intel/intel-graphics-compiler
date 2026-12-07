@@ -13,7 +13,7 @@
 ; REQUIRES: regkeys, shader-types
 ; UNSUPPORTED: llvm-17-plus
 
-; RUN: igc_opt --typed-pointers -platformPtl -simd-mode 16 -inputcs -regkey MaxFuseResourceLoopSize=3 --resource-loop-decode-sink -S %s 2>&1 | FileCheck %s
+; RUN: igc_opt --typed-pointers -platformPtl -simd-mode 16 -inputcs -regkey MaxFuseResourceLoopSize=3,HoistResourceLoopSends=0 --resource-loop-decode-sink -S %s 2>&1 | FileCheck %s
 
 @ThreadGroupSize_X = constant i32 64
 @ThreadGroupSize_Y = constant i32 1

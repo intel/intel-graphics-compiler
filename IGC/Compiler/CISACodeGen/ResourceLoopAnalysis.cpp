@@ -206,6 +206,19 @@ static bool getResourceLoopFusionLimits(CodeGenContext *Ctx, unsigned &MaxSends,
   return true;
 }
 
+// Bytes of result a send returns for each lane. All sends of a resource loop are in flight at the same time, so
+// their results add up to the registers the loop needs: 16 bytes per lane is 512 bytes of registers at SIMD32.
+static unsigned getSendResultBytes(const Instruction *Send) {
+  Type *Ty = Send->getType();
+  return Ty->isVoidTy() ? 0 : (unsigned)Send->getModule()->getDataLayout().getTypeStoreSize(Ty);
+}
+
+// A loop of more than two sends stays within this many result bytes per lane, whatever the number of sends allows.
+// A loop of one or two sends is not limited: two sends were always allowed. This keeps a raised MaxFuseResourceLoopSize
+// from merging a few wide loads, such as three 32-byte loads (3072 bytes of registers at SIMD32), into a loop that no
+// longer fits the register allocator.
+static unsigned getMaxResourceLoopResultBytes() { return IGC_GET_FLAG_VALUE(MaxFuseResourceLoopResultBytes); }
+
 bool ResourceLoopAnalysis::runOnFunction(Function &F) {
   auto WI = &(getAnalysis<WIAnalysis>());
   CTX = getAnalysis<CodeGenContextWrapper>().getCodeGenContext();
@@ -345,6 +358,17 @@ bool ResourceLoopAnalysis::runOnFunction(Function &F) {
           if (!LoopEnd && prospectiveSendCount > MaxResourceLoopSize) {
             LoopEnd = true;
           }
+          if (!LoopEnd) {
+            unsigned ResultBytes = getSendResultBytes(currentLoopStart) + getSendResultBytes(I);
+            if (MergedIt != MergedInstsMap.end())
+              for (Instruction *M : MergedIt->second)
+                ResultBytes += getSendResultBytes(M);
+            if (prospectiveSendCount > 2 && ResultBytes > getMaxResourceLoopResultBytes())
+              LoopEnd = true;
+          }
+          // the sink split a run here
+          if (!LoopEnd && prevMemIter->getMetadata(ResourceLoopRunEndMD))
+            LoopEnd = true;
           if (!LoopEnd && aluInstCount > MaxALUBetweenMemOps) {
             LoopEnd = true;
           }
@@ -570,10 +594,21 @@ bool ResourceLoopDecodeSink::processBlock(BasicBlock &BB, WIAnalysis *WI, unsign
         }
         if (!SameKind || DependsOnSends)
           break;
+        // the sends of a loop are in flight together: a third send joins only if the results still fit. Sends past
+        // the size of a loop go into the next loop, which has a budget of its own, so they only count towards the
+        // length of the run.
+        if (Sends.size() >= 2 && Sends.size() < MaxSends) {
+          unsigned ResultBytes = getSendResultBytes(J);
+          for (Instruction *S : Sends)
+            ResultBytes += getSendResultBytes(S);
+          if (ResultBytes > getMaxResourceLoopResultBytes())
+            break;
+        }
         Sends.push_back(J);
         Dependent.insert(J);
         Scanned = 0;
-        if (Sends.size() == MaxSends)
+        // one send more than a loop takes is enough to see whether the run has exactly one send too many
+        if (Sends.size() == MaxSends + 2)
           break;
         continue;
       }
@@ -637,12 +672,25 @@ bool ResourceLoopDecodeSink::processBlock(BasicBlock &BB, WIAnalysis *WI, unsign
       return true;
     };
 
-    unsigned Count = Sends.size();
+    // A run of exactly one send more than a loop takes would be a full loop and a loop of one send. Two loops are
+    // needed either way, so let the first loop take one send less: the second then has two sends instead of one,
+    // the loop of one send costs as much as a bigger one, and the first keeps fewer results live. (For MaxSends=3
+    // this is 2+2; for larger sizes the second loop stays at two sends.)
+    const bool SplitRun = MaxSends >= 3 && Sends.size() == MaxSends + 1;
+    unsigned Count = SplitRun ? MaxSends - 1 : std::min<unsigned>(Sends.size(), MaxSends);
     while (Count >= 2 && !fusable(Count))
       --Count;
     if (Count < 2)
       continue;
+    // The sends of the second loop of a split run, which has to survive FuseResourceLoopMinSize even if no code moves.
+    SmallVector<Instruction *, 2> Tail;
+    if (SplitRun && Count == MaxSends - 1)
+      Tail.assign(Sends.begin() + Count, Sends.end());
     Sends.resize(Count);
+    if (!Tail.empty()) {
+      Sends.back()->setMetadata(ResourceLoopRunEndMD, MDNode::get(BB.getContext(), {}));
+      Changed = true;
+    }
     // the successful call of fusable above left the code that has to stay between the sends in Needed
 
     // Move the code that does not have to stay between the sends below the last send, keeping its order.
@@ -662,10 +710,17 @@ bool ResourceLoopDecodeSink::processBlock(BasicBlock &BB, WIAnalysis *WI, unsign
         IGCLLVM::moveBefore(M, InsertPt);
       Changed = true;
       renumber();
-      // Tell ResourceLoopAnalysis that this run is prepared, so FuseResourceLoopMinSize does not discard it.
-      // A run that was already adjacent is left alone: FuseResourceLoopMinSize was tuned for those.
+    }
+    // Tell ResourceLoopAnalysis that this run is prepared, so FuseResourceLoopMinSize does not discard it.
+    // A run that was already adjacent is left alone: FuseResourceLoopMinSize was tuned for those. Except for a split
+    // run: its second loop has only two sends, which FuseResourceLoopMinSize would discard, leaving the run as a
+    // loop of two and two loops of one send.
+    if (!ToMove.empty() || !Tail.empty()) {
       for (Instruction *S : Sends)
         S->setMetadata(ResourceLoopPreparedRunMD, MDNode::get(BB.getContext(), {}));
+      for (Instruction *S : Tail)
+        S->setMetadata(ResourceLoopPreparedRunMD, MDNode::get(BB.getContext(), {}));
+      Changed = true;
     }
     // continue after the last send of the run
     It = Last->getIterator();
