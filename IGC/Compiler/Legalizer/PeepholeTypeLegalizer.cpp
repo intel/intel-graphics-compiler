@@ -1057,6 +1057,17 @@ void PeepholeTypeLegalizer::legalizeUnaryInstruction(Instruction &I) {
     // 5. store the OR'ed value into byte padded size pointer
     IGC_ASSERT_MESSAGE(0, "Store Instruction seen with illegal int type. Legalization support missing.");
     break;
+  case Instruction::IntToPtr: {
+    Value *Src = I.getOperand(0);
+    unsigned SrcWidth = Src->getType()->getScalarSizeInBits();
+    if (isLegalInteger(SrcWidth) || SrcWidth == 1)
+      break;
+    Value *IntPtr = m_builder->CreateZExtOrTrunc(Src, DL->getIntPtrType(I.getType()));
+    Value *NewI2P = m_builder->CreateIntToPtr(IntPtr, I.getType());
+    I.replaceAllUsesWith(NewI2P);
+    I.eraseFromParent();
+    Changed = true;
+  } break;
   }
 }
 
