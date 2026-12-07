@@ -1462,6 +1462,9 @@ DECLARE_IGC_REGKEY(bool, OCLEnableReassociate, false, "Enable reassociation", AL
 DECLARE_IGC_REGKEY(bool, EnableOCLScratchPrivateMemory, true,
                    "Enable the use of scratch space for private memory [OCL only]", ALWAYS)
 DECLARE_IGC_REGKEY(bool, EnableMaxWGSizeCalculation, true, "Enable max work group size calculation [OCL only]", ALWAYS)
+DECLARE_IGC_REGKEY(bool, EnableReplaceSLMGlobalLoadsWithKernelArg, true,
+                   "Replace loads of an SLM global that only holds a kernel SLM pointer argument with that argument",
+                   ALWAYS)
 DECLARE_IGC_REGKEY(bool, Enable64BitEmulation, false, "Enable 64-bit emulation", DEBUG_ONLY)
 DECLARE_IGC_REGKEY(bool, Enable64BitEmulationOnSelectedPlatform, true, "Enable 64-bit emulation on selected platforms",
                    DEBUG_ONLY)

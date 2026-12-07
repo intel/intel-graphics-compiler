@@ -93,6 +93,96 @@ static bool useAsPointerOnly(Value *V) {
   return true;
 }
 
+// Replaces loads of an SLM global that only holds a kernel argument of SLM pointer type
+// (ptr addrspace(3)) with that argument. Example:
+//
+//   @GV = addrspace(3) global ptr addrspace(3) poison
+//   define spir_kernel void @k(ptr addrspace(3) %arg) {
+//     store ptr addrspace(3) %arg, ptr addrspace(3) @GV   ; in the entry block
+//     ...
+//     %p = load ptr addrspace(3), ptr addrspace(3) @GV    ; replaced with %arg
+//
+// When no loads are left, filterGlobals() removes the global and its stores.
+//
+// Global must have exactly one store of the kernel argument in the entry block of a kernel.
+// Kernel must be an entry function; it cannot be called by other functions.
+static bool replaceSLMGlobalLoadsWithKernelArgs(Module &M, MetaDataUtils *pMdUtils, CodeGenContext *pCtx) {
+  if (pCtx->type != ShaderType::OPENCL_SHADER || IGC_IS_FLAG_DISABLED(EnableReplaceSLMGlobalLoadsWithKernelArg))
+    return false;
+
+  auto isLocalPtrTy = [](Type *Ty) {
+    auto *PtrTy = dyn_cast<PointerType>(Ty);
+    return PtrTy && PtrTy->getAddressSpace() == ADDRESS_SPACE_LOCAL;
+  };
+
+  SmallVector<GlobalVariable *, 4> Candidates;
+  for (GlobalVariable &GV : M.globals()) {
+    if (GV.getAddressSpace() != ADDRESS_SPACE_LOCAL || GV.isDeclaration() || !isLocalPtrTy(GV.getValueType()))
+      continue;
+    // SLM cannot be initialized, so a real initializer means something unexpected.
+    if (!GV.hasInitializer() || !isa<UndefValue>(GV.getInitializer()))
+      continue;
+    Candidates.push_back(&GV);
+  }
+  if (Candidates.empty())
+    return false;
+
+  bool Changed = false;
+  for (GlobalVariable *GV : Candidates) {
+    MapVector<Function *, StoreInst *> KernelStores;
+    SmallVector<LoadInst *, 8> Loads;
+    bool Valid = true;
+    for (User *U : GV->users()) {
+      auto *I = dyn_cast<Instruction>(U);
+      if (!I || I->getFunction()->hasFnAttribute("referenced-indirectly")) {
+        Valid = false;
+        break;
+      }
+      if (auto *LI = dyn_cast<LoadInst>(I)) {
+        if (!LI->isSimple() || LI->getPointerOperand() != GV || !isLocalPtrTy(LI->getType())) {
+          Valid = false;
+          break;
+        }
+        Loads.push_back(LI);
+        continue;
+      }
+      auto *SI = dyn_cast<StoreInst>(I);
+      if (!SI || !SI->isSimple() || SI->getPointerOperand() != GV) {
+        Valid = false;
+        break;
+      }
+      auto *Arg = dyn_cast<Argument>(SI->getValueOperand());
+      Function *F = SI->getFunction();
+      // Require exactly one store in the entry block of the kernel (entry function; no other uses).
+      if (!Arg || Arg->getParent() != F || !isLocalPtrTy(Arg->getType()) || !isEntryFunc(pMdUtils, F) ||
+          !F->use_empty() || SI->getParent() != &F->getEntryBlock() || !KernelStores.insert({F, SI}).second) {
+        Valid = false;
+        break;
+      }
+    }
+    if (!Valid)
+      continue;
+
+    for (LoadInst *LI : Loads) {
+      auto It = KernelStores.find(LI->getFunction());
+      if (It == KernelStores.end())
+        continue;
+      StoreInst *SI = It->second;
+      // The store is in the entry block, so it already dominates loads outside the entry block.
+      // Check dominance only for loads in the same block as the store.
+      if (LI->getParent() == SI->getParent() && !SI->comesBefore(LI))
+        continue;
+      Value *NewV = SI->getValueOperand();
+      if (NewV->getType() != LI->getType())
+        NewV = CastInst::CreatePointerCast(NewV, LI->getType(), "", IGCLLVM::insertPosition(LI));
+      LI->replaceAllUsesWith(NewV);
+      LI->eraseFromParent();
+      Changed = true;
+    }
+  }
+  return Changed;
+}
+
 bool InlineLocalsResolution::run(Module &M, IGC::IGCMD::MetaDataUtils *pMdUtilsParam, ModuleMetaData *pModMD,
                                  IGC::CodeGenContext *pCtx, CallGraph &CG) {
   m_pMdUtils = pMdUtilsParam;
@@ -101,8 +191,10 @@ bool InlineLocalsResolution::run(Module &M, IGC::IGCMD::MetaDataUtils *pMdUtilsP
   m_CG = &CG;
   MetaDataUtils *pMdUtils = m_pMdUtils;
   ModuleMetaData *modMD = m_modMD;
-  if (!modMD->compOpt.OptDisable)
+  if (!modMD->compOpt.OptDisable) {
+    replaceSLMGlobalLoadsWithKernelArgs(M, pMdUtils, m_pCtx);
     filterGlobals(M);
+  }
   // Compute the offset of each inline local in the kernel,
   // and their total size.
   llvm::MapVector<Function *, unsigned int> sizeMap;
