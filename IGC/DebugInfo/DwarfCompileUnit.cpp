@@ -1935,9 +1935,13 @@ void CompileUnit::buildLocation(const DbgVarInstEntry *dbgEntry, DbgVariable &DV
   // Variable can be immdeiate or in a location (but not both)
   if (Loc.IsImmediate()) {
     const Constant *pConstVal = Loc.GetImmediate();
-    if (const ConstantInt *pConstInt = dyn_cast<ConstantInt>(pConstVal)) {
+    // LLVM 23 splats are vector-typed ConstantInt/ConstantFP; they need the raw data path to keep their full size.
+    const bool IsVector = pConstVal->getType()->isVectorTy();
+    const ConstantInt *pConstInt = dyn_cast<ConstantInt>(pConstVal);
+    const ConstantFP *pConstFP = dyn_cast<ConstantFP>(pConstVal);
+    if (pConstInt && !IsVector) {
       addConstantValue(VariableDie, pConstInt, isUnsignedDIType(DD, DV.getType()));
-    } else if (const ConstantFP *pConstFP = dyn_cast<ConstantFP>(pConstVal)) {
+    } else if (pConstFP && !IsVector) {
       addConstantFPValue(VariableDie, pConstFP);
     } else {
       DwarfDebug::DataVector rawData;
