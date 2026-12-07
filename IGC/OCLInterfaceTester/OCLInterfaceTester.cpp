@@ -30,12 +30,6 @@ SPDX-License-Identifier: MIT
 // Supported platforms and the render core family each one reports
 // clang-format off
 static const PlatformEntry platforms[] = {
-    {"tgl",      IGFX_TIGERLAKE_LP, IGFX_GEN12LP_CORE, "gen12lp"},
-    {"rkl",      IGFX_ROCKETLAKE,   IGFX_GEN12LP_CORE, "gen12lp"},
-    {"adls",     IGFX_ALDERLAKE_S,  IGFX_GEN12LP_CORE, "gen12lp"},
-    {"adlp",     IGFX_ALDERLAKE_P,  IGFX_GEN12LP_CORE, "gen12lp"},
-    {"adln",     IGFX_ALDERLAKE_N,  IGFX_GEN12LP_CORE, "gen12lp"},
-    {"dg1",      IGFX_DG1,          IGFX_GEN12LP_CORE, "gen12lp"},
     {"dg2",      IGFX_DG2,          IGFX_XE_HPG_CORE,  "xe_hpg"},
     {"pvc",      IGFX_PVC,          IGFX_XE_HPC_CORE,  "xe_hpc"},
     {"mtl",      IGFX_METEORLAKE,   IGFX_XE_HPG_CORE,  "xe_hpg"},
