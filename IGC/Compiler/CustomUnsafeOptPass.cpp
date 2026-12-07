@@ -1838,45 +1838,6 @@ void CustomUnsafeOptPass::matchMixOperation(llvm::BinaryOperator &I) {
   }
 }
 
-bool CustomUnsafeOptPass::visitFCmpInstFCmpFAddOp(FCmpInst &FC) {
-  //  %3 = fadd float %2, 0x40015C29
-  //  %4 = fcmp uge float %3, 0.0
-  //         =>
-  //  %4 = fcmp uge float %2, -(0x40015C29)
-  // only do the optimization if we add has only one use since it could prevent us to do
-  // other optimization otherwise
-
-  Value *fcmpOp1 = FC.getOperand(1);
-  ConstantFP *fcmpConstant = dyn_cast<ConstantFP>(fcmpOp1);
-  if (fcmpConstant) {
-    llvm::Instruction *faddInst = llvm::dyn_cast<llvm::Instruction>(FC.getOperand(0));
-    if (faddInst && (faddInst->getOpcode() == Instruction::FAdd || faddInst->getOpcode() == Instruction::FSub) &&
-        faddInst->hasOneUse()) {
-      Value *faddOp1 = faddInst->getOperand(1);
-      ConstantFP *faddConstant = dyn_cast<ConstantFP>(faddOp1);
-      if (faddConstant) {
-        APFloat newConstantFloat(0.0);
-        if (faddInst->getOpcode() == Instruction::FAdd) {
-          newConstantFloat = fcmpConstant->getValueAPF();
-          newConstantFloat.subtract(faddConstant->getValueAPF(), llvm::APFloat::rmNearestTiesToEven);
-        } else {
-          newConstantFloat = fcmpConstant->getValueAPF();
-          newConstantFloat.add(faddConstant->getValueAPF(), llvm::APFloat::rmNearestTiesToEven);
-        }
-
-        ConstantFP *newConstant = ConstantFP::get(fcmpConstant->getContext(), newConstantFloat);
-        FC.setOperand(0, faddInst->getOperand(0));
-        FC.setOperand(1, newConstant);
-        if (faddInst->use_empty())
-          collectForErase(*faddInst);
-        ++Stat_FcmpRemoved;
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
 void CustomUnsafeOptPass::visitFCmpInst(FCmpInst &FC) {
   bool patternFound = false;
   if (FC.use_empty()) {
@@ -1896,8 +1857,6 @@ void CustomUnsafeOptPass::visitFCmpInst(FCmpInst &FC) {
       ++Stat_FcmpRemoved;
       patternFound = true;
     }
-  } else {
-    patternFound = visitFCmpInstFCmpFAddOp(FC);
   }
   m_isChanged |= patternFound;
 }

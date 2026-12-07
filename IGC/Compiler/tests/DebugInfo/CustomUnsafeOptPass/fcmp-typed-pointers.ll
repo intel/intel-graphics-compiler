@@ -22,9 +22,6 @@
 ; CHECK-DBG-RECORDS: #dbg_value(i1 false, [[VAL1_MD:![0-9]*]], !DIExpression(), [[VAL1_LOC:![0-9]*]])
 ; CHECK-DBG-INTRINSIC: void @llvm.dbg.value(metadata i1 true, metadata [[VAL2_MD:![0-9]*]], metadata !DIExpression()), !dbg [[VAL2_LOC:![0-9]*]]
 ; CHECK-DBG-RECORDS: #dbg_value(i1 true, [[VAL2_MD:![0-9]*]], !DIExpression(), [[VAL2_LOC:![0-9]*]])
-; CHECK: [[VAL14_V:%[A-z0-9]*]] = fcmp uge {{.*}}, !dbg [[VAL14_LOC:![0-9]*]]
-; CHECK-DBG-INTRINSIC: void @llvm.dbg.value(metadata i1 [[VAL14_V]], metadata [[VAL14_MD:![0-9]*]], metadata !DIExpression()), !dbg [[VAL14_LOC]]
-; CHECK-DBG-RECORDS: #dbg_value(i1 [[VAL14_V]], [[VAL14_MD:![0-9]*]], !DIExpression(), [[VAL14_LOC]])
 
 define spir_kernel void @test_custom(float %a, float %b, float* %d) !dbg !9 {
 entry:
@@ -70,8 +67,6 @@ entry:
 ; CHECK-DAG: [[VAL1_LOC]] = !DILocation(line: 1, column: 1, scope: [[SCOPE]])
 ; CHECK-DAG: [[VAL2_MD]] = !DILocalVariable(name: "2", scope: [[SCOPE]], file: [[FILE]], line: 2
 ; CHECK-DAG: [[VAL2_LOC]] = !DILocation(line: 2, column: 1, scope: [[SCOPE]])
-; CHECK-DAG: [[VAL14_MD]] = !DILocalVariable(name: "14", scope: [[SCOPE]], file: [[FILE]], line: 14
-; CHECK-DAG: [[VAL14_LOC]] = !DILocation(line: 14, column: 1, scope: [[SCOPE]])
 
 ; Function Attrs: nounwind readnone speculatable
 declare float @llvm.floor.f32(float) #0
