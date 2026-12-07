@@ -116,8 +116,8 @@ public:
 
   void releaseMemory() {
     m_ctrlBranches.clear();
-    m_changed1.clear();
-    m_changed2.clear();
+    m_changedNew.clear();
+    m_changedOld.clear();
     m_allocaDepMap.clear();
     m_storeDepMap.clear();
     m_depMap.clear();
@@ -174,17 +174,17 @@ private:
   WIBaseClass::WIDependancy calculate_dep_simple(const llvm::Instruction *I);
 
   /// @brief update the WI-dep from a divergent branch,
-  ///        affected instructions are added to m_pChangedNew
+  ///        affected instructions are added to m_changedNew
   /// @param the divergent branch
   void update_cf_dep(const IGCLLVM::TerminatorInst *TI);
 
   /// @brief update the WI-dep for a sequence of insert-elements forming a vector
-  ///        affected instructions are added to m_pChangedNew
+  ///        affected instructions are added to m_changedNew
   /// @param the insert-element instruction
   void updateInsertElements(const llvm::InsertElementInst *inst);
 
   /// @brief update the WI-dep for a insertValue chain to add affected
-  ///        instructions to m_pChangedNew. This is to make sure if
+  ///        instructions to m_changedNew. This is to make sure if
   ///        one in the chain is RANDOM, all are RANDOM.
   /// @param the insert-element instruction
   void updateInsertValues(const llvm::InsertValueInst *Inst);
@@ -299,11 +299,8 @@ private:
 
   /// Iteratively one set holds the changed from the previous iteration and
   /// the other holds the new changed values from the current iteration.
-  std::vector<const llvm::Value *> m_changed1{};
-  std::vector<const llvm::Value *> m_changed2{};
-  /// ptr to m_changed1, m_changed2
-  std::vector<const llvm::Value *> *m_pChangedOld = nullptr;
-  std::vector<const llvm::Value *> *m_pChangedNew = nullptr;
+  std::vector<const llvm::Value *> m_changedNew;
+  std::vector<const llvm::Value *> m_changedOld;
 
   /// <summary>
   ///  hold the vector-defs that are promoted from an uniform alloca

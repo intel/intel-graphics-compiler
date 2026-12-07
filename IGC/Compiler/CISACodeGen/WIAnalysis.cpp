@@ -301,12 +301,9 @@ bool WIAnalysisRunner::run() {
     return false;
 
   m_depMap.Initialize(m_TT);
-  m_TT->RegisterListener(&m_depMap);
 
-  m_changed1.clear();
-  m_changed2.clear();
-  m_pChangedNew = &m_changed1;
-  m_pChangedOld = &m_changed2;
+  m_changedNew.clear();
+  m_changedOld.clear();
   m_ctrlBranches.clear();
 
   m_storeDepMap.clear();
@@ -394,22 +391,11 @@ bool WIAnalysis::runOnFunction(Function &F) {
 }
 
 void WIAnalysisRunner::updateDeps() {
-  // As lonst as we have values to update
-  while (!m_pChangedNew->empty()) {
-    // swap between changedSet pointers - recheck the newChanged(now old)
-    std::swap(m_pChangedNew, m_pChangedOld);
-    // clear the newChanged set so it will be filled with the users of
-    // instruction which their WI-dep canged during the current iteration
-    m_pChangedNew->clear();
-
-    // update all changed values
-    std::vector<const Value *>::iterator it = m_pChangedOld->begin();
-    std::vector<const Value *>::iterator e = m_pChangedOld->end();
-    for (; it != e; ++it) {
-      // remove first instruction
-      // calculate its new dependencey value
-      calculate_dep(*it);
-    }
+  while (!m_changedNew.empty()) {
+    m_changedOld.swap(m_changedNew);
+    m_changedNew.clear();
+    for (const Value *V : m_changedOld)
+      calculate_dep(V);
   }
 }
 
@@ -549,7 +535,7 @@ bool WIAnalysis::insideDivergentCF(const Value *val) const { return Runner.insid
 bool WIAnalysis::insideWorkgroupDivergentCF(const Value *val) const { return Runner.insideWorkgroupDivergentCF(val); }
 
 WIAnalysis::WIDependancy WIAnalysisRunner::whichDepend(const Value *val) const {
-  IGC_ASSERT_MESSAGE(m_pChangedNew->empty(), "set should be empty before query");
+  IGC_ASSERT_MESSAGE(m_changedNew.empty(), "set should be empty before query");
   IGC_ASSERT_MESSAGE(nullptr != val, "Bad value");
   if (isa<Constant>(val)) {
     return WIAnalysis::UNIFORM_GLOBAL;
@@ -972,7 +958,7 @@ void WIAnalysisRunner::update_cf_dep(const IGCLLVM::TerminatorInst *inst) {
         // because it might need to be RANDOM.
         auto it = m_storeDepMap.find(st);
         if (it != m_storeDepMap.end())
-          m_pChangedNew->push_back(it->second);
+          m_changedNew.push_back(it->second);
       }
 
       // defi is downgraded to instDep only if all of the following hold:
@@ -1316,12 +1302,12 @@ void WIAnalysisRunner::updateDepMap(const Instruction *inst, WIAnalysis::WIDepen
   Value::const_user_iterator it = inst->user_begin();
   Value::const_user_iterator e = inst->user_end();
   for (; it != e; ++it) {
-    m_pChangedNew->push_back(*it);
+    m_changedNew.push_back(*it);
   }
   if (const StoreInst *st = dyn_cast<StoreInst>(inst)) {
     auto it = m_storeDepMap.find(st);
     if (it != m_storeDepMap.end()) {
-      m_pChangedNew->push_back(it->second);
+      m_changedNew.push_back(it->second);
     }
   }
 
@@ -1351,7 +1337,7 @@ void WIAnalysisRunner::updateInsertElements(const InsertElementInst *inst) {
     Value::user_iterator it = curInst->user_begin();
     Value::user_iterator e = curInst->user_end();
     for (; it != e; ++it) {
-      m_pChangedNew->push_back(*it);
+      m_changedNew.push_back(*it);
     }
   }
 }
@@ -1380,7 +1366,7 @@ void WIAnalysisRunner::updateInsertValues(const InsertValueInst *Inst) {
     auto it = pI->user_begin();
     auto e = pI->user_end();
     for (; it != e; ++it) {
-      m_pChangedNew->push_back(*it);
+      m_changedNew.push_back(*it);
     }
   }
 }
