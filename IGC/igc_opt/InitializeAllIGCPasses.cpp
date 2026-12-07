@@ -215,8 +215,6 @@ void initializeAllIGCPasses(llvm::PassRegistry &Registry) {
   initializeIGCFunctionExternalRegPressureAnalysisPass(Registry);
   initializeSubGroupFuncsResolutionLPMPass(Registry);
   initializeSubGroupReductionPatternPass(Registry);
-  initializeDeviceEnqueueFuncsAnalysisLPMPass(Registry);
-  initializeDeviceEnqueueFuncsResolutionLPMPass(Registry);
   initializeGASResolvingLPMPass(Registry);
   initializeGASRetValuePropagatorLPMPass(Registry);
   initializeStaticGASResolutionLPMPass(Registry);

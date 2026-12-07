@@ -44,6 +44,7 @@ private:
   IGC::CodeGenContext *m_ctx = nullptr;
 
   void checkArgsSize(llvm::Function &F);
+  void checkQueueArgs(llvm::Function &F);
   void checkByValAddrSpace(llvm::Function &F);
   void handleFP64EmulationMode(llvm::Instruction &I);
 };

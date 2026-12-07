@@ -62,8 +62,6 @@ void initializeSelectCSWalkOrderPass(llvm::PassRegistry &);
 void initializeFoldImpliedSelectCondPass(llvm::PassRegistry &);
 void initializeReusePredicatedLoadPass(llvm::PassRegistry &);
 void initializeShrinkLoadPredicatePass(llvm::PassRegistry &);
-void initializeDeviceEnqueueFuncsAnalysisLPMPass(llvm::PassRegistry &);
-void initializeDeviceEnqueueFuncsResolutionLPMPass(llvm::PassRegistry &);
 void initializeDisableLoopUnrollOnRetryPass(llvm::PassRegistry &);
 void initializeDpasScanPass(llvm::PassRegistry &);
 void initializeDynamicTextureFoldingPass(llvm::PassRegistry &);

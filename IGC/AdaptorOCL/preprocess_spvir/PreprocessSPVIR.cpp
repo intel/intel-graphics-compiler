@@ -46,93 +46,11 @@ PreprocessSPVIRLPM::PreprocessSPVIRLPM() : ModulePass(ID) {
   initializePreprocessSPVIRLPMPass(*PassRegistry::getPassRegistry());
 }
 
-void PreprocessSPVIR::createCallAndReplace(CallInst &oldCallInst, StringRef newFuncName, std::vector<Value *> &args) {
-  Function *F = oldCallInst.getCalledFunction();
-  IGC_ASSERT(F);
-
-  std::vector<Type *> argTypes;
-  for (auto arg : args)
-    argTypes.push_back(arg->getType());
-
-  FunctionType *FT = FunctionType::get(oldCallInst.getType(), argTypes, false);
-  auto *newFunction = cast<Function>(m_Module->getOrInsertFunction(newFuncName, FT, F->getAttributes()));
-  newFunction->setCallingConv(F->getCallingConv());
-  CallInst *newCall = IGCLLVM::createCallInst(newFunction, args, "", &oldCallInst);
-  newCall->setCallingConv(oldCallInst.getCallingConv());
-  newCall->setAttributes(oldCallInst.getAttributes());
-  oldCallInst.replaceAllUsesWith(newCall);
-}
-
 static bool isSPVIR(StringRef funcName) {
   bool is_regular_pattern = Regex("_Z[0-9]+__spirv_[A-Z].*").match(funcName);
   bool is_eis_pattern = Regex("_Z[0-9]+__spirv_ocl_[a-z].*").match(funcName);
 
   return is_regular_pattern || is_eis_pattern;
-}
-
-bool PreprocessSPVIR::hasArrayArg(llvm::Function &F) {
-  for (auto &Arg : F.args()) {
-    if (Arg.getType()->isArrayTy())
-      return true;
-  }
-  return false;
-}
-
-void PreprocessSPVIR::processBuiltinsWithArrayArguments(llvm::Function &F) {
-  if (F.user_empty())
-    return;
-
-  IGC_ASSERT(F.hasName());
-  StringRef origName = F.getName();
-
-  // add postfix to original function name, since new function with original
-  // name and different arguments types is going to be created
-  F.setName(origName + ".old");
-
-  std::unordered_set<CallInst *> callInstsToErase;
-  for (auto *user : F.users()) {
-    if (auto *CI = dyn_cast<CallInst>(user)) {
-      std::vector<Value *> newArgs;
-      for (auto &arg : CI->args()) {
-        auto *T = arg->getType();
-        if (!T->isArrayTy()) {
-          // leave non-array arguments unchanged
-          newArgs.push_back(arg);
-          continue;
-        }
-
-        auto FBegin = CI->getFunction()->begin()->getFirstInsertionPt();
-        auto *Alloca = IGCLLVM::createAllocaInst(T, 0, /*ArraySize=*/nullptr, "", &(*FBegin));
-        IGCLLVM::createStoreInst(arg, Alloca, false, CI);
-        auto *Zero = ConstantInt::getNullValue(Type::getInt32Ty(T->getContext()));
-        Value *Index[] = {Zero, Zero};
-        auto *GEP = IGCLLVM::createGEPInBounds(T, Alloca, Index, "", CI);
-        newArgs.push_back(GEP);
-      }
-
-      createCallAndReplace(*CI, origName, newArgs);
-      callInstsToErase.insert(CI);
-    }
-  }
-
-  for (auto *CI : callInstsToErase)
-    CI->eraseFromParent();
-
-  F.eraseFromParent();
-  m_changed = true;
-}
-
-void PreprocessSPVIR::processBuiltinsWithArrayArguments() {
-  for (auto &F : make_early_inc_range(m_Module->functions())) {
-    if (F.hasName() && F.isDeclaration()) {
-      StringRef Name = F.getName();
-      if (hasArrayArg(F) && isSPVIR(Name)) {
-        if (Name.contains("BuildNDRange")) {
-          processBuiltinsWithArrayArguments(F);
-        }
-      }
-    }
-  }
 }
 
 // Khronos SPV-IR represents printf function as a non-variadic one. Since
@@ -371,10 +289,6 @@ bool PreprocessSPVIR::run(Module &M) {
   m_Module = static_cast<IGCLLVM::Module *>(&M);
   IRBuilder<> builder(M.getContext());
   m_Builder = &builder;
-
-  // Change arguments with array type to pointer type to match signature
-  // produced by Clang.
-  processBuiltinsWithArrayArguments();
 
   visit(M);
 

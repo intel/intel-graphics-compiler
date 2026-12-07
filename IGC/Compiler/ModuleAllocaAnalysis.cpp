@@ -7,7 +7,8 @@ SPDX-License-Identifier: MIT
 ============================= end_copyright_notice ===========================*/
 
 #include "ModuleAllocaAnalysis.hpp"
-#include "Compiler/Optimizer/OpenCLPasses/KernelArgs/KernelArgs.hpp"
+#include "Compiler/CodeGenPublic.h"
+#include "Compiler/MetaDataApi/MetaDataApi.h"
 #include "Compiler/MetaDataUtilsWrapper.h"
 #include "Compiler/IGCPassSupport.h"
 #include "Compiler/CISACodeGen/GenCodeGenModule.h"
@@ -116,8 +117,6 @@ bool ModuleAllocaAnalysis::safeToUseScratchSpace() const {
     }
   }
 
-  const llvm::DataLayout *DL = &M->getDataLayout();
-
   for (auto &F : *M) {
     if (F.isDeclaration())
       continue;
@@ -149,25 +148,6 @@ bool ModuleAllocaAnalysis::safeToUseScratchSpace() const {
 
     if (!isEntryFunc(pMdUtils, &F))
       continue;
-
-    //
-    // OCL kernel arguments with type like queue_t and struct are expressed as
-    // pointer type. Since there is no explicit AS associated with those pointers,
-    // e.g., %opencl.queue_t*, to have both host and device use the same pointer
-    // size for those arguments, it is better to disable the use of scratch memory.
-    //
-    // TODO: fixed those types (they should be in global address space)
-    if (Ctx.type == ShaderType::OPENCL_SHADER && IGC_IS_FLAG_ENABLED(ForceStatelessForQueueT)) {
-      if (!F.arg_empty()) {
-        KernelArgs kernelArgs(F, DL, pMdUtils, &modMD, Ctx.platform.getGRFSize());
-        for (const auto &arg : kernelArgs) {
-          const KernelArg::ArgType argTy = arg.getArgType();
-          if (argTy == KernelArg::ArgType::PTR_DEVICE_QUEUE) {
-            return false;
-          }
-        }
-      }
-    }
 
     // Check for forced simd size for each shader type. If not forced, use the default simd size for each shader type.
     auto [minSimdSize, maxSimdSize] = getMinMaxSimdSize(&F);

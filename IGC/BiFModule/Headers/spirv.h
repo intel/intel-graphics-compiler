@@ -40,8 +40,6 @@ SPDX-License-Identifier: MIT
  *
  ******/
 
-typedef enum { None = 0x0, CmdExecTime = 0x1 } KernelProfilingInfo_t;
-
 #include "spirv_atomics_common.h"
 
 typedef enum {
@@ -140,10 +138,6 @@ typedef char __bool3 __attribute__((ext_vector_type(3)));
 typedef char __bool4 __attribute__((ext_vector_type(4)));
 typedef char __bool8 __attribute__((ext_vector_type(8)));
 typedef char __bool16 __attribute__((ext_vector_type(16)));
-
-#define INTEL_PIPE_RESERVE_ID_VALID_BIT (1U << 30)
-#define CLK_NULL_RESERVE_ID                                                                                            \
-  (__builtin_IB_convert_object_type_to_spirv_reserveid(((void *)(~INTEL_PIPE_RESERVE_ID_VALID_BIT))))
 
 #define IMAGETYPE_SAMPLED_SHIFT 62
 #define IMAGETYPE_DIM_SHIFT 59
@@ -5776,109 +5770,6 @@ long __attribute__((overloadable)) __spirv_GroupBitwiseXorKHR(int Execution, int
 bool __attribute__((overloadable)) __spirv_GroupLogicalAndKHR(int Execution, int Operation, bool X);
 bool __attribute__((overloadable)) __spirv_GroupLogicalOrKHR(int Execution, int Operation, bool X);
 bool __attribute__((overloadable)) __spirv_GroupLogicalXorKHR(int Execution, int Operation, bool X);
-
-// Device-Side Enqueue Instructions
-#if (__OPENCL_C_VERSION__ >= CL_VERSION_2_0)
-uint __attribute__((overloadable)) __spirv_EnqueueMarker(__spirv_Queue Queue, uint NumEvents,
-                                                         __spirv_DeviceEvent private *WaitEvents,
-                                                         __spirv_DeviceEvent private *RetEvent);
-uint __attribute__((overloadable)) __spirv_EnqueueMarker(__spirv_Queue Queue, uint NumEvents,
-                                                         __spirv_DeviceEvent local *WaitEvents,
-                                                         __spirv_DeviceEvent local *RetEvent);
-uint __attribute__((overloadable)) __spirv_EnqueueMarker(__spirv_Queue Queue, uint NumEvents,
-                                                         __spirv_DeviceEvent generic *WaitEvents,
-                                                         __spirv_DeviceEvent generic *RetEvent);
-
-#endif // __OPENCL_C_VERSION__ >= CL_VERSION_2_0
-
-typedef struct {
-  uint dim;
-  size_t globalWorkOffset[3];
-  size_t globalWorkSize[3];
-  size_t localWorkSize[3];
-} Ndrange_t;
-
-// OpEnqueueKernel will be custom lowered?
-#if (__OPENCL_C_VERSION__ >= CL_VERSION_2_0)
-uint __builtin_spirv_OpGetKernelWorkGroupSize_fp0i32_p0i8_i32_i32(uchar *Invoke, private uchar *Param, uint ParamSize,
-                                                                  uint ParamAlign);
-#endif // __OPENCL_C_VERSION__ >= CL_VERSION_2_0
-
-#if (__OPENCL_C_VERSION__ >= CL_VERSION_2_0)
-void __attribute__((overloadable)) __spirv_RetainEvent(__spirv_DeviceEvent Event);
-void __attribute__((overloadable)) __spirv_ReleaseEvent(__spirv_DeviceEvent Event);
-__spirv_DeviceEvent __attribute__((overloadable)) __spirv_CreateUserEvent(void);
-bool __attribute__((overloadable)) __spirv_IsValidEvent(__spirv_DeviceEvent Event);
-void __attribute__((overloadable)) __spirv_SetUserEventStatus(__spirv_DeviceEvent Event, int Status);
-void __attribute__((overloadable)) __spirv_CaptureEventProfilingInfo(__spirv_DeviceEvent Event, int ProfilingInfo,
-                                                                     global char *Value);
-__spirv_Queue __attribute__((overloadable)) __spirv_GetDefaultQueue(void);
-
-#define DECL_BUILD_NDRANGE(TYPE, TYPE_MANGLING)                                                                        \
-  Ndrange_t __attribute__((overloadable)) __spirv_BuildNDRange_1D(TYPE GlobalWorkSize, TYPE LocalWorkSize,             \
-                                                                  TYPE GlobalWorkOffset);                              \
-  Ndrange_t __attribute__((overloadable)) __spirv_BuildNDRange_2D(TYPE GlobalWorkSize[2], TYPE LocalWorkSize[2],       \
-                                                                  TYPE GlobalWorkOffset[2]);                           \
-  Ndrange_t __attribute__((overloadable)) _spirv_BuildNDRange_3D(TYPE GlobalWorkSize[3], TYPE LocalWorkSize[3],        \
-                                                                 TYPE GlobalWorkOffset[3]);
-
-#if __32bit__ > 0
-DECL_BUILD_NDRANGE(int, i32)
-#else
-DECL_BUILD_NDRANGE(long, i64)
-#endif
-
-#endif // __OPENCL_C_VERSION__ >= CL_VERSION_2_0
-
-// Pipe Instructions
-#if (__OPENCL_C_VERSION__ >= CL_VERSION_2_0)
-int __attribute__((overloadable)) __spirv_ReadPipe(__spirv_Pipe_ro Pipe, generic char *Pointer,
-                                                   int PacketSize /*, int PacketAlignment*/);
-int __attribute__((overloadable)) __spirv_WritePipe(__spirv_Pipe_wo Pipe, generic char *Pointer,
-                                                    int PacketSize /*, int PacketAlignment*/);
-
-int __attribute__((overloadable)) __spirv_ReservedReadPipe(__spirv_Pipe_ro Pipe, __spirv_ReserveId ReserveId, int Index,
-                                                           generic char *Pointer,
-                                                           int PacketSize /*, int PacketAlignment*/);
-int __attribute__((overloadable)) __spirv_ReservedWritePipe(__spirv_Pipe_wo Pipe, __spirv_ReserveId ReserveId,
-                                                            int Index, generic char *Pointer,
-                                                            int PacketSize /*, int PacketAlignment*/);
-
-__spirv_ReserveId __attribute__((overloadable))
-__spirv_ReserveReadPipePackets(__spirv_Pipe_ro Pipe, int NumPackets, int PacketSize /*, int PacketAlignment*/);
-__spirv_ReserveId __attribute__((overloadable))
-__spirv_ReserveWritePipePackets(__spirv_Pipe_wo Pipe, int NumPackets, int PacketSize /*, int PacketAlignment*/);
-
-void __attribute__((overloadable)) __spirv_CommitReadPipe(__spirv_Pipe_ro Pipe, __spirv_ReserveId ReserveId,
-                                                          int PacketSize /*, int PacketAlignment*/);
-void __attribute__((overloadable)) __spirv_CommitWritePipe(__spirv_Pipe_wo Pipe, __spirv_ReserveId ReserveId,
-                                                           int PacketSize /*, int PacketAlignment*/);
-
-bool __attribute__((overloadable)) __spirv_IsValidReserveId(__spirv_ReserveId ReserveId);
-
-uint __attribute__((overloadable)) __spirv_GetNumPipePackets(__spirv_Pipe_ro Pipe,
-                                                             int PacketSize /*, int PacketAlignment*/);
-uint __attribute__((overloadable)) __spirv_GetNumPipePackets(__spirv_Pipe_wo Pipe,
-                                                             int PacketSize /*, int PacketAlignment*/);
-uint __attribute__((overloadable)) __spirv_GetMaxPipePackets(__spirv_Pipe_ro Pipe,
-                                                             int PacketSize /*, int PacketAlignment*/);
-uint __attribute__((overloadable)) __spirv_GetMaxPipePackets(__spirv_Pipe_wo Pipe,
-                                                             int PacketSize /*, int PacketAlignment*/);
-
-__spirv_ReserveId __attribute__((overloadable))
-__spirv_GroupReserveReadPipePackets(int Execution, __spirv_Pipe_ro Pipe, int NumPackets,
-                                    int PacketSize /*, int PacketAlignment*/);
-__spirv_ReserveId __attribute__((overloadable))
-__spirv_GroupReserveWritePipePackets(int Execution, __spirv_Pipe_wo Pipe, int NumPackets,
-                                     int PacketSize /*, int PacketAlignment*/);
-
-void __attribute__((overloadable)) __spirv_GroupCommitReadPipe(int Execution, __spirv_Pipe_ro Pipe,
-                                                               __spirv_ReserveId ReserveId,
-                                                               int PacketSize /*, int PacketAlignment*/);
-void __attribute__((overloadable)) __spirv_GroupCommitWritePipe(int Execution, __spirv_Pipe_wo Pipe,
-                                                                __spirv_ReserveId ReserveId,
-                                                                int PacketSize /*, int PacketAlignment*/);
-#endif // __OPENCL_C_VERSION__ >= CL_VERSION_2_0
 
 #include "spirv_math.h"
 

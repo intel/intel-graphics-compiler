@@ -83,17 +83,6 @@ static const MangleSubstTy MangleSubst = {{"11ocl_image1d", "14ocl_image1d"},
                                           {"21ocl_image2darraydepth", "26ocl_image2d_array_depth"}};
 
 static std::unordered_map<std::string, std::string> MangleStr = {
-    {"24IGIL_EnqueueKernelShared9ocl_queuejPvjS_S_jS_jiPi9ndrange_tii12ocl_clkevent",
-     "24IGIL_EnqueueKernelShared9ocl_queuejPvjS0_S0_jS0_jiPi9ndrange_tii12ocl_clkevent"},
-    {"18IGIL_EnqueueKernel9ocl_queuejPvjS_S_jS_j9ndrange_ti12ocl_clkevent",
-     "18IGIL_EnqueueKernel9ocl_queuejPvjS0_S0_jS0_j9ndrange_ti12ocl_clkevent"},
-    {"33IGIL_EnqueueKernelWithLocalParams9ocl_queueiPijPvjS0_S0_jS0_j9ndrange_ti12ocl_clkevent",
-     "33IGIL_EnqueueKernelWithLocalParams9ocl_queueiPijPvjS1_S1_jS1_j9ndrange_ti12ocl_clkevent"},
-    {"28IGIL_EnqueueKernelWithEvents9ocl_queuejPvjS_S_jS_jiPi9ndrange_tiiPKU3AS412ocl_clkeventPU3AS412ocl_"
-     "clkevent12ocl_clkevent",
-     "28IGIL_EnqueueKernelWithEvents9ocl_queuejPvjS0_S0_jS0_jiPi9ndrange_tiiPU3AS4K12ocl_clkeventPU3AS4S3_S3_"},
-    {"14enqueue_marker9ocl_queuejPKU3AS412ocl_clkeventPU3AS412ocl_clkevent",
-     "14enqueue_marker9ocl_queuejPU3AS4K12ocl_clkeventPU3AS4S0_"},
     {"11read_imagef14ocl_image2d_ro11ocl_samplerDv2_fS_S_", "11read_imagef14ocl_image2d_ro11ocl_samplerDv2_fS1_S1"},
     {"11read_imagei14ocl_image2d_ro11ocl_samplerDv2_fS_S_", "11read_imagei14ocl_image2d_ro11ocl_samplerDv2_fS1_S1_"},
     {"12read_imageui14ocl_image2d_ro11ocl_samplerDv2_fS_S_", "12read_imageui14ocl_image2d_ro11ocl_samplerDv2_fS1_S1_"},
@@ -651,31 +640,26 @@ bool BIImport::run(Module &M, CodeGenContext *Ctx, IGC::IGCMD::MetaDataUtils *Md
   addOCLObjectCastFunctionDefinitions(M);
 
   std::vector<Instruction *> InstToRemove;
-  // temporary work around for sampler types and pipes
+  // temporary work around for sampler types
   for (auto &func : M) {
     auto funcName = func.getName();
-    if (IGCLLVM::starts_with(funcName, "__builtin_IB_convert_sampler_to_int") ||
-        IGCLLVM::starts_with(funcName, "__builtin_IB_convert_pipe_ro_to_intel_pipe") ||
-        IGCLLVM::starts_with(funcName, "__builtin_IB_convert_pipe_wo_to_intel_pipe")) {
+    if (IGCLLVM::starts_with(funcName, "__builtin_IB_convert_sampler_to_int")) {
       for (auto Users : func.users()) {
         if (auto CI = dyn_cast<CallInst>(Users)) {
           IRBuilder<> builder(CI);
           Value *newV;
-          if (IGCLLVM::starts_with(funcName, "__builtin_IB_convert_sampler_to_int")) {
-            Type *CIOpTy = CI->getOperand(0)->getType();
-            if (isa<PointerType>(CIOpTy)) {
-              newV = builder.CreatePtrToInt(CI->getOperand(0), CI->getType());
-            }
-            else {
-              CodeGenContext *ctx = Ctx;
+          Type *CIOpTy = CI->getOperand(0)->getType();
+          if (isa<PointerType>(CIOpTy)) {
+            newV = builder.CreatePtrToInt(CI->getOperand(0), CI->getType());
+          }
+          else {
+            CodeGenContext *ctx = Ctx;
 
-              bool UseBindlessImage = ctx->getModuleMetaData()->UseBindlessImage;
-              ctx->getModuleMetaData()->UseBindlessImageWithSamplerTracking = UseBindlessImage;
-              // i32 to i64
-              newV = builder.CreateZExt(CI->getOperand(0), CI->getType());
-            }
-          } else
-            newV = builder.CreateBitOrPointerCast(CI->getOperand(0), CI->getType());
+            bool UseBindlessImage = ctx->getModuleMetaData()->UseBindlessImage;
+            ctx->getModuleMetaData()->UseBindlessImageWithSamplerTracking = UseBindlessImage;
+            // i32 to i64
+            newV = builder.CreateZExt(CI->getOperand(0), CI->getType());
+          }
           CI->replaceAllUsesWith(newV);
           InstToRemove.push_back(CI);
         }

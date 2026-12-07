@@ -45,6 +45,7 @@ bool ErrorCheck::runOnFunction(Function &F, IGC::IGCMD::MetaDataUtils *pMdUtils,
 
   if (isEntryFunc(m_pMdUtils, &F)) {
     checkArgsSize(F);
+    checkQueueArgs(F);
   }
   checkByValAddrSpace(F);
   return m_hasError;
@@ -98,6 +99,20 @@ void ErrorCheck::checkArgsSize(Function &F) {
 
     Ctx->EmitError(ErrorMsg.c_str(), &F);
     m_hasError = true;
+  }
+}
+
+// Device-side enqueue is not supported, so a kernel cannot take a queue_t argument.
+void ErrorCheck::checkQueueArgs(Function &F) {
+  auto It = m_modMD->FuncMD.find(&F);
+  if (It == m_modMD->FuncMD.end())
+    return;
+  for (const std::string &ArgType : It->second.m_OpenCLArgBaseTypes) {
+    if (ArgType == "queue_t" || ArgType == "spirv.Queue") {
+      m_ctx->EmitError("Kernel arguments of type queue_t are not supported.", &F);
+      m_hasError = true;
+      return;
+    }
   }
 }
 

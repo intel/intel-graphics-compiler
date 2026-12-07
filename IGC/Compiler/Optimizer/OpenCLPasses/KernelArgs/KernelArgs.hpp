@@ -46,7 +46,6 @@ public:
     PTR_LOCAL,
     PTR_GLOBAL,
     PTR_CONSTANT,
-    PTR_DEVICE_QUEUE,
 
     CONSTANT_REG,
     RUNTIME_VALUE,
@@ -85,15 +84,6 @@ public:
     IMPLICIT_VME_SUBPIXEL_MODE,
     IMPLICIT_VME_SAD_ADJUST_MODE,
     IMPLICIT_VME_SEARCH_PATH_TYPE,
-
-    // Device Enqueue
-    IMPLICIT_DEVICE_ENQUEUE_DEFAULT_DEVICE_QUEUE,
-    IMPLICIT_DEVICE_ENQUEUE_EVENT_POOL,
-    IMPLICIT_DEVICE_ENQUEUE_MAX_WORKGROUP_SIZE,
-    IMPLICIT_DEVICE_ENQUEUE_PARENT_EVENT,
-    IMPLICIT_DEVICE_ENQUEUE_PREFERED_WORKGROUP_MULTIPLE,
-    IMPLICIT_DEVICE_ENQUEUE_DATA_PARAMETER_OBJECT_ID,
-    IMPLICIT_DEVICE_ENQUEUE_DISPATCHER_SIMD_SIZE,
 
     // Generic address space
     IMPLICIT_LOCAL_MEMORY_STATELESS_WINDOW_START_ADDRESS,
@@ -257,7 +247,7 @@ public:
   static alignment_t calcLocalPtrAlignment(const llvm::Argument *Arg, const llvm::DataLayout *DL);
 
   /// @brief  Checks whether the given argument is a sampler
-  /// @return true is argument type is PTR_LOCAL | PTR_GLOBAL | PTR_CONSTANT | PTR_DEVICE_QUEUE
+  /// @return true is argument type is PTR_LOCAL | PTR_GLOBAL | PTR_CONSTANT
   bool isArgPtrType();
 
   /// @brief  Checks whether the given argument is an implicit local id

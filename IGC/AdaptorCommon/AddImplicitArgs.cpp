@@ -260,8 +260,7 @@ void AddImplicitArgs::updateNewFuncArgs(llvm::Function *pFunc, llvm::Function *p
     info.DW0.All.argId = argId;
     info.DW0.All.argExplicitNum = 0;
     info.DW0.All.argOffset = 0;
-    if ((argId >= ImplicitArg::ArgType::STRUCT_START && argId <= ImplicitArg::IMAGES_END) ||
-        argId == ImplicitArg::ArgType::GET_OBJECT_ID || argId == ImplicitArg::ArgType::GET_BLOCK_SIMD_SIZE) {
+    if (argId >= ImplicitArg::ArgType::STRUCT_START && argId <= ImplicitArg::IMAGES_END) {
       // struct, image
       const auto &argInfo = m_ctx->getModuleMetaData()->FuncMD[pFunc].implicitArgInfoList[i];
       IGC_ASSERT_MESSAGE(argInfo.explicitArgNum != -1, "wrong data in MetaData");
@@ -356,8 +355,7 @@ void AddImplicitArgs::replaceAllUsesWithNewOCLBuiltinFunction(llvm::Function *ol
         new_args.push_back(infoToArg[info.DW0.Value]);
       } else if (argId <= ImplicitArg::ArgType::STRUCT_END) {
         IGC_ASSERT_MESSAGE(0, "wrong argument type in user function");
-      } else if (argId <= ImplicitArg::IMAGES_END || argId == ImplicitArg::ArgType::GET_OBJECT_ID ||
-                 argId == ImplicitArg::ArgType::GET_BLOCK_SIMD_SIZE) {
+      } else if (argId <= ImplicitArg::IMAGES_END) {
         // special handling for image info types, such as ImageWidth, ImageHeight, ...
         // and struct type
 
@@ -568,9 +566,8 @@ void BuiltinCallGraphAnalysis::traverseCallGraphSCC(const std::vector<CallGraphN
         info.DW0.All.argOffset = argInfo.structArgOffset;
         info.DW0.All.argId = argId;
         argData->StructArgSet.insert(info.DW0.Value);
-      } else if (argId <= ImplicitArg::ArgType::IMAGES_END || argId == ImplicitArg::ArgType::GET_OBJECT_ID ||
-                 argId == ImplicitArg::ArgType::GET_BLOCK_SIMD_SIZE) {
-        // image index, project id
+      } else if (argId <= ImplicitArg::ArgType::IMAGES_END) {
+        // image index
 
         int argNum = argInfo.explicitArgNum;
         ImplicitArg::ArgValSet &setx = argData->ArgsMaps[argId];
@@ -606,8 +603,7 @@ void BuiltinCallGraphAnalysis::combineTwoArgDetail(ImplicitArgumentDetail &retD,
       // aggregate implicit argument
       IGC_ASSERT_MESSAGE(0, "wrong location for this kind of argument type");
 
-    } else if (argId <= ImplicitArg::ArgType::IMAGES_END || argId == ImplicitArg::ArgType::GET_OBJECT_ID ||
-               argId == ImplicitArg::ArgType::GET_BLOCK_SIMD_SIZE) {
+    } else if (argId <= ImplicitArg::ArgType::IMAGES_END) {
       // image index
 
       CallInst *cInst = dyn_cast<CallInst>(v);
@@ -677,8 +673,7 @@ void BuiltinCallGraphAnalysis::writeBackAllIntoMetaData(const ImplicitArgumentDe
 
       IGC_ASSERT_MESSAGE(0, "wrong location for this kind of argument type");
 
-    } else if (argId <= ImplicitArg::ArgType::IMAGES_END || argId == ImplicitArg::ArgType::GET_OBJECT_ID ||
-               argId == ImplicitArg::ArgType::GET_BLOCK_SIMD_SIZE) {
+    } else if (argId <= ImplicitArg::ArgType::IMAGES_END) {
       // image index
 
       for (const auto &vOnSet : A.second) {

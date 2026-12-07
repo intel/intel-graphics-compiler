@@ -150,14 +150,11 @@ static AllocationTypeEnum getAllocationType(KernelArg::ArgType argType, Bindless
 
   case KernelArg::ArgType::PTR_GLOBAL:
   case KernelArg::ArgType::PTR_CONSTANT:
-  case KernelArg::ArgType::PTR_DEVICE_QUEUE:
   case KernelArg::ArgType::IMPLICIT_CONSTANT_BASE:
   case KernelArg::ArgType::IMPLICIT_GLOBAL_BASE:
   case KernelArg::ArgType::IMPLICIT_PRIVATE_BASE:
   case KernelArg::ArgType::IMPLICIT_SYNC_BUFFER:
   case KernelArg::ArgType::IMPLICIT_RT_GLOBAL_BUFFER:
-  case KernelArg::ArgType::IMPLICIT_DEVICE_ENQUEUE_EVENT_POOL:
-  case KernelArg::ArgType::IMPLICIT_DEVICE_ENQUEUE_DEFAULT_DEVICE_QUEUE:
   case KernelArg::ArgType::IMPLICIT_BINDLESS_OFFSET:
   case KernelArg::ArgType::IMPLICIT_ASSERT_BUFFER:
   case KernelArg::ArgType::IMPLICIT_INDIRECT_DATA_POINTER:

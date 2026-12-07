@@ -45,9 +45,9 @@ declare <4 x i8> @llvm.genx.GenISA.Int4VectorUnpack.v4i8.v2i8(<2 x i8>, i8)
 !16 = !{!"implicitArgInfoListVec[0]", !15}
 !17 = !{!"argId", i32 2}
 !18 = !{!"implicitArgInfoListVec[1]", !17}
-!19 = !{!"argId", i32 57}
+!19 = !{!"argId", i32 50}
 !20 = !{!"implicitArgInfoListVec[2]", !19}
-!21 = !{!"argId", i32 58}
+!21 = !{!"argId", i32 51}
 !22 = !{!"implicitArgInfoListVec[3]", !21}
 !23 = !{!"argId", i32 15}
 !24 = !{!"explicitArgNum", i32 0}

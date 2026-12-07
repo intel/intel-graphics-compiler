@@ -53,7 +53,7 @@ declare i32 addrspace(1)* @llvm.genx.GenISA.InlinedData(i32)
 ; (argId 50, 51, 53, 52) through FuncMD implicitArgInfoList rather than the legacy
 ; igc.functions implicit_arg_desc.
 ; CHECK: !{!"implicitArgInfoList"
-; CHECK: !{!"argId", i32 50}
-; CHECK: !{!"argId", i32 51}
-; CHECK: !{!"argId", i32 53}
-; CHECK: !{!"argId", i32 52}
+; CHECK: !{!"argId", i32 43}
+; CHECK: !{!"argId", i32 44}
+; CHECK: !{!"argId", i32 46}
+; CHECK: !{!"argId", i32 45}

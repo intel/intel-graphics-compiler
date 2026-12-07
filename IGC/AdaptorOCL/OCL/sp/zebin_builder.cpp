@@ -479,7 +479,6 @@ void ZEBinaryBuilder::addKernelExecEnv(const SOpenCLKernelInfo &annotations, zeI
   env.disable_mid_thread_preemption = annotations.m_executionEnvironment.DisableMidThreadPreemption;
   env.grf_count = annotations.m_executionEnvironment.NumGRFRequired;
   env.has_4gb_buffers = annotations.m_executionEnvironment.CompiledForGreaterThan4GBBuffers;
-  env.has_device_enqueue = annotations.m_executionEnvironment.HasDeviceEnqueue;
   env.has_dpas = annotations.m_executionEnvironment.HasDPAS;
   env.has_fence_for_image_access = annotations.m_executionEnvironment.HasReadWriteImages;
   env.has_global_atomics = annotations.m_executionEnvironment.HasGlobalAtomics;

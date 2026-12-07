@@ -92,7 +92,6 @@ SPDX-License-Identifier: MIT
 #include "Compiler/Optimizer/OCLBIConverter.h"
 #include "Compiler/Optimizer/OpenCLPasses/SetFastMathFlags/SetFastMathFlags.hpp"
 #include "Compiler/Optimizer/OpenCLPasses/CorrectlyRoundedDivSqrt/CorrectlyRoundedDivSqrt.hpp"
-#include "Compiler/Optimizer/OpenCLPasses/DeviceEnqueueFuncs/DeviceEnqueue.hpp"
 #include "Compiler/Optimizer/OpenCLPasses/UndefinedReferences/UndefinedReferencesPass.hpp"
 #include "Compiler/Optimizer/OpenCLPasses/SubGroupFuncs/SubGroupFuncsResolution.hpp"
 #include "Compiler/Optimizer/OpenCLPasses/BIFTransforms/BIFTransforms.hpp"
@@ -587,7 +586,6 @@ static void CommonOCLBasedPasses(OpenCLProgramContext *pContext) {
   // ExtensionArgAnalysis result is queried by ResourceAllocator, whose NPM wrapper computes it inline,
   // so it is only scheduled on the legacy path.
   lpm.add(new ExtensionArgAnalysisLPM());
-  IGC_ADD_PASS_AUTO(npm, lpm, DeviceEnqueueFuncsAnalysis);
 
   IGC_ADD_PASS_AUTO(npm, lpm, BuiltinCallGraphAnalysis);
 
@@ -617,7 +615,6 @@ static void CommonOCLBasedPasses(OpenCLProgramContext *pContext) {
   IGC_ADD_PASS_AUTO(npm, lpm, WGFuncResolution);
   IGC_ADD_PASS_AUTO(npm, lpm, ResolveAggregateArguments);
   IGC_ADD_PASS_AUTO(npm, lpm, ExtensionFuncsResolution);
-  IGC_ADD_PASS_AUTO(npm, lpm, DeviceEnqueueFuncsResolution);
 
   IGC_ADD_PASS(npm, lpm, DCEPass(), createDeadCodeEliminationPass());
 

@@ -150,9 +150,7 @@ KernelArg::ArgType KernelArg::calcArgType(const Argument *arg, const StringRef t
     case ADDRESS_SPACE_PRIVATE: {
 
       Type *type = arg->getType();
-      if (typeStr == "queue_t" || typeStr == "spirv.Queue") {
-        return KernelArg::ArgType::PTR_DEVICE_QUEUE;
-      } else if (arg->hasByValAttr() && type->isPointerTy() && arg->getParamByValType()->isStructTy()) {
+      if (arg->hasByValAttr() && type->isPointerTy() && arg->getParamByValType()->isStructTy()) {
         // Pass by value structs will show up as private pointer
         // arguments in the function signiture.
         return KernelArg::ArgType::STRUCT;
@@ -304,21 +302,6 @@ KernelArg::ArgType KernelArg::calcArgType(const ImplicitArg &arg) const {
   case ImplicitArg::VME_SEARCH_PATH_TYPE:
     return KernelArg::ArgType::IMPLICIT_VME_SEARCH_PATH_TYPE;
 
-  case ImplicitArg::DEVICE_ENQUEUE_DEFAULT_DEVICE_QUEUE:
-    return KernelArg::ArgType::IMPLICIT_DEVICE_ENQUEUE_DEFAULT_DEVICE_QUEUE;
-  case ImplicitArg::DEVICE_ENQUEUE_EVENT_POOL:
-    return KernelArg::ArgType::IMPLICIT_DEVICE_ENQUEUE_EVENT_POOL;
-  case ImplicitArg::DEVICE_ENQUEUE_MAX_WORKGROUP_SIZE:
-    return KernelArg::ArgType::IMPLICIT_DEVICE_ENQUEUE_MAX_WORKGROUP_SIZE;
-  case ImplicitArg::DEVICE_ENQUEUE_PARENT_EVENT:
-    return KernelArg::ArgType::IMPLICIT_DEVICE_ENQUEUE_PARENT_EVENT;
-  case ImplicitArg::DEVICE_ENQUEUE_PREFERED_WORKGROUP_MULTIPLE:
-    return KernelArg::ArgType::IMPLICIT_DEVICE_ENQUEUE_PREFERED_WORKGROUP_MULTIPLE;
-  case ImplicitArg::GET_OBJECT_ID:
-    return KernelArg::ArgType::IMPLICIT_DEVICE_ENQUEUE_DATA_PARAMETER_OBJECT_ID;
-  case ImplicitArg::GET_BLOCK_SIMD_SIZE:
-    return KernelArg::ArgType::IMPLICIT_DEVICE_ENQUEUE_DISPATCHER_SIMD_SIZE;
-
   case ImplicitArg::LOCAL_MEMORY_STATELESS_WINDOW_START_ADDRESS:
     return KernelArg::ArgType::IMPLICIT_LOCAL_MEMORY_STATELESS_WINDOW_START_ADDRESS;
   case ImplicitArg::LOCAL_MEMORY_STATELESS_WINDOW_SIZE:
@@ -369,7 +352,6 @@ unsigned int KernelArg::calcAssociatedArgNo(const ImplicitArg &implicitArg, cons
                                             unsigned int ExplicitArgNo) const {
   ImplicitArg::ArgType argType = implicitArg.getArgType();
   if ((ImplicitArgs::isImplicitImage(argType)) || (ImplicitArgs::isImplicitStruct(argType)) ||
-      (argType == ImplicitArg::GET_OBJECT_ID) || (argType == ImplicitArg::GET_BLOCK_SIMD_SIZE) ||
       (argType == ImplicitArg::BUFFER_OFFSET) || (argType == ImplicitArg::BINDLESS_OFFSET)) {
     // For implicit image and sampler and struct arguments and buffer offset,
     // the implicit arg's value represents the index of the associated
@@ -584,8 +566,7 @@ bool KernelArg::isBindlessSampler(const Argument *arg, const StringRef typeStr) 
 }
 
 bool KernelArg::isArgPtrType() {
-  return m_argType == ArgType::PTR_LOCAL || m_argType == ArgType::PTR_GLOBAL || m_argType == ArgType::PTR_CONSTANT ||
-         m_argType == ArgType::PTR_DEVICE_QUEUE;
+  return m_argType == ArgType::PTR_LOCAL || m_argType == ArgType::PTR_GLOBAL || m_argType == ArgType::PTR_CONSTANT;
 }
 
 bool KernelArg::isImplicitLocalId() {
@@ -635,7 +616,6 @@ KernelArgsOrder::KernelArgsOrder(InputType layout) {
         KernelArg::ArgType::PTR_LOCAL,
         KernelArg::ArgType::PTR_GLOBAL,
         KernelArg::ArgType::PTR_CONSTANT,
-        KernelArg::ArgType::PTR_DEVICE_QUEUE,
 
         KernelArg::ArgType::CONSTANT_REG,
 
@@ -674,14 +654,6 @@ KernelArgsOrder::KernelArgsOrder(InputType layout) {
         KernelArg::ArgType::IMPLICIT_VME_SUBPIXEL_MODE,
         KernelArg::ArgType::IMPLICIT_VME_SAD_ADJUST_MODE,
         KernelArg::ArgType::IMPLICIT_VME_SEARCH_PATH_TYPE,
-
-        KernelArg::ArgType::IMPLICIT_DEVICE_ENQUEUE_DEFAULT_DEVICE_QUEUE,
-        KernelArg::ArgType::IMPLICIT_DEVICE_ENQUEUE_EVENT_POOL,
-        KernelArg::ArgType::IMPLICIT_DEVICE_ENQUEUE_MAX_WORKGROUP_SIZE,
-        KernelArg::ArgType::IMPLICIT_DEVICE_ENQUEUE_PARENT_EVENT,
-        KernelArg::ArgType::IMPLICIT_DEVICE_ENQUEUE_PREFERED_WORKGROUP_MULTIPLE,
-        KernelArg::ArgType::IMPLICIT_DEVICE_ENQUEUE_DATA_PARAMETER_OBJECT_ID,
-        KernelArg::ArgType::IMPLICIT_DEVICE_ENQUEUE_DISPATCHER_SIMD_SIZE,
 
         KernelArg::ArgType::IMPLICIT_LOCAL_MEMORY_STATELESS_WINDOW_START_ADDRESS,
         KernelArg::ArgType::IMPLICIT_LOCAL_MEMORY_STATELESS_WINDOW_SIZE,
@@ -761,7 +733,6 @@ KernelArgsOrder::KernelArgsOrder(InputType layout) {
         KernelArg::ArgType::PTR_LOCAL,
         KernelArg::ArgType::PTR_GLOBAL,
         KernelArg::ArgType::PTR_CONSTANT,
-        KernelArg::ArgType::PTR_DEVICE_QUEUE,
         KernelArg::ArgType::CONSTANT_REG,
 
         KernelArg::ArgType::IMPLICIT_CONSTANT_BASE,
@@ -802,14 +773,6 @@ KernelArgsOrder::KernelArgsOrder(InputType layout) {
         KernelArg::ArgType::IMPLICIT_VME_SUBPIXEL_MODE,
         KernelArg::ArgType::IMPLICIT_VME_SAD_ADJUST_MODE,
         KernelArg::ArgType::IMPLICIT_VME_SEARCH_PATH_TYPE,
-
-        KernelArg::ArgType::IMPLICIT_DEVICE_ENQUEUE_DEFAULT_DEVICE_QUEUE,
-        KernelArg::ArgType::IMPLICIT_DEVICE_ENQUEUE_EVENT_POOL,
-        KernelArg::ArgType::IMPLICIT_DEVICE_ENQUEUE_MAX_WORKGROUP_SIZE,
-        KernelArg::ArgType::IMPLICIT_DEVICE_ENQUEUE_PARENT_EVENT,
-        KernelArg::ArgType::IMPLICIT_DEVICE_ENQUEUE_PREFERED_WORKGROUP_MULTIPLE,
-        KernelArg::ArgType::IMPLICIT_DEVICE_ENQUEUE_DATA_PARAMETER_OBJECT_ID,
-        KernelArg::ArgType::IMPLICIT_DEVICE_ENQUEUE_DISPATCHER_SIMD_SIZE,
 
         KernelArg::ArgType::IMPLICIT_LOCAL_MEMORY_STATELESS_WINDOW_START_ADDRESS,
         KernelArg::ArgType::IMPLICIT_LOCAL_MEMORY_STATELESS_WINDOW_SIZE,

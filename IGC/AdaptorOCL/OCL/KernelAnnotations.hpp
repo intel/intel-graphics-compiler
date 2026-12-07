@@ -68,7 +68,6 @@ struct ExecutionEnvironment {
   // legacy design:not used
   // new design:   hold private memory used by shader if non-ZERO
   DWORD SumFixedTGSMSizes = 0;
-  bool HasDeviceEnqueue = false;
   // for PVC+ targets this field preserves the number of barriers
   uint32_t HasBarriers = 0;
   bool HasSample = false;

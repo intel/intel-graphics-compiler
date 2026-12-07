@@ -34,11 +34,7 @@ public:
 private:
   void rewriteAsVariadicPrintf(llvm::CallInst &CI);
   void freezeArgsForUnusedBuiltinResult(llvm::CallInst &CI);
-  bool hasArrayArg(llvm::Function &F);
-  void processBuiltinsWithArrayArguments(llvm::Function &F);
-  void processBuiltinsWithArrayArguments();
   void removePointerAnnotations(llvm::Module &M);
-  void createCallAndReplace(llvm::CallInst &oldCallInst, llvm::StringRef newFuncName, std::vector<llvm::Value *> &args);
 
   IGCLLVM::Module *m_Module = nullptr;
   llvm::IRBuilder<> *m_Builder = nullptr;

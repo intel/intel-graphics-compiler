@@ -9,12 +9,7 @@ SPDX-License-Identifier: MIT
 #ifndef __SPIRV_TYPES_H__
 #define __SPIRV_TYPES_H__
 
-typedef global struct __spirv_Pipe__0 *__spirv_Pipe_ro;
-typedef global struct __spirv_Pipe__1 *__spirv_Pipe_wo;
-typedef private struct __spirv_ReserveId *__spirv_ReserveId;
-typedef private struct __spirv_DeviceEvent *__spirv_DeviceEvent;
 typedef private struct __spirv_Event *__spirv_Event;
-typedef private struct __spirv_Queue *__spirv_Queue;
 
 #define DEF_IMAGE_TYPE(SPIRV_IMAGE_TYPE, SHORT_IMAGE_TYPE)                                                             \
   typedef struct SPIRV_IMAGE_TYPE##_0 SHORT_IMAGE_TYPE##_ro;                                                           \

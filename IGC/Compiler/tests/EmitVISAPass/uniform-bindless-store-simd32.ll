@@ -82,4 +82,4 @@ declare void @llvm.genx.GenISA.storerawvector.indexed.p2490368.v2i32(ptr addrspa
 !39 = !{!"argId", i32 15}
 !40 = !{!"explicitArgNum", i32 0}
 !41 = !{!"implicitArgInfoListVec[4]", !42, !40}
-!42 = !{!"argId", i32 54}
+!42 = !{!"argId", i32 47}

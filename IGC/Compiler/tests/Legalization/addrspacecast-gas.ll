@@ -40,7 +40,7 @@ define i32 @test_addrcast_slm_p4(ptr addrspace(3) %p1) {
 !0 = !{ptr @test_addrcast_slm_p4, !1}
 !1 = !{!2}
 !2 = !{!"function_type", i32 1}
-!6 = !{!"argId", i32 44}
+!6 = !{!"argId", i32 37}
 !7 = !{!"implicitArgInfoListVec[0]", !6}
 !8 = !{!"implicitArgInfoList", !7}
 !9 = !{!"FuncMDMap[0]", ptr @test_addrcast_slm_p4}

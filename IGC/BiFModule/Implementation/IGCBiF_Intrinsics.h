@@ -23,13 +23,8 @@ void *__attribute__((overloadable)) __builtin_IB_cast_object_to_generic_ptr(void
 #define DECL_IB_CAST_OBJECT_TO_GENERIC_PTR_WITH_AQ(ACCESS_QUAL, OBJ_TYPE)                                              \
   void *__attribute__((overloadable)) __builtin_IB_cast_object_to_generic_ptr(ACCESS_QUAL OBJ_TYPE object);
 
-DECL_IB_CAST_OBJECT_TO_GENERIC_PTR(clk_event_t)
-DECL_IB_CAST_OBJECT_TO_GENERIC_PTR(queue_t)
 DECL_IB_CAST_OBJECT_TO_GENERIC_PTR(sampler_t)
-DECL_IB_CAST_OBJECT_TO_GENERIC_PTR(read_only pipe int)
-DECL_IB_CAST_OBJECT_TO_GENERIC_PTR(write_only pipe int)
 DECL_IB_CAST_OBJECT_TO_GENERIC_PTR(event_t)
-DECL_IB_CAST_OBJECT_TO_GENERIC_PTR(reserve_id_t)
 
 #define DECL_IB_CAST_OBJECT_TO_GENERIC_PTR_FOR_AQ(ACCESS_QUAL)                                                         \
   DECL_IB_CAST_OBJECT_TO_GENERIC_PTR_WITH_AQ(ACCESS_QUAL, image1d_t)                                                   \
@@ -49,27 +44,13 @@ DECL_IB_CAST_OBJECT_TO_GENERIC_PTR_FOR_AQ(read_only)
 DECL_IB_CAST_OBJECT_TO_GENERIC_PTR_FOR_AQ(read_write)
 DECL_IB_CAST_OBJECT_TO_GENERIC_PTR_FOR_AQ(write_only)
 
-clk_event_t __attribute__((overloadable)) __builtin_IB_convert_object_type_to_ocl_clk_event(void *object);
 constant struct __spirv_Sampler *__attribute__((overloadable))
 __builtin_IB_convert_object_type_to_spirv_sampler(void *object);
 event_t __attribute__((overloadable)) __builtin_IB_convert_object_type_to_ocl_event(void *object);
-generic clk_event_t *__attribute__((overloadable)) __builtin_IB_convert_object_type_to_ocl_clk_event_ptr(void *object);
 global struct __spirv_Image__void_1_0_0_0_0_0_0 *__attribute__((overloadable))
 __builtin_IB_convert_object_type_to_spirv_image(void *object);
-global struct __spirv_Pipe__0 *__attribute__((overloadable))
-__builtin_IB_convert_object_type_to_spirv_pipe_ro(void *object);
-global struct __spirv_Pipe__1 *__attribute__((overloadable))
-__builtin_IB_convert_object_type_to_spirv_pipe_wo(void *object);
-__private struct __spirv_DeviceEvent *__attribute__((overloadable))
-__builtin_IB_convert_object_type_to_spirv_deviceevent(void *object);
 __private struct __spirv_Event *__attribute__((overloadable))
 __builtin_IB_convert_object_type_to_spirv_event(void *object);
-__private struct __spirv_Queue *__attribute__((overloadable))
-__builtin_IB_convert_object_type_to_spirv_queue(void *object);
-__private struct __spirv_ReserveId *__attribute__((overloadable))
-__builtin_IB_convert_object_type_to_spirv_reserveid(void *object);
-queue_t __attribute__((overloadable)) __builtin_IB_convert_object_type_to_ocl_queue(void *object);
-reserve_id_t __attribute__((overloadable)) __builtin_IB_convert_object_type_to_ocl_reserveid(void *object);
 
 // Access of image and sampler parameters
 
@@ -142,12 +123,6 @@ float4 __builtin_IB_OCL_2darr_ld2dms(long, int4, int, float4);
 uint4 __builtin_IB_OCL_2darr_ld2dmsui(long, int4, int, float4);
 
 long __builtin_IB_convert_sampler_to_int(sampler_t);
-
-// Convert Functions for pipes and samplers
-#if (__OPENCL_C_VERSION__ >= CL_VERSION_2_0)
-__global void *__builtin_IB_convert_pipe_ro_to_intel_pipe(pipe int);
-__global void *__builtin_IB_convert_pipe_wo_to_intel_pipe(write_only pipe int);
-#endif
 
 // Image writes
 void __builtin_IB_write_1darr_u1i(long, int2, uint, int);
@@ -631,13 +606,6 @@ void __builtin_IB_va_centroid(__local uchar *dst, float2 coords, int2 size, long
 void __builtin_IB_va_boolcentroid(__local uchar *dst, float2 coords, int2 size, long srcImgId, int i_accelerator);
 void __builtin_IB_va_boolsum(__local uchar *dst, float2 coords, int2 size, long srcImgId, int i_accelerator);
 short4 __builtin_IB_va_convolve_16x4(float2 coords, long srcImgId, int i_accelerator);
-
-// Device Enqueue
-__global void *__builtin_IB_get_default_device_queue();
-__global void *__builtin_IB_get_event_pool();
-uint __builtin_IB_get_max_workgroup_size();
-uint __builtin_IB_get_parent_event();
-uint __builtin_IB_get_prefered_workgroup_multiple();
 
 // Generic Address Space
 __local void *__builtin_IB_to_local(void *);

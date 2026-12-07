@@ -17,7 +17,6 @@ add_subdirectory(BIFTransforms)
 add_subdirectory(BreakConstantExpr)
 add_subdirectory(BreakdownIntrinsic)
 add_subdirectory(CorrectlyRoundedDivSqrt)
-add_subdirectory(DeviceEnqueueFuncs)
 add_subdirectory(DisableLoopUnrollOnRetry)
 add_subdirectory(DpasFuncs)
 add_subdirectory(BfloatBuiltins)
@@ -96,7 +95,6 @@ set(IGC_BUILD__SRC__Optimizer_OpenCLPasses_All
     ${IGC_BUILD__SRC__OpenCLPasses_Decompose2DBlockFuncsWithHoisting}
     ${IGC_BUILD__SRC__OpenCLPasses_Decompose2DBlockFuncs}
     ${IGC_BUILD__SRC__OpenCLPasses_DiamondChainMergePass}
-    ${IGC_BUILD__SRC__OpenCLPasses_DeviceEnqueueFuncs}
     ${IGC_BUILD__SRC__OpenCLPasses_DisableLoopUnrollOnRetry}
     ${IGC_BUILD__SRC__OpenCLPasses_DpasFuncs}
     ${IGC_BUILD__SRC__OpenCLPasses_BfloatBuiltins}
@@ -171,7 +169,6 @@ set(IGC_BUILD__HDR__Optimizer_OpenCLPasses_All
     ${IGC_BUILD__HDR__OpenCLPasses_BreakdownIntrinsic}
     ${IGC_BUILD__HDR__OpenCLPasses_BindlessImage}
     ${IGC_BUILD__HDR__OpenCLPasses_CorrectlyRoundedDivSqrt}
-    ${IGC_BUILD__HDR__OpenCLPasses_DeviceEnqueueFuncs}
     ${IGC_BUILD__HDR__OpenCLPasses_Decompose2DBlockFuncsWithHoisting}
     ${IGC_BUILD__HDR__OpenCLPasses_Decompose2DBlockFuncs}
     ${IGC_BUILD__HDR__OpenCLPasses_DiamondChainMergePass}
@@ -251,7 +248,6 @@ set(IGC_BUILD_Compiler_OpenCLPasses_Groups
     Compiler__OpenCLPasses_CorrectlyRoundedDivSqrt
     Compiler__OpenCLPasses_Decompose2DBlockFuncsWithHoisting
     Compiler__OpenCLPasses_Decompose2DBlockFuncs
-    Compiler__OpenCLPasses_DeviceEnqueueFuncs
     Compiler__OpenCLPasses_DisableLoopUnrollOnRetry
     Compiler__OpenCLPasses_DpasFuncs
     Compiler__OpenCLPasses_BfloatBuiltins

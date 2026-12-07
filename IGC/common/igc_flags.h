@@ -1098,9 +1098,6 @@ DECLARE_IGC_REGKEY(bool, PrintVerboseGenericControlFlowLog, 0,
                    "Forces compiler to print detailed log about additional control flow generated due to a presence of "
                    "generic memory operations",
                    ALWAYS)
-DECLARE_IGC_REGKEY(bool, ForceStatelessForQueueT, true,
-                   "In OCL, force to use stateless memory to hold queue_t*. This is a legacy feature to be removed.",
-                   DEBUG_ONLY)
 DECLARE_IGC_REGKEY(
     bool, ForceMemoryFenceBeforeEOT, false,
     "Forces inserting SLM or gloabal memory fence before EOT if shader writes to SLM or goblam memory respectively.",

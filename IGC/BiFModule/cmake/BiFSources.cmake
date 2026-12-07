@@ -14,8 +14,6 @@ set(IGC_BIF_OCL_SOURCES
     Languages/OpenCL/IBiF_Impl.cl
     Languages/OpenCL/IBiF_Conversions.cl
     Languages/OpenCL/IBiF_Shuffle.cl
-    Languages/OpenCL/IBiF_Device_Enqueue.cl
-    Languages/OpenCL/IBiF_Device_Enqueue_IGIL.cl
     Languages/OpenCL/IBiF_Images.cl
     Languages/OpenCL/IBiF_Intrinsics_Impl.cl
     Languages/OpenCL/Common/clamp.cl
@@ -181,7 +179,6 @@ set(IGC_BIF_OCL_SOURCES
     Languages/OpenCL/Raytracing/IBiF_intel_rt_utils.cl
     Languages/OpenCL/Raytracing/IBiF_intel_rt_production.cl
     Languages/OpenCL/IBiF_Barrier.cl
-    Languages/OpenCL/IBiF_Pipe.cl
 )
 
 # SPIR-V built-ins
@@ -460,15 +457,12 @@ set(IGC_BIF_SPIRV_SOURCES
     Implementation/SPV_INTEL_fp_conversions/StochasticRound_fp16.cl
     Implementation/SPV_INTEL_fp_conversions/conversions_fp8.cl
     Implementation/SPV_INTEL_fp_conversions/StochasticRound_fp8.cl
-    Implementation/device_side_enqueue.cl
-    Implementation/device_side_enqueue_marker.cl
     Implementation/group.cl
     Implementation/group_broadcast.cl
     Implementation/subgroup_shuffle.cl
     Implementation/subgroup_mask.cl
     Implementation/group_sort.cl
     Implementation/images.cl
-    Implementation/pipe.cl
     Implementation/prefetch.cl
     Implementation/relational.cl
     Implementation/shuffle.cl
@@ -592,7 +586,6 @@ set(IGC_BIF_BFLOAT_SOURCES
 # SPIR-V built-ins that depend on the pointer size, built for 32 and 64 bits
 set(IGC_BIF_SPIRV_SIZE_T_SOURCES
     Implementation/workitem.cl
-    Implementation/build_nd_range.cl
     Implementation/sycl_image_handle.cl
 )
 
@@ -601,5 +594,4 @@ set(IGC_BIF_OCL_SIZE_T_SOURCES
     Languages/OpenCL/PointerSize/IBiF_size_t.cl
     Languages/OpenCL/PointerSize/IBiF_VLoadStore.cl
     Languages/OpenCL/PointerSize/IBiF_WIFuncs.cl
-    Languages/OpenCL/PointerSize/IBiF_Device_Enqueue_size_t.cl
 )

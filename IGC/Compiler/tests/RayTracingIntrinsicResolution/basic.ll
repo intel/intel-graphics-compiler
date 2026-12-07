@@ -53,13 +53,13 @@ declare i32 addrspace(1)* @llvm.genx.GenISA.InlinedData.p1i32(i32)
 !0 = !{void (i32, i8 addrspace(1)*, i8 addrspace(1)*, i16, <2 x i8 addrspace(1)*>)* @test_rti, !1}
 !1 = !{!2}
 !2 = !{!"function_type", i32 0}
-!8 = !{!"argId", i32 50}
+!8 = !{!"argId", i32 43}
 !9 = !{!"implicitArgInfoListVec[0]", !8}
-!10 = !{!"argId", i32 51}
+!10 = !{!"argId", i32 44}
 !11 = !{!"implicitArgInfoListVec[1]", !10}
-!12 = !{!"argId", i32 53}
+!12 = !{!"argId", i32 46}
 !13 = !{!"implicitArgInfoListVec[2]", !12}
-!14 = !{!"argId", i32 52}
+!14 = !{!"argId", i32 45}
 !15 = !{!"implicitArgInfoListVec[3]", !14}
 !16 = !{!"implicitArgInfoList", !9, !11, !13, !15}
 !17 = !{!"FuncMDMap[0]", void (i32, i8 addrspace(1)*, i8 addrspace(1)*, i16, <2 x i8 addrspace(1)*>)* @test_rti}

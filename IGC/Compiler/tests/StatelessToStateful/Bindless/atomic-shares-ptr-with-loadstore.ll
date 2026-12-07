@@ -74,10 +74,10 @@ declare i64 @llvm.genx.GenISA.intatomicrawA64.i64.p1i64.p1i64(i64 addrspace(1)*,
 !34 = !{!"argId", i32 15}
 !35 = !{!"explicitArgNum", i32 1}
 !36 = !{!"implicitArgInfoListVec[1]", !34, !35}
-!37 = !{!"argId", i32 54}
+!37 = !{!"argId", i32 47}
 !38 = !{!"explicitArgNum", i32 0}
 !39 = !{!"implicitArgInfoListVec[2]", !37, !38}
-!40 = !{!"argId", i32 54}
+!40 = !{!"argId", i32 47}
 !41 = !{!"explicitArgNum", i32 1}
 !42 = !{!"implicitArgInfoListVec[3]", !40, !41}
 !43 = !{!"implicitArgInfoList", !33, !36, !39, !42}

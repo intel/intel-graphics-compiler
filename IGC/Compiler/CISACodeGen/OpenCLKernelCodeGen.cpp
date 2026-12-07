@@ -2068,7 +2068,6 @@ void COpenCLKernel::FillKernel(SIMDMode simdMode) {
   m_kernelInfo.m_kernelProgram.gatherMapSize = 0;
   m_kernelInfo.m_kernelProgram.bindingTableEntryCount = 0;
 
-  m_kernelInfo.m_executionEnvironment.HasDeviceEnqueue = false;
   m_kernelInfo.m_executionEnvironment.IsSingleProgramFlow = false;
   // m_kernelInfo.m_executionEnvironment.PerSIMDLanePrivateMemorySize = m_perWIStatelessPrivateMemSize;
   m_kernelInfo.m_executionEnvironment.HasFixedWorkGroupSize = false;
