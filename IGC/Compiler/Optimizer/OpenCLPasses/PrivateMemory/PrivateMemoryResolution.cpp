@@ -29,6 +29,7 @@ SPDX-License-Identifier: MIT
 #include "llvmWrapper/IR/DebugInfo.h"
 #include "llvmWrapper/IR/IRBuilder.h"
 #include "llvmWrapper/IR/IntrinsicInst.h"
+#include <llvm/ADT/APInt.h>
 #include <llvm/ADT/STLExtras.h>
 #include <llvm/ADT/SmallSet.h>
 #include <llvm/ADT/SmallVector.h>
@@ -134,6 +135,7 @@ public:
   void handleLifetimeMark(IntrinsicInst *inst);
   void handlePredicatedLoadInst(PredicatedLoadIntrinsic *pPredLoad, Value *pScalarizedIdx);
   void handleICmpInst(ICmpInst *ICmp, Value *SourcePointer, Value *ScalarizedIdx);
+  void handleCallArg(CallInst *Call, Value *Ptr, Value *ScalarizedIdx);
   bool useNewAlgo() { return true; }
 
 private:
@@ -149,6 +151,8 @@ private:
 
   // Return chunk number that byteOffset belongs to
   Value *getChunkNum(IGCLLVM::IRBuilder<> &IRB, Value *OffsetInBytes);
+  // Return the address of the first byte of chunk number ChunkNo.
+  Value *getChunkAddress(IGCLLVM::IRBuilder<> &IRB, Value *ChunkNo);
   // Return the offset within chunk that byteOffset points to
   Value *getChunkOff(IGCLLVM::IRBuilder<> &IRB, Value *OFfsetInBytes);
   // Compute the SoA-transposed private-memory element pointer for an access of
@@ -250,21 +254,43 @@ void PrivateMemoryResolution::expandPrivateMemoryForVla(uint32_t &maxPrivateMem,
 }
 
 
+// The allocas an argument receives pointers into and the offsets into them (empty if it can receive other pointers).
+using ArgTrace = SmallVector<SoATracedAlloca, 4>;
+
+static void addTracedOffset(ArgTrace &Trace, AllocaInst *AI, std::optional<int64_t> Offset) {
+  auto It = llvm::find_if(Trace, [AI](const SoATracedAlloca &TA) { return TA.Alloca == AI; });
+  if (It == Trace.end()) {
+    Trace.push_back({AI});
+    It = &Trace.back();
+  }
+  It->addOffset(Offset);
+}
+
 // Alloca that flows to the function call argument can only be promoted if all other flows to that argument can be
-// promoted. Return only allocas that are on supported path.
-static SmallVector<AllocaInst *, 8>
-traceArgToAlloca(Function &F, unsigned ArgIdx, SmallPtrSetImpl<Function *> &UnsupportedFns,
-                 DenseMap<Argument *, SmallVector<AllocaInst *, 8>> &ArgToAllocaCache) {
-  SmallPtrSet<AllocaInst *, 8> RootAllocas;
+// promoted. Return the allocas on the supported path with the offsets into them the argument receives.
+static ArgTrace traceArgToAlloca(Function &F, unsigned ArgIdx, SmallPtrSetImpl<Function *> &UnsupportedFns,
+                                 DenseMap<Argument *, ArgTrace> &ArgToAllocaCache) {
+  const DataLayout &DL = F.getParent()->getDataLayout();
+  ArgTrace Trace;
   for (Use &U : F.uses()) {
     auto *CI = dyn_cast<CallInst>(U.getUser());
     if (!CI)
       continue;
     if (!CI->isCallee(&U) || !CI->getFunctionType() || CI->getFunctionType() != F.getFunctionType())
       return {};
-    Value *V = SoAAcrossFNUtil::stripToSoARoot(CI->getArgOperand(ArgIdx));
+    // The byte offset of the pointer passed from its root, unknown if a GEP on the way has a non-constant one.
+    std::optional<int64_t> Offset = 0;
+    auto AddGEPOffset = [&](const GetElementPtrInst &GEP) {
+      APInt GEPOffset(DL.getIndexTypeSizeInBits(GEP.getType()), 0);
+      if (Offset && GEP.accumulateConstantOffset(DL, GEPOffset))
+        *Offset += GEPOffset.getSExtValue();
+      else
+        Offset.reset();
+      return true;
+    };
+    Value *V = SoAAcrossFNUtil::stripToSoARoot(CI->getArgOperand(ArgIdx), AddGEPOffset);
     if (auto *AI = dyn_cast<AllocaInst>(V)) {
-      RootAllocas.insert(AI);
+      addTracedOffset(Trace, AI, Offset);
       continue;
     }
     auto *Arg = dyn_cast<Argument>(V);
@@ -275,19 +301,23 @@ traceArgToAlloca(Function &F, unsigned ArgIdx, SmallPtrSetImpl<Function *> &Unsu
       return {};
 
     // Use memoized result if available
-    if (auto It = ArgToAllocaCache.find(Arg); It != ArgToAllocaCache.end()) {
-      if (It->second.empty())
-        return {};
-      RootAllocas.insert(It->second.begin(), It->second.end());
-      continue;
+    auto It = ArgToAllocaCache.find(Arg);
+    if (It == ArgToAllocaCache.end()) {
+      ArgTrace SubTrace = traceArgToAlloca(*Arg->getParent(), Arg->getArgNo(), UnsupportedFns, ArgToAllocaCache);
+      It = ArgToAllocaCache.try_emplace(Arg, std::move(SubTrace)).first;
     }
-    auto SubCallAllocas = traceArgToAlloca(*Arg->getParent(), Arg->getArgNo(), UnsupportedFns, ArgToAllocaCache);
-    ArgToAllocaCache[Arg] = SubCallAllocas;
-    if (SubCallAllocas.empty())
+    const ArgTrace &Sub = It->second;
+    if (Sub.empty())
       return {};
-    RootAllocas.insert(SubCallAllocas.begin(), SubCallAllocas.end());
+    // The arg passed on points into the allocas at its own offsets, moved by Offset.
+    for (const SoATracedAlloca &SubTA : Sub) {
+      for (int64_t SubOffset : SubTA.ConstOffsets)
+        addTracedOffset(Trace, SubTA.Alloca, Offset ? std::optional<int64_t>(*Offset + SubOffset) : std::nullopt);
+      if (SubTA.HasDynamicOffset)
+        addTracedOffset(Trace, SubTA.Alloca, std::nullopt);
+    }
   }
-  return SmallVector<AllocaInst *, 8>(RootAllocas.begin(), RootAllocas.end());
+  return Trace;
 }
 
 // Prune SupportedFnArgs if some of the allocas that reach args we think are supported also reach unsupported args.
@@ -296,11 +326,15 @@ static void pruneSupportedFnArgs(SupportedSoAFnArgs &SupportedFnArgs,
                                  IGC::MismatchDetectionStrategy Strategy) {
   // Initially fill rejected allocas with those that have flow from args, but that themselves have unsupported flows
   SmallPtrSet<AllocaInst *, 8> RejectedAllocas;
+  auto RejectAllTraced = [&](const SoAArgInfo &Info) {
+    for (const SoATracedAlloca &TA : Info.TracedAllocas)
+      RejectedAllocas.insert(TA.Alloca);
+  };
   llvm::for_each(SupportedFnArgs, [&](auto &KV) {
     llvm::for_each(KV.second, [&](const SoAArgInfo &Info) {
-      for (AllocaInst *AI : Info.TracedAllocas) {
-        if (!AllocasReachingArgs.contains(AI))
-          RejectedAllocas.insert(AI);
+      for (const SoATracedAlloca &TA : Info.TracedAllocas) {
+        if (!AllocasReachingArgs.contains(TA.Alloca))
+          RejectedAllocas.insert(TA.Alloca);
       }
     });
   });
@@ -327,14 +361,13 @@ static void pruneSupportedFnArgs(SupportedSoAFnArgs &SupportedFnArgs,
     llvm::erase_if(ArgInfos, [&](const SoAArgInfo &Info) {
       if (Info.TracedAllocas.size() <= 1)
         return false;
-      unsigned int PartitionSize = AllocaToPartitionSize.lookup(Info.TracedAllocas.front());
-      for (AllocaInst *AI : Info.TracedAllocas) {
-        if (AllocaToPartitionSize.lookup(AI) != PartitionSize) {
-          RejectedAllocas.insert(Info.TracedAllocas.begin(), Info.TracedAllocas.end());
-          return true;
-        }
-      }
-      return false;
+      unsigned int PartitionSize = AllocaToPartitionSize.lookup(Info.TracedAllocas.front().Alloca);
+      if (llvm::none_of(Info.TracedAllocas, [&](const SoATracedAlloca &TA) {
+            return AllocaToPartitionSize.lookup(TA.Alloca) != PartitionSize;
+          }))
+        return false;
+      RejectAllTraced(Info);
+      return true;
     });
   });
 
@@ -347,9 +380,10 @@ static void pruneSupportedFnArgs(SupportedSoAFnArgs &SupportedFnArgs,
     for (auto &[_, ArgInfos] : SupportedFnArgs) {
       size_t NumArgs = ArgInfos.size();
       llvm::erase_if(ArgInfos, [&](const SoAArgInfo &Info) {
-        if (llvm::none_of(Info.TracedAllocas, [&](AllocaInst *AI) { return RejectedAllocas.contains(AI); }))
+        if (llvm::none_of(Info.TracedAllocas,
+                          [&](const SoATracedAlloca &TA) { return RejectedAllocas.contains(TA.Alloca); }))
           return false;
-        RejectedAllocas.insert(Info.TracedAllocas.begin(), Info.TracedAllocas.end());
+        RejectAllTraced(Info);
         return true;
       });
       IsChanged |= ArgInfos.size() != NumArgs;
@@ -360,7 +394,7 @@ static void pruneSupportedFnArgs(SupportedSoAFnArgs &SupportedFnArgs,
   for (auto &[_, ArgInfos] : SupportedFnArgs) {
     for (SoAArgInfo &Info : ArgInfos) {
       IGC_ASSERT_MESSAGE(!Info.TracedAllocas.empty(), "supported arg without traced allocas");
-      Info.PartitionBytes = AllocaToPartitionSize.lookup(Info.TracedAllocas.front());
+      Info.PartitionBytes = AllocaToPartitionSize.lookup(Info.TracedAllocas.front().Alloca);
     }
   }
 
@@ -378,7 +412,7 @@ void PrivateMemoryResolution::collectCrossFunctionInfo(llvm::Module &M, IGC::Mis
                                             getAnalysisIfAvailable<GenXFunctionGroupAnalysis>(), m_pMdUtils,
                                             UnsupportedFns);
   // memoization helpers
-  DenseMap<Argument *, SmallVector<AllocaInst *, 8>> ArgToAllocaCache;
+  DenseMap<Argument *, ArgTrace> ArgToAllocaCache;
   DenseMap<Argument *, std::optional<SmallVector<Argument *, 8>>> ArgToArgCache;
 
   SmallPtrSet<AllocaInst *, 8> AllocasReachingArgs;
@@ -390,11 +424,11 @@ void PrivateMemoryResolution::collectCrossFunctionInfo(llvm::Module &M, IGC::Mis
     for (unsigned I = 0; I < F.arg_size(); ++I) {
       auto *Arg = F.getArg(I);
       if (Arg->getType()->isPointerTy() && !Arg->hasStructRetAttr() && !Arg->hasByValAttr()) {
-        auto Allocas = traceArgToAlloca(F, I, UnsupportedFns, ArgToAllocaCache);
-        if (Allocas.empty()) {
+        ArgTrace Trace = traceArgToAlloca(F, I, UnsupportedFns, ArgToAllocaCache);
+        if (Trace.empty()) {
           continue;
         }
-        SupportedFnArgs[&F].push_back({I, Allocas});
+        SupportedFnArgs[&F].push_back({I, std::move(Trace)});
       }
     }
 
@@ -410,6 +444,30 @@ void PrivateMemoryResolution::collectCrossFunctionInfo(llvm::Module &M, IGC::Mis
   }
 
   pruneSupportedFnArgs(SupportedFnArgs, AllocasReachingArgs, Strategy);
+}
+
+// A promoted argument points at a SoA chunk of the lane, which is only aligned to the partition size. Lower a larger
+// alignment on the argument and on the call sites passing it.
+static void lowerPromotedArgAlign(Function &F, unsigned ArgNo, unsigned PartitionBytes) {
+  LLVMContext &Ctx = F.getContext();
+  auto GetLowered = [&](MaybeAlign A) -> std::optional<llvm::Attribute> {
+    if (!A || commonAlignment(*A, PartitionBytes) == *A)
+      return std::nullopt;
+    return llvm::Attribute::getWithAlignment(Ctx, commonAlignment(*A, PartitionBytes));
+  };
+  if (auto NewAlign = GetLowered(F.getArg(ArgNo)->getParamAlign())) {
+    F.removeParamAttr(ArgNo, llvm::Attribute::Alignment);
+    F.addParamAttr(ArgNo, *NewAlign);
+  }
+  for (User *U : F.users()) {
+    auto *Call = dyn_cast<CallBase>(U);
+    if (!Call || Call->getCalledFunction() != &F)
+      continue;
+    if (auto NewAlign = GetLowered(Call->getParamAlign(ArgNo))) {
+      Call->removeParamAttr(ArgNo, llvm::Attribute::Alignment);
+      Call->addParamAttr(ArgNo, *NewAlign);
+    }
+  }
 }
 
 bool PrivateMemoryResolution::resolvePromotedArguments() {
@@ -436,6 +494,7 @@ bool PrivateMemoryResolution::resolvePromotedArguments() {
       TransposePrivMem Helper(DL, BaseAsInt, SimdSize, Info.PartitionBytes);
       Helper.HandleAllocaSources(Arg, Builder.getInt32(0));
       Helper.EraseDeadCode();
+      lowerPromotedArgAlign(*F, Info.ArgIndex, Info.PartitionBytes);
       Changed = true;
     }
   }
@@ -968,6 +1027,12 @@ Value *TransposePrivMem::getChunkNum(IGCLLVM::IRBuilder<> &IRB, Value *OffsetInB
   return chunkNo;
 }
 
+Value *TransposePrivMem::getChunkAddress(IGCLLVM::IRBuilder<> &IRB, Value *ChunkNo) {
+  Value *ChunkBytesPerWI = IRB.CreateMul(ChunkNo, IRB.getInt32(m_chunkBytes));
+  Value *ChunkByteOffset = IRB.CreateMul(m_simdSize, ChunkBytesPerWI);
+  return addOffset(IRB, m_DL, m_bufferBase, ChunkByteOffset);
+}
+
 Value *TransposePrivMem::getChunkOff(IGCLLVM::IRBuilder<> &IRB, Value *OffsetInBytes) {
   Value *chunkOffset = IRB.CreateAnd(OffsetInBytes, m_offsetMask);
   return chunkOffset;
@@ -980,10 +1045,7 @@ Value *TransposePrivMem::getTransposedEltPtr(IGCLLVM::IRBuilder<> &IRB, Type *Ac
   IGC_ASSERT(isPowerOf2_32(bytes));
 
   Value *chunkNo = getChunkNum(IRB, pScalarizedIdx);
-  Value *chunkVal = IRB.getInt32(m_chunkBytes);
-  Value *chunkBytesPerWI = IRB.CreateMul(chunkNo, chunkVal);
-  Value *chunkByteOffset = IRB.CreateMul(m_simdSize, chunkBytesPerWI);
-  Value *addr = addOffset(IRB, m_DL, m_bufferBase, chunkByteOffset);
+  Value *addr = getChunkAddress(IRB, chunkNo);
 
   Value *eltIx;
   if (bytes == m_chunkBytes) {
@@ -1135,13 +1197,31 @@ void TransposePrivMem::handleICmpInst(ICmpInst *ICmp, Value *SourcePointer, Valu
   if (!Offset0 || !Offset1)
     return;
 
-  // SOALayoutChecker only accepts operands reached through inbounds GEPs, so both offsets lie within the alloca and
-  // are non-negative: they compare like the pointers, with the same unsigned predicate.
+  // SOALayoutChecker only accepts operands reached through inbounds GEPs, and GEPs from a promoted arguments with
+  // offsets have non-negative indices: they compare like the pointers, with the same unsigned predicate.
   IGCLLVM::IRBuilder<> IRB(ICmp);
   Value *Replacement = IRB.CreateICmp(ICmp->getPredicate(), Offset0, Offset1);
   ICmp->replaceAllUsesWith(Replacement);
   ICmpOffsets.erase(ICmp);
   ICmp->eraseFromParent();
+}
+
+// A pointer at byte offset O of the promoted memory is passed to a callee as the address of its chunk. O is a multiple
+// of the chunk size C (SOALayoutChecker), so the callee, which addresses the bytes at offset Y from its argument as
+// chunk Y / C after that address, reaches byte O + Y: (O + Y) / C = O / C + Y / C.
+void TransposePrivMem::handleCallArg(CallInst *Call, Value *Ptr, Value *ScalarizedIdx) {
+  if (auto *C = dyn_cast<ConstantInt>(ScalarizedIdx); C && C->isZero()) {
+    // The base, replaced with the promoted buffer together with the alloca or argument.
+    return;
+  }
+  IGCLLVM::IRBuilder<> IRB(Call);
+  Value *Addr = getChunkAddress(IRB, getChunkNum(IRB, ScalarizedIdx));
+  Value *ChunkPtr = convertToPtr(IRB, m_DL, Addr, IGCLLVM::PointerType::get(IRB.getInt8Ty(), ADDRESS_SPACE_PRIVATE));
+  ChunkPtr = IRB.CreatePointerBitCastOrAddrSpaceCast(ChunkPtr, Ptr->getType());
+  for (Use &Arg : Call->args()) {
+    if (Arg.get() == Ptr)
+      Arg.set(ChunkPtr);
+  }
 }
 
 void TransposePrivMem::handlePredicatedLoadInst(PredicatedLoadIntrinsic *pPredLoad, Value *pScalarizedIdx) {

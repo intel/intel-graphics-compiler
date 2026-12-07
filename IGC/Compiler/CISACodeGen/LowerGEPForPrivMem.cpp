@@ -509,7 +509,14 @@ bool SOALayoutChecker::hasUnsupportedAccess(bool IsNewAlgo) const {
     llvm::SmallVector<llvm::Argument *, 4> CalleeArgs;
     if (!getSupportedCalleeArgs(*CI, V, CalleeArgs))
       return false;
-    if (!CalleeArgs.empty() && !hasZeroOffset(V))
+    // Passed arguments need to be aligned to the start of a SoA chunk. The callee receives the offset as an unsigned
+    // chunk address, so it must not be negative either: each GEP on the chain either keeps the pointer within the
+    // alloca (inbounds) or does not move it back.
+    auto IsNonNegativeStep = [&](const llvm::GetElementPtrInst &GEP) {
+      return GEP.isInBounds() || hasNonNegativeIndices(GEP);
+    };
+    if (!CalleeArgs.empty() &&
+        (!isAlignedChain(V, SOAPartitionBytes) || !SoAAcrossFNUtil::stripToSoARoot(V, IsNonNegativeStep)))
       return false;
     Worklist.append(CalleeArgs.begin(), CalleeArgs.end());
     return true;
@@ -579,6 +586,13 @@ bool SOALayoutChecker::hasUnsupportedAccess(bool IsNewAlgo) const {
         if (IID == llvm::Intrinsic::lifetime_start || IID == llvm::Intrinsic::lifetime_end || isDebugInst(II))
           continue;
       }
+
+      // For GEPs rooted at the function argument, ensure that all indices are non-negative unless the whole alloca has
+      // been passed.
+      if (auto *GEP = llvm::dyn_cast<llvm::GetElementPtrInst>(U); GEP && IsNewAlgo && !hasNonNegativeIndices(*GEP))
+        if (auto *Arg = llvm::dyn_cast_or_null<llvm::Argument>(SoAAcrossFNUtil::stripToSoARoot(GEP)))
+          if (const SoAArgInfo *Info = getArgInfo(Arg); Info && Info->mayHaveNonZeroOffset())
+            return true;
 
       if (llvm::isa<llvm::GetElementPtrInst, llvm::BitCastInst, llvm::AddrSpaceCastInst, llvm::PHINode,
                     llvm::SelectInst>(U)) {
@@ -797,7 +811,8 @@ bool SOALayoutChecker::isProfitable() const {
 }
 
 // Return true if the constant index accesses of the alloca, or of any callee arg it is passed to, cover the whole
-// alloca or contain a long run of consecutive elements of one array.
+// alloca or contain a long run of consecutive elements of one array. The accesses through a callee arg are placed at
+// the offsets the alloca is passed to it at.
 bool SOALayoutChecker::hasUnprofitableAllocaAccess() const {
   std::optional<SmallVector<ByteRange, 8>> ArrayRanges;
   auto GetArrayRanges = [&]() -> llvm::ArrayRef<ByteRange> {
@@ -808,7 +823,7 @@ bool SOALayoutChecker::hasUnprofitableAllocaAccess() const {
     }
     return *ArrayRanges;
   };
-  if (isUnprofitableSoAAccessPattern(collectAllConstArrayIndices(&allocaRef, SOAPartitionBytes), GetArrayRanges))
+  if (isUnprofitableSoAAccessPattern(collectAllConstArrayIndices(&allocaRef, SOAPartitionBytes, {0}), GetArrayRanges))
     return true;
 
   if (!SupportedFnArgs)
@@ -816,10 +831,12 @@ bool SOALayoutChecker::hasUnprofitableAllocaAccess() const {
 
   for (const auto &[F, ArgInfos] : *SupportedFnArgs) {
     for (const SoAArgInfo &Info : ArgInfos) {
-      if (!llvm::is_contained(Info.TracedAllocas, &allocaRef))
+      const SoATracedAlloca *Traced = Info.find(&allocaRef);
+      if (!Traced)
         continue;
-      if (isUnprofitableSoAAccessPattern(collectAllConstArrayIndices(F->getArg(Info.ArgIndex), SOAPartitionBytes),
-                                         GetArrayRanges))
+      SmallVector<uint64_t> Indices =
+          collectAllConstArrayIndices(F->getArg(Info.ArgIndex), SOAPartitionBytes, Traced->ConstOffsets);
+      if (isUnprofitableSoAAccessPattern(Indices, GetArrayRanges))
         return true;
     }
   }
@@ -828,8 +845,10 @@ bool SOALayoutChecker::hasUnprofitableAllocaAccess() const {
 
 // Simple heuristic that collects the elements touched by loads and stores reached from V through casts and GEPs
 // with a constant offset. GEPs are handled by their constant byte offset, so both typed (gep i32, ptr %p, i64 1)
-// and byte (gep i8, ptr %p, i64 4) forms are supported.
-SmallVector<uint64_t> SOALayoutChecker::collectAllConstArrayIndices(Value *V, uint64_t ElemSize) const {
+// and byte (gep i8, ptr %p, i64 4) forms are supported. V can point at each of VOffsets bytes into the alloca, so every
+// access is recorded at each of them.
+SmallVector<uint64_t> SOALayoutChecker::collectAllConstArrayIndices(Value *V, uint64_t ElemSize,
+                                                                    ArrayRef<int64_t> VOffsets) const {
   if (ElemSize == 0)
     return {};
   SmallVector<uint64_t> Indices;
@@ -867,11 +886,14 @@ SmallVector<uint64_t> SOALayoutChecker::collectAllConstArrayIndices(Value *V, ui
         return {};
       }
 
-      if (AccessType != nullptr) {
-        if (PtrOffset < 0 || PtrOffset % ElemSize != 0)
+      if (AccessType == nullptr)
+        continue;
+      uint64_t AccessSize = pDL->getTypeStoreSize(AccessType);
+      for (int64_t VOffset : VOffsets) {
+        int64_t AccessOffset = VOffset + PtrOffset;
+        if (AccessOffset < 0 || AccessOffset % (int64_t)ElemSize != 0)
           return {};
-        uint64_t AccessSize = pDL->getTypeStoreSize(AccessType);
-        uint64_t First = PtrOffset / ElemSize;
+        uint64_t First = AccessOffset / ElemSize;
         for (uint64_t I = First, E = First + divideCeil(AccessSize, ElemSize); I < E; ++I)
           Indices.push_back(I);
       }
@@ -987,10 +1009,11 @@ bool SOALayoutChecker::isChunkSpanningType(Type *Ty) const {
   return !Ty->isVectorTy() && Bytes > SOAPartitionBytes && (Bytes % SOAPartitionBytes) == 0;
 }
 
-bool SOALayoutChecker::hasZeroOffset(llvm::Value *V) const {
-  const Value *Root =
-      SoAAcrossFNUtil::stripToSoARoot(V, [](const GetElementPtrInst &GEP) { return GEP.hasAllZeroIndices(); });
-  return Root && isSoARoot(Root);
+bool SOALayoutChecker::hasNonNegativeIndices(const llvm::GetElementPtrInst &GEP) const {
+  for (auto GTI = gep_type_begin(GEP), GTE = gep_type_end(GEP); GTI != GTE; ++GTI)
+    if (!GTI.getStructTypeOrNull() && !computeKnownBits(GTI.getOperand(), *pDL).isNonNegative())
+      return false;
+  return true;
 }
 
 bool SOALayoutChecker::isSoARoot(const llvm::Value *Ptr) const {
@@ -1381,23 +1404,25 @@ bool SOALayoutChecker::visitIntrinsicInst(IntrinsicInst &II) {
   return IID == llvm::Intrinsic::lifetime_start || IID == llvm::Intrinsic::lifetime_end;
 }
 
-bool SOALayoutChecker::isSupportedArg(const Argument *Arg) const {
+const SoAArgInfo *SOALayoutChecker::getArgInfo(const Argument *Arg) const {
   if (!SupportedFnArgs)
-    return false;
+    return nullptr;
   auto *F = Arg->getParent();
   auto It = SupportedFnArgs->find(F);
   if (It == SupportedFnArgs->end())
-    return false;
+    return nullptr;
   auto &ArgInfos = It->second;
 
   auto InfoIt = llvm::find_if(ArgInfos, [&](const SoAArgInfo &Info) { return Info.ArgIndex == Arg->getArgNo(); });
   if (InfoIt == ArgInfos.end())
-    return false;
+    return nullptr;
 
-  IGC_ASSERT_MESSAGE(llvm::is_contained(InfoIt->TracedAllocas, &allocaRef),
+  IGC_ASSERT_MESSAGE(InfoIt->traces(&allocaRef),
                      "SOALayoutChecker reached an arg whose TracedAllocas do not include checked alloca;");
-  return true;
+  return &*InfoIt;
 }
+
+bool SOALayoutChecker::isSupportedArg(const Argument *Arg) const { return getArgInfo(Arg) != nullptr; }
 
 bool SOALayoutChecker::getSupportedCalleeArgs(const CallInst &CI, const Value *V,
                                               SmallVectorImpl<Argument *> &CalleeArgs) const {
@@ -1463,8 +1488,8 @@ bool SOALayoutChecker::visitICmpInst(ICmpInst &I) {
   const unsigned Self = Op0 == ParentLevelVal ? 0 : 1;
   IGC_ASSERT(I.getOperand(Self) == ParentLevelVal);
   Value *Other = I.getOperand(1 - Self);
-  // With only inbounds GEPs from the root, the offsets lie within the alloca (a promoted argument only receives the
-  // alloca itself): they are non-negative and compare like the pointers.
+  // With only inbounds GEPs from the root, the offsets lie within the alloca, and GEPs from a promoted argument with
+  // offset have non-negative indices: the offsets are non-negative and compare like the pointers.
   auto IsInBounds = [](const GetElementPtrInst &GEP) { return GEP.isInBounds(); };
   const Value *Root = SoAAcrossFNUtil::stripToSoARoot(ParentLevelVal, IsInBounds);
   if (!Root || !isSoARoot(Root)) {
@@ -1563,7 +1588,7 @@ bool IGC::SOALayoutChecker::MismatchDetected(Instruction &I) {
     if (SupportedFnArgs) {
       for (const auto &[F, ArgInfos] : *SupportedFnArgs) {
         for (const SoAArgInfo &Info : ArgInfos) {
-          if (llvm::is_contained(Info.TracedAllocas, &allocaRef))
+          if (Info.traces(&allocaRef))
             worklist.push_back(F->getArg(Info.ArgIndex));
         }
       }
@@ -1882,6 +1907,8 @@ void TransposeHelper::HandleAllocaSources(Value *v, Value *idx) {
       handleICmpInst(ICmp, v, idx);
     } else if (IntrinsicInst *inst = dyn_cast<IntrinsicInst>(instruction)) {
       handleLifetimeMark(inst);
+    } else if (CallInst *Call = dyn_cast<CallInst>(instruction)) {
+      handleCallArg(Call, v, idx);
     } else if (PHINode *PPHI = dyn_cast<PHINode>(instruction)) {
       // PHI merges alloca-derived pointers from different control-flow paths.
       // Walk through to the PHI's own users (loads/stores/icmps/etc.). Queue the PHI itself so it
@@ -1894,9 +1921,11 @@ void TransposeHelper::HandleAllocaSources(Value *v, Value *idx) {
 }
 
 void TransposeHelper::handlePredicatedLoadInst(PredicatedLoadIntrinsic *, Value *) {
-  // Predicated loads only arise on the no-scratch SELECT-of-alloca-pointer path,
-  // which uses the new-algo TransposePrivMem helper (which overrides this).
   IGC_ASSERT_MESSAGE(0, "predicated load unsupported by this transpose helper");
+}
+
+void TransposeHelper::handleCallArg(CallInst *, Value *, Value *) {
+  IGC_ASSERT_MESSAGE(0, "call args unsupported by this transpose helper");
 }
 
 void TransposeHelper::handleICmpInst(ICmpInst *, Value *, Value *) {

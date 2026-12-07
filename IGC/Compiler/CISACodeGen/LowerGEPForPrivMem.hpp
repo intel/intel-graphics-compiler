@@ -8,6 +8,7 @@ SPDX-License-Identifier: MIT
 
 #pragma once
 #include "common/LLVMWarningsPush.hpp"
+#include <llvm/ADT/STLExtras.h>
 #include <llvm/ADT/STLFunctionalExtras.h>
 #include <llvm/IR/InstVisitor.h>
 #include <llvm/IR/Instructions.h>
@@ -17,6 +18,7 @@ SPDX-License-Identifier: MIT
 
 #include <vector>
 #include <memory>
+#include <optional>
 #include <utility>
 
 namespace llvm {
@@ -40,10 +42,38 @@ enum MismatchDetectionStrategy {
   DefaultLowerGEPStrategy                             // LowerGEP
 };
 
+// Stores info about how an alloca reaches a function argument.
+struct SoATracedAlloca {
+  llvm::AllocaInst *Alloca = nullptr;
+  // Distinct constant byte offsets from the start of Alloca the argument can point at.
+  llvm::SmallVector<int64_t, 2> ConstOffsets;
+  bool HasDynamicOffset = false;
+
+  void addOffset(std::optional<int64_t> Offset) {
+    if (!Offset)
+      HasDynamicOffset = true;
+    else if (!llvm::is_contained(ConstOffsets, *Offset))
+      ConstOffsets.push_back(*Offset);
+  }
+  bool mayHaveNonZeroOffset() const {
+    return HasDynamicOffset || llvm::any_of(ConstOffsets, [](int64_t Offset) { return Offset != 0; });
+  }
+};
+
 struct SoAArgInfo {
-  unsigned int ArgIndex;
-  llvm::SmallVector<llvm::AllocaInst *, 8> TracedAllocas;
+  unsigned int ArgIndex = 0;
+  llvm::SmallVector<SoATracedAlloca, 4> TracedAllocas;
   unsigned int PartitionBytes = 0;
+
+  bool mayHaveNonZeroOffset() const {
+    return llvm::any_of(TracedAllocas, [](const SoATracedAlloca &TA) { return TA.mayHaveNonZeroOffset(); });
+  }
+
+  const SoATracedAlloca *find(const llvm::AllocaInst *AI) const {
+    auto It = llvm::find_if(TracedAllocas, [AI](const SoATracedAlloca &TA) { return TA.Alloca == AI; });
+    return It == TracedAllocas.end() ? nullptr : &*It;
+  }
+  bool traces(const llvm::AllocaInst *AI) const { return find(AI) != nullptr; }
 };
 using SupportedSoAFnArgs = llvm::DenseMap<llvm::Function *, llvm::SmallVector<SoAArgInfo, 8>>;
 
@@ -174,8 +204,10 @@ private:
   bool useAggressiveStructSOA() const;
 
   bool hasUnprofitableAllocaAccess() const;
-  // Collect the distinct constant indices accessed through V. Returns an empty vector on an unsupported user.
-  llvm::SmallVector<uint64_t> collectAllConstArrayIndices(llvm::Value *V, uint64_t ElemSize) const;
+  // Collect the distinct constant indices of the alloca accessed through V, which can point at each of VOffsets bytes
+  // into the alloca. Returns an empty vector on an unsupported user.
+  llvm::SmallVector<uint64_t> collectAllConstArrayIndices(llvm::Value *V, uint64_t ElemSize,
+                                                          llvm::ArrayRef<int64_t> VOffsets) const;
   // Byte range [Start, End) of an array in the alloca.
   using ByteRange = std::pair<uint64_t, uint64_t>;
   // Append the byte ranges of the arrays of non-struct elements in Ty, placed at Offset, to Ranges in increasing
@@ -198,8 +230,9 @@ private:
   // Return true if a dynamic GEP index contributing \p Idx * \p Stride bytes provably keeps
   // the running byte offset a multiple of given alignment.
   bool isAlignedDynamicOffset(llvm::Value *Idx, uint64_t Stride, uint64_t TargetAlignment) const;
-  bool hasZeroOffset(llvm::Value *V) const;
+  bool hasNonNegativeIndices(const llvm::GetElementPtrInst &GEP) const;
   bool isSoARoot(const llvm::Value *Ptr) const;
+  const SoAArgInfo *getArgInfo(const llvm::Argument *Arg) const;
   bool isSupportedArg(const llvm::Argument *Arg) const;
   bool getSupportedCalleeArgs(const llvm::CallInst &CI, const llvm::Value *V,
                               llvm::SmallVectorImpl<llvm::Argument *> &CalleeArgs) const;
@@ -249,6 +282,7 @@ public:
   virtual void handleLifetimeMark(llvm::IntrinsicInst *inst) = 0;
   virtual void handlePredicatedLoadInst(llvm::PredicatedLoadIntrinsic *pPredLoad, llvm::Value *pScalarizedIdx);
   virtual void handleICmpInst(llvm::ICmpInst *ICmp, llvm::Value *SourcePointer, llvm::Value *ScalarizedIdx);
+  virtual void handleCallArg(llvm::CallInst *Call, llvm::Value *Ptr, llvm::Value *ScalarizedIdx);
   // For select handleGEPinstNew
   virtual bool useNewAlgo() { return false; }
   void EraseDeadCode();

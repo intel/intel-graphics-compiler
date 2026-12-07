@@ -50,7 +50,7 @@ define spir_kernel void @kernel(ptr addrspace(1) %d, <8 x i32> %r0, <8 x i32> %p
   call void @recursive(ptr %a_rec, i32 3)
   call void @mixed(ptr %a_mixed)
   call void @mixed(ptr %privateBase)
-  %shifted = getelementptr inbounds float, ptr %a_off, i32 4
+  %shifted = getelementptr inbounds i8, ptr %a_off, i32 2
   call void @offset(ptr %shifted)
   ret void
 }
@@ -78,7 +78,7 @@ define internal void @mixed(ptr %p) {
 }
 
 define internal void @offset(ptr %p) {
-  store float 1.0, ptr %p, align 4
+  store i16 1, ptr %p, align 2
   ret void
 }
 

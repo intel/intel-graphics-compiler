@@ -59,6 +59,18 @@
 ; CHECK:       call i32 @llvm.genx.GenISA.simdSize()
 ; CHECK:       ret void
 
+; @arr_run: the argument points to the array at byte 16 of %h; its elements 0..3 are chunks 4..7 of %h, all in the
+; array -> run of 4. (Counted from the argument, they would be chunks 0..3, the four i32 fields: no run.)
+; CHECK-LABEL: define internal void @arr_run(
+; PRUNE-NOT:   GenISA.simdSize
+; RUN5:        call i32 @llvm.genx.GenISA.simdSize()
+; CHECK:       ret void
+
+; @dyn_off: the argument points to element %i of %x, a dynamic offset only: its accesses are not counted -> promoted
+; CHECK-LABEL: define internal void @dyn_off(
+; CHECK:       call i32 @llvm.genx.GenISA.simdSize()
+; CHECK:       ret void
+
 define spir_kernel void @kernel(ptr addrspace(1) %d, <8 x i32> %r0, <8 x i32> %payloadHeader, <3 x i32> %enqueuedLocalSize, i16 %localIdX, i16 %localIdY, i16 %localIdZ, ptr %privateBase) {
   %a = alloca [8 x i32], align 4
   %b = alloca [4 x i32], align 4
@@ -66,6 +78,8 @@ define spir_kernel void @kernel(ptr addrspace(1) %d, <8 x i32> %r0, <8 x i32> %p
   %e = alloca [64 x float], align 4
   %f = alloca [4 x i32], align 4
   %g = alloca [8 x i32], align 4
+  %h = alloca { i32, i32, i32, i32, [4 x i32] }, align 4
+  %x = alloca [16 x i32], align 4
   %i = extractelement <8 x i32> %payloadHeader, i64 0
   %p = icmp eq i32 %i, 0
   call void @run4(ptr %a)
@@ -74,6 +88,11 @@ define spir_kernel void @kernel(ptr addrspace(1) %d, <8 x i32> %r0, <8 x i32> %p
   call void @dyn(ptr %e, i32 %i)
   call void @bytegep(ptr %f)
   call void @bytegep_gap(ptr %g)
+  %harr = getelementptr inbounds { i32, i32, i32, i32, [4 x i32] }, ptr %h, i32 0, i32 4
+  call void @arr_run(ptr %harr)
+  store i32 %i, ptr %h, align 4
+  %xi = getelementptr inbounds [16 x i32], ptr %x, i32 0, i32 %i
+  call void @dyn_off(ptr %xi)
   ret void
 }
 
@@ -176,10 +195,40 @@ define internal void @bytegep_gap(ptr %q) {
   ret void
 }
 
+define internal void @arr_run(ptr %q) {
+  %v0 = load i32, ptr %q, align 4
+  %g1 = getelementptr inbounds i32, ptr %q, i64 1
+  %v1 = load i32, ptr %g1, align 4
+  %g2 = getelementptr inbounds i32, ptr %q, i64 2
+  %v2 = load i32, ptr %g2, align 4
+  %g3 = getelementptr inbounds i32, ptr %q, i64 3
+  %v3 = load i32, ptr %g3, align 4
+  %s0 = add i32 %v0, %v1
+  %s1 = add i32 %v2, %v3
+  %s = add i32 %s0, %s1
+  store i32 %s, ptr %q, align 4
+  ret void
+}
+
+define internal void @dyn_off(ptr %q) {
+  %v0 = load i32, ptr %q, align 4
+  %g1 = getelementptr inbounds i32, ptr %q, i64 1
+  %v1 = load i32, ptr %g1, align 4
+  %g2 = getelementptr inbounds i32, ptr %q, i64 2
+  %v2 = load i32, ptr %g2, align 4
+  %g3 = getelementptr inbounds i32, ptr %q, i64 3
+  %v3 = load i32, ptr %g3, align 4
+  %s0 = add i32 %v0, %v1
+  %s1 = add i32 %v2, %v3
+  %s = add i32 %s0, %s1
+  store i32 %s, ptr %q, align 4
+  ret void
+}
+
 declare i32 @llvm.genx.GenISA.PredicatedLoad.i32.p0.i32(ptr, i64, i1, i32)
 
 !IGCMetadata = !{!0}
-!igc.functions = !{!500, !520, !521, !522, !523, !524, !525}
+!igc.functions = !{!500, !520, !521, !522, !523, !524, !525, !526, !527}
 !0 = !{!"ModuleMD", !1, !3}
 !1 = !{!"compOpt", !2}
 !2 = !{!"UseScratchSpacePrivateMemory", i1 false}
@@ -220,3 +269,5 @@ declare i32 @llvm.genx.GenISA.PredicatedLoad.i32.p0.i32(ptr, i64, i1, i32)
 !523 = !{ptr @dyn, !450}
 !524 = !{ptr @bytegep, !450}
 !525 = !{ptr @bytegep_gap, !450}
+!526 = !{ptr @arr_run, !450}
+!527 = !{ptr @dyn_off, !450}
