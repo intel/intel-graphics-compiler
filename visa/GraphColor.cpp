@@ -6487,8 +6487,10 @@ void Augmentation::augmentIntfGraph() {
   }
 
   // Without divergent control flow augmentation isn't needed, so skip it.
+  // This may have negative perf impact on some platforms so we add a platform
+  // check.
   gra.augSkipped = kernel.getOption(vISA_AugSkipNonDivergent) &&
-                   !hasAnyDivergentBB(kernel);
+                   kernel.getPlatform() >= Xe2 && !hasAnyDivergentBB(kernel);
   if (gra.augSkipped) {
 #ifdef _DEBUG
     verifyNoJoin(kernel);
