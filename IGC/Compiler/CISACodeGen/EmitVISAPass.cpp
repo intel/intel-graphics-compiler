@@ -3872,6 +3872,29 @@ void EmitPass::EmitFPExtOfFPTrunc(const SSource &source, const DstModifier &dstM
   m_encoder->Push();
 }
 
+// Converts bf16 stored in the low (WordOffset == 0) or high (WordOffset == 1) word
+// of each dword of a 32-bit source into float with a single mov.
+void EmitPass::EmitBfToFOfTrunc(const SSource &source, unsigned WordOffset, const DstModifier &dstMod) {
+  IGC_ASSERT(WordOffset < 2);
+  CVariable *Src = GetSrcVariable(source);
+  IGC_ASSERT(!Src->IsImmediate() && Src->GetElemSize() == 4);
+  CVariable *BfSrc = m_currShader->GetNewAlias(Src, ISA_TYPE_BF, 0, 0);
+
+  // Same as SetSourceModifiers(), but offsets and strides are in words, not dwords.
+  const bool IsUniform = m_currShader->GetIsUniform(source.value);
+  const int NumberOfLanes = IsUniform ? 1 : numLanes(m_currShader->m_SIMDSize);
+  const int DwordOffset = source.SIMDOffset * NumberOfLanes + source.elementOffset;
+  m_encoder->SetSrcSubReg(0, 2 * DwordOffset + WordOffset);
+  if (source.region_set) {
+    m_encoder->SetSrcRegion(0, 2 * source.region[0], source.region[1], 2 * source.region[2], source.instance);
+  } else if (!IsUniform) {
+    m_encoder->SetSrcRegion(0, 2, 1, 0);
+  }
+  m_encoder->SetDstModifier(dstMod);
+  m_encoder->Cast(m_destination, BfSrc);
+  m_encoder->Push();
+}
+
 void EmitPass::emitCtlz(const SSource &source) {
   // This does not go through the standard EmitAluIntrinsic pass because
   // that creates a redundant SetP due to an unused i1 literal.

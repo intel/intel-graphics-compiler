@@ -971,6 +971,62 @@ bool CodeGenPatternMatch::MatchFPExtOfFPTrunc(llvm::FPExtInst &I) {
   return true;
 }
 
+// Matches the following sequences:
+//  %tmp = trunc i32 %src to i16
+//  %dst = call float @llvm.genx.GenISA.bftof.f32.i16(i16 %tmp)
+// and
+//  %shr = lshr i32 %src, 16
+//  %tmp = trunc i32 %shr to i16
+//  %dst = call float @llvm.genx.GenISA.bftof.f32.i16(i16 %tmp)
+// Folds only single-use trunc/shr. If they have other users, they are emitted
+// anyway, so folding saves no instruction.
+bool CodeGenPatternMatch::MatchBfToFOfTrunc(llvm::GenIntrinsicInst &I) {
+  using namespace llvm::PatternMatch;
+  if (!m_Platform.isCoreChildOf(IGFX_XE3P_CORE))
+    return false;
+  TruncInst *Trunc = dyn_cast<TruncInst>(I.getOperand(0));
+  if (!Trunc || !Trunc->hasOneUse() || Trunc->getParent() != I.getParent())
+    return false;
+  if (!I.getType()->isFloatTy() || !Trunc->getType()->isIntegerTy(16) || !Trunc->getSrcTy()->isIntegerTy(32))
+    return false;
+
+  // Constants and SIMD constant expressions (e.g. simdSize) are emitted as immediates,
+  // which cannot be aliased as bf. Check the value left after GetSource() folds
+  // a scalar bitcast (e.g. bitcast float <const> to i32).
+  auto IsImmediate = [this](Value *V) {
+    SSource Tmp;
+    GetRegionModifier(Tmp, V, false);
+    return isa<Constant>(V) || IsConstOrSimdConstExpr(V);
+  };
+
+  Value *Src = Trunc->getOperand(0);
+  unsigned WordOffset = 0;
+  // High word: trunc (lshr/ashr %src, 16). If %src is an immediate or the shift
+  // has other users, keep the shift as the source and read its low word instead.
+  Value *ShrSrc = nullptr;
+  auto *Shr = dyn_cast<Instruction>(Src);
+  if (Shr && Shr->hasOneUse() && Shr->getParent() == I.getParent() &&
+      match(Shr, m_Shr(m_Value(ShrSrc), m_SpecificInt(16))) && !IsImmediate(ShrSrc)) {
+    Src = ShrSrc;
+    WordOffset = 1;
+  }
+  if (IsImmediate(Src))
+    return false;
+
+  struct BfToFOfTruncPattern : public Pattern {
+    SSource Src;
+    unsigned WordOffset;
+    virtual void Emit(EmitPass *pass, const DstModifier &dstMod) { pass->EmitBfToFOfTrunc(Src, WordOffset, dstMod); }
+  };
+
+  BfToFOfTruncPattern *Pat = new (m_allocator) BfToFOfTruncPattern();
+  Pat->Src = GetSource(Src, false, false, IsSourceOfSample(&I));
+  Pat->WordOffset = WordOffset;
+  AddPattern(Pat);
+
+  return true;
+}
+
 void CodeGenPatternMatch::visitCastInst(llvm::CastInst &I) {
   [[maybe_unused]] bool match = 0;
   if (I.getOpcode() == Instruction::FPExt) {
@@ -1205,6 +1261,9 @@ void CodeGenPatternMatch::visitCallInst(CallInst &I) {
       case GenISAIntrinsic::GenISA_WideSMulHi:
       case GenISAIntrinsic::GenISA_WideUMulHi:
         match = matchWideMul64Pair(*GII) || MatchSingleInstruction(*GII);
+        break;
+      case GenISAIntrinsic::GenISA_bftof:
+        match = MatchBfToFOfTrunc(*GII) || MatchSingleInstruction(*GII);
         break;
       case GenISAIntrinsic::GenISA_intatomicraw:
       case GenISAIntrinsic::GenISA_floatatomicraw:

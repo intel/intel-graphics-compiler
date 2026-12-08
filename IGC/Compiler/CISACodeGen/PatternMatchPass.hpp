@@ -248,6 +248,7 @@ public:
 
   bool MatchSIToFPZExt(llvm::SIToFPInst *S2FI);
   bool MatchFPExtOfFPTrunc(llvm::FPExtInst &I);
+  bool MatchBfToFOfTrunc(llvm::GenIntrinsicInst &I);
 
   bool matchAddPair(llvm::ExtractValueInst *);
   bool matchSubPair(llvm::ExtractValueInst *);
