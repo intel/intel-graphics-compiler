@@ -519,8 +519,7 @@ OclTranslationOutputBase *CIF_PIMPL(FclOclTranslationCtx)::TranslateCM(CIF::Vers
 
   finalizeFEOutput(*FEOutput, VCApiOpts, VCLLVMOpts, TargetFeatures, Out, ShaderDumpData);
 
-  FclInternalOpts = std::string(" -llvm-options='" + llvm::join(VCLLVMOpts, " ") + "'");
-  FclOpts = VCApiOpts;
+  SetFclOptions(VCApiOpts, " -llvm-options='" + llvm::join(VCLLVMOpts, " ") + "'");
 
 #else
   Out.GetImpl()->SetError(TranslationErrorType::Internal, "CM compilation is not supported in this configuration");

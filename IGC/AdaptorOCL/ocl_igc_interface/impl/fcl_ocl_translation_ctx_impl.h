@@ -1,6 +1,6 @@
 /*========================== begin_copyright_notice ============================
 
-Copyright (C) 2017-2021 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
 SPDX-License-Identifier: MIT
 
@@ -134,17 +134,28 @@ CIF_DECLARE_INTERFACE_PIMPL(FclOclTranslationCtx) : CIF::PimplBase {
   }
 
 protected:
+  // Several threads may call TranslateCM on one context at once.
+  std::mutex FclOptsMutex;
   std::string FclOpts{};
   std::string FclInternalOpts{};
+
+  void SetFclOptions(std::string Opts, std::string InternalOpts) {
+    // Swap so the old buffers are freed after the lock is released.
+    const std::lock_guard<std::mutex> Lock(FclOptsMutex);
+    FclOpts.swap(Opts);
+    FclInternalOpts.swap(InternalOpts);
+  }
 
 public:
   OCL_API_CALL void GetFclOptions(CIF::Builtins::BufferSimple * opts) {
     assert(opts && opts->GetSizeRaw() == 0 && "GetFclOptions expects empty buffer");
+    const std::lock_guard<std::mutex> Lock(FclOptsMutex);
     opts->Resize(FclOpts.size() + 1);
     strncpy((char *)opts->GetMemoryRawWriteable(), FclOpts.c_str(), FclOpts.size() + 1);
   }
   OCL_API_CALL void GetFclInternalOptions(CIF::Builtins::BufferSimple * opts) {
     assert(opts && opts->GetSizeRaw() == 0 && "GetFclInternalOptions expects empty buffer");
+    const std::lock_guard<std::mutex> Lock(FclOptsMutex);
     opts->Resize(FclInternalOpts.size() + 1);
     strncpy((char *)opts->GetMemoryRawWriteable(), FclInternalOpts.c_str(), FclInternalOpts.size() + 1);
   }
