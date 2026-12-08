@@ -1896,7 +1896,7 @@ static Value *getArrayIndex(const Instruction *I, unsigned &ArraySize) {
     return nullptr;
 
   // Consider only simple case with one non-constant index
-  if (GEPOp->countNonConstantIndices() != 1)
+  if (llvm::count_if(GEPOp->indices(), [](const Use &U) { return !isa<ConstantInt>(*U); }) != 1)
     return nullptr;
 
   // Traditional `gep [N x T], ptr %alloca, 0, %idx` form.

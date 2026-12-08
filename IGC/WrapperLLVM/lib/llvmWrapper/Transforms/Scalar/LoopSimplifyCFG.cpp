@@ -50,7 +50,9 @@ bool LoopSimplifyCFGLegacyPassWrapper::runOnFunction(Function &F) {
 
 void LoopSimplifyCFGLegacyPassWrapper::getAnalysisUsage(AnalysisUsage &AU) const {
   AU.addPreserved<MemorySSAWrapperPass>();
+#if LLVM_VERSION_MAJOR < 24
   AU.addPreserved<DependenceAnalysisWrapperPass>();
+#endif
   getLoopAnalysisUsage(AU);
 }
 

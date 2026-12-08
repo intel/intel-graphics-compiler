@@ -97,7 +97,7 @@ void AccuracyDecoratedCallsBiFResolution::visitBinaryOperator(BinaryOperator &in
       FunctionType::get(inst.getType(), {inst.getOperand(0)->getType(), inst.getOperand(1)->getType()}, false);
 
   Function *newFunc =
-      cast<Function>(m_Module->getOrInsertFunction("__builtin_spirv_divide_cr_f32_f32", FT, {}).getCallee());
+      cast<Function>(m_Module->getOrInsertFunction("__builtin_spirv_divide_cr_f32_f32", FT).getCallee());
   newFunc->setCallingConv(CallingConv::SPIR_FUNC);
   CallInst *newCall = CallInst::Create(newFunc, args, inst.getName(), IGCLLVM::insertPosition(&inst));
 

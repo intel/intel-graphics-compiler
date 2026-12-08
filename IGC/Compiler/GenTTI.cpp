@@ -144,7 +144,9 @@ bool GenIntrinsicsTTIImpl::isGEPLoopConstDerived(GetElementPtrInst *GEP, const L
     bool follow(const SCEV *S) {
       switch (S->getSCEVType()) {
       case scConstant:
+#if LLVM_VERSION_MAJOR < 24
       case scPtrToInt:
+#endif
       case scTruncate:
       case scZeroExtend:
       case scSignExtend:
