@@ -10,7 +10,7 @@ add_subdirectory(TargetInfo)
 add_subdirectory(Utils)
 
 set(LLVM_TARGET_DEFINITIONS GenX.td)
-tablegen(LLVM GenXGenSubtargetInfo.inc -gen-subtarget)
+igc_tablegen(LLVM GenXGenSubtargetInfo.inc -gen-subtarget)
 add_public_tablegen_target(GenXCommonTableGen)
 
 set(GenXCommonTableGen_dependencies)

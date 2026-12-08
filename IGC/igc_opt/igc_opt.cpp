@@ -43,7 +43,9 @@ See LICENSE.TXT for details.
 #include "llvm/Analysis/CallGraph.h"
 #include "llvm/Analysis/CallGraphSCCPass.h"
 #include "llvm/Analysis/LoopPass.h"
+#if LLVM_VERSION_MAJOR < 24
 #include "llvm/Analysis/RegionPass.h"
+#endif
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/Analysis/TargetTransformInfo.h"
 #include "llvm/Bitcode/BitcodeWriterPass.h"

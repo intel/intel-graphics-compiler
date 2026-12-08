@@ -112,7 +112,7 @@ const SCEV *SCEVAddBuilder::build() {
 
   for (auto It = Ops.begin(); It != Ops.end(); ++It) {
     const SCEV *S = It->S;
-    S = S->getType() == T ? S : SE.getSignExtendExpr(S, T);
+    S = S->getType() == T ? S : static_cast<const SCEV *>(SE.getSignExtendExpr(S, T));
     FinalOps.push_back(It->Negative ? SE.getNegativeSCEV(S) : S);
   }
 
@@ -137,7 +137,7 @@ const SCEV *SCEVMulBuilder::build() {
   SmallVector<const SCEV *, 4> FinalOps;
 
   for (auto S : Ops) {
-    FinalOps.push_back(S->getType() == T ? S : SE.getSignExtendExpr(S, T));
+    FinalOps.push_back(S->getType() == T ? S : static_cast<const SCEV *>(SE.getSignExtendExpr(S, T)));
   }
 
   return IGCLLVM::getMulExpr(SE, FinalOps);

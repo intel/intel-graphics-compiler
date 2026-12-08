@@ -71,7 +71,9 @@ llvm::Pass *createFlushPass(PassKind kind, Dump &dump) {
     return new FunctionFlushDumpPass(dump);
   case PT_Module:
     return new ModuleFlushDumpPass(dump);
+#if LLVM_VERSION_MAJOR < 24
   case PT_Region:
+#endif
   case PT_Loop:
   case PT_CallGraphSCC:
     // flushing for analysis passes is not required

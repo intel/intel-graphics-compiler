@@ -35,6 +35,7 @@ See LICENSE.TXT for details.
 #include "llvm/Support/LEB128.h"
 #include "llvm/Support/MD5.h"
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/ADT/FoldingSet.h"
 #include "llvmWrapper/ADT/StringExtras.h"
 #include "llvmWrapper/ADT/StringRef.h"
 #include "llvmWrapper/IR/DebugInfo.h"
@@ -393,7 +394,7 @@ VISAModule *DwarfDebug::GetVISAModule(const llvm::Function *F) const {
 //
 void DwarfDebug::assignAbbrevNumber(IGC::DIEAbbrev &Abbrev) {
   // Check the set for priors.
-  DIEAbbrev *InSet = AbbreviationsSet.GetOrInsertNode(&Abbrev);
+  DIEAbbrev *InSet = IGCLLVM::getOrInsert(AbbreviationsSet, &Abbrev);
 
   // If it's newly added.
   if (InSet == &Abbrev) {
