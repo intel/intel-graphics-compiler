@@ -414,6 +414,9 @@ bool hasFixedSIMDSize(const CodeGenContext *CTX, const llvm::Function *F, GenXFu
 unsigned pressureThresholdSIMDLanes(const CodeGenContext *CTX, const llvm::Function *F,
                                     GenXFunctionGroupAnalysis *FGA = nullptr);
 
+// True if the private memory of the function group headed by F exceeds the large
+// private memory kernel threshold.
+bool hasLargePrivateMemoryKernel(const CodeGenContext *CTX, const llvm::Function *F);
 // GRF budget above which the early SIMD32 pressure check drops an OpenCL kernel to SIMD16 on XE2, 0 elsewhere.
 uint32_t getXe2SIMD16DropBudget(CodeGenContext *CTX, llvm::Function *F);
 // Largest GRF number for which the OpenCL kernel F keeps its reqd_work_group_size at the given SIMD, 0 when no cap is

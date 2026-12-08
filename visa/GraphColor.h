@@ -2151,6 +2151,7 @@ public:
   bool spillForcesGRFBump(unsigned spillSize, bool infCostSpilled,
                           GraphColor &coloring, const RPE &rpe,
                           bool fastCompile);
+  bool heldConfigSpillNeedsStepUp(unsigned spillSize) const;
   // abortOnSpill()'s threshold test. With freq-based spill selection, it also
   // adds spilledLRs' frequency to the running spill frequency total.
   bool underAbortThreshold(unsigned GRFSpillFillCount, unsigned spillSize,

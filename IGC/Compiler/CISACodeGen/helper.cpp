@@ -2377,6 +2377,15 @@ unsigned pressureThresholdSIMDLanes(const CodeGenContext *CTX, const llvm::Funct
   return It != FuncMD.end() ? It->second.bestGuessSimd : 0;
 }
 
+static constexpr uint32_t LargePrivateMemoryKernelThresholdBytes = 5000;
+static constexpr uint32_t LargePrivateMemoryKernelSimd16LowThreshold = 96;
+
+bool hasLargePrivateMemoryKernel(const CodeGenContext *CTX, const llvm::Function *F) {
+  const auto &PrivateMemoryPerFG = CTX->getModuleMetaData()->PrivateMemoryPerFG;
+  auto StackMemIter = PrivateMemoryPerFG.find(const_cast<llvm::Function *>(F));
+  return StackMemIter != PrivateMemoryPerFG.end() && StackMemIter->second > LargePrivateMemoryKernelThresholdBytes;
+}
+
 uint32_t getXe2SIMD16DropBudget(CodeGenContext *CTX, llvm::Function *F) {
   if (!CTX->platform.isCoreXE2())
     return 0;
@@ -2500,6 +2509,8 @@ bool prefersSIMD16OnXE3VRT(const CodeGenContext *CTX, const llvm::Function *F, u
     return false;
   uint32_t simd32High = IGC_GET_FLAG_VALUE(OCLVRTSimd16DropSimd32High);
   uint32_t simd16Low = IGC_GET_FLAG_VALUE(OCLVRTSimd16DropSimd16Low);
+  if (hasLargePrivateMemoryKernel(CTX, F) && simd16Low > LargePrivateMemoryKernelSimd16LowThreshold)
+    simd16Low = LargePrivateMemoryKernelSimd16LowThreshold;
   return simd32Pressure > simd32High && simd16Pressure > 0 && simd16Pressure < simd16Low;
 }
 

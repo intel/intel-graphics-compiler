@@ -2837,7 +2837,12 @@ static bool shouldDropToSIMD16(uint32_t ThresholdPressure, uint32_t simd16Pressu
   // Prefer SIMD16 when SIMD32 is over-pressured but SIMD16 fits comfortably.
   // Gated to XE3 base core until broader validation.
   if (pCtx->supportsVRT() && pCtx->platform.GetPlatformFamily() == IGFX_XE3_CORE) {
-    if (IGC::prefersSIMD16OnXE3VRT(pCtx, F, simd16Pressure, simd32Pressure) || simd32Pressure > threshold)
+    if (IGC::prefersSIMD16OnXE3VRT(pCtx, F, simd16Pressure, simd32Pressure))
+      return true;
+
+    // Preserve the XE3 VRT threshold fallback for existing low-private-memory
+    // workloads, but keep large private-memory kernels on the SIMD32 path.
+    if (!IGC::hasLargePrivateMemoryKernel(pCtx, F) && simd32Pressure > threshold)
       return true;
   }
 
