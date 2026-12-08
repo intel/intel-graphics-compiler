@@ -21,6 +21,7 @@ SPDX-License-Identifier: MIT
 #include "common/igc_regkeys.hpp"
 
 #include <optional>
+#include <tuple>
 
 using namespace llvm;
 
@@ -79,6 +80,11 @@ bool operator<(const ConstantAddress &a, const ConstantAddress &b) {
     return (a.eltId < b.eltId);
 
   return false;
+}
+
+bool operator==(const HitGroupInfo &LHS, const HitGroupInfo &RHS) {
+  return std::tie(LHS.HitGroupName, LHS.Type, LHS.ClosestHit, LHS.Intersection, LHS.AnyHit) ==
+         std::tie(RHS.HitGroupName, RHS.Type, RHS.ClosestHit, RHS.Intersection, RHS.AnyHit);
 }
 } // namespace IGC
 

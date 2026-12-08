@@ -27,4 +27,9 @@ struct HitGroupInfo
     std::string AnyHit;
 };
 
+// Declared outside the struct and defined in MDFrameWork.cpp: MDFramework
+// autogen.py parses every line inside a struct as a field and cannot parse
+// function bodies at namespace scope, and this header is also built as C++17.
+bool operator==(const HitGroupInfo &LHS, const HitGroupInfo &RHS);
+
 } // namespace IGC
