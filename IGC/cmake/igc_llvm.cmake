@@ -158,6 +158,7 @@ set(IGC_LLVM_COMPONENTS
   MCParser
   ObjCARCOpts
   Object
+  Passes
   ProfileData
   Remarks
   ScalarOpts

@@ -1468,6 +1468,11 @@ include(igc_llvm)
 message(STATUS "[lld] option = ${IGC_OPTION__LLVM_LLD}")
 if(IGC_OPTION__LLVM_LLD)
   include(igc_find_liblldELF)
+else()
+  if(IGC_BUILD__VC_ENABLED)
+    message(FATAL_ERROR "IGC_OPTION__LLVM_LLD=OFF requires IGC_BUILD__VC_ENABLED=OFF")
+  endif()
+  add_compile_definitions(IGC_LLD_DISABLED)
 endif()
 
 # ==================================== SPIRV-LLVM-Translator package ===================================

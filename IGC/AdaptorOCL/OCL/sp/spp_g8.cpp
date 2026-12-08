@@ -22,8 +22,10 @@ SPDX-License-Identifier: MIT
 #include "Probe/Assertion.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#if !defined(IGC_LLD_DISABLED)
 #include "lldWrapper/Common/Driver.h"
 #include "lld/Common/Driver.h"
+#endif // !defined(IGC_LLD_DISABLED)
 
 #include "llvm/Support/Path.h"
 #include "llvm/Support/FileSystem.h"
@@ -112,7 +114,7 @@ getL1CachePolicy(const IGC::OpenCLProgramContext &Ctx) {
   return std::nullopt;
 }
 
-static std::string getKernelDumpName(const IGC::COpenCLKernel *kernel) {
+[[maybe_unused]] static std::string getKernelDumpName(const IGC::COpenCLKernel *kernel) {
   std::string kernelName(kernel->m_kernelInfo.m_kernelName);
   kernel->getShaderFileName(kernelName);
 
@@ -126,7 +128,7 @@ static std::string getKernelDumpName(const IGC::COpenCLKernel *kernel) {
   return name.RelativePath();
 }
 
-static std::string getTempFileName(const IGC::COpenCLKernel *kernel) {
+[[maybe_unused]] static std::string getTempFileName(const IGC::COpenCLKernel *kernel) {
   SmallString<128> FileName;
   std::error_code EC;
 
@@ -301,6 +303,8 @@ bool CGen8OpenCLProgram::GetZEBinary(llvm::raw_pwrite_stream &programBinary, uns
           // The first and only kernel found.
           pFirstKernelOutput = pOutput; // There is only one kernel in the program so no linking will be required
         } else {
+          // Without LLD the temporary ELF files could not be linked, so don't write them.
+#if !defined(IGC_LLD_DISABLED)
           if (!elfVecNames.size()) {
             // The first of multiple kernels found:
             // - build for the linker a name of an output file, and
@@ -347,6 +351,7 @@ bool CGen8OpenCLProgram::GetZEBinary(llvm::raw_pwrite_stream &programBinary, uns
             elfTmpFilesError = true; // Handle this error at the end of this function
             break;
           }
+#endif // !defined(IGC_LLD_DISABLED)
         }
       }
     }
@@ -381,14 +386,14 @@ bool CGen8OpenCLProgram::GetZEBinary(llvm::raw_pwrite_stream &programBinary, uns
           elfVecPtrs.push_back(elfVecNames.back().c_str());
         }
 
-        ArrayRef<const char *> elfArrRef(elfVecPtrs);
+        [[maybe_unused]] ArrayRef<const char *> elfArrRef(elfVecPtrs);
         std::string linkErrStr = "";
         llvm::raw_string_ostream linkErr(linkErrStr);
 
         std::string linkOutStr = "";
         llvm::raw_string_ostream linkOut(linkOutStr);
 
-        constexpr bool canExitEarly = false;
+        [[maybe_unused]] constexpr bool canExitEarly = false;
         bool linked = false;
         {
           // LLD is not assured to be thread-safe.
@@ -396,7 +401,11 @@ bool CGen8OpenCLProgram::GetZEBinary(llvm::raw_pwrite_stream &programBinary, uns
           static std::mutex linkerMtx;
           std::lock_guard<std::mutex> lck(linkerMtx);
           linked =
+#if defined(IGC_LLD_DISABLED)
+              false;
+#else
               IGCLLD::elf::link(elfArrRef, canExitEarly, linkOut, linkErr);
+#endif // defined(IGC_LLD_DISABLED)
         }
 
         if (linked) {

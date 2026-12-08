@@ -22,7 +22,7 @@ cmake_policy(VERSION 3.13.4)
 include_guard(DIRECTORY)
 
 set(CMAKE_MODULE_PATH ${CMAKE_CURRENT_LIST_DIR} ${CMAKE_MODULE_PATH})
-set(IGC_OPTION__LLVM_LLD ON)
+option(IGC_OPTION__LLVM_LLD "Link LLD into IGC" ON)
 
 # Get preferred version of LLVM.
 include(llvm_preferred_version)
