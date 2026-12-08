@@ -870,6 +870,12 @@ bool IGCVectorizer::handleCMPInstruction(VecArr &Slice) {
     return true;
   }
 
+  // PromoteInt8Type widens i8 compares later, and a vector of them would need a vector zext.
+  if (FC->getOperand(0)->getType()->isIntegerTy(8)) {
+    PRINT_LOG_NL("i8 compares are not supported by vector emitter");
+    return true;
+  }
+
   Value *PrevVectorization = nullptr;
   if (checkPrevVectorization(Slice, PrevVectorization))
     return true;

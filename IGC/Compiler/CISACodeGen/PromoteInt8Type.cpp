@@ -688,12 +688,16 @@ void PromoteInt8Type::promoteInstructions() {
         Value *nV0;
         Value *nV1;
         ICmpInst *cmpInst = cast<ICmpInst>(Inst);
+        Type *cmpTy = i16Ty;
+        if (auto *VTy = dyn_cast<IGCLLVM::FixedVectorType>(v0->getType())) {
+          cmpTy = IGCLLVM::FixedVectorType::get(i16Ty, (unsigned)VTy->getNumElements());
+        }
         if (cmpInst->isSigned()) {
-          nV0 = m_builder->CreateSExt(getI8Value(v0), i16Ty, "b2s");
-          nV1 = m_builder->CreateSExt(getI8Value(v1), i16Ty, "b2s");
+          nV0 = m_builder->CreateSExt(getI8Value(v0), cmpTy, "b2s");
+          nV1 = m_builder->CreateSExt(getI8Value(v1), cmpTy, "b2s");
         } else {
-          nV0 = m_builder->CreateZExt(getI8Value(v0), i16Ty, "b2s");
-          nV1 = m_builder->CreateZExt(getI8Value(v1), i16Ty, "b2s");
+          nV0 = m_builder->CreateZExt(getI8Value(v0), cmpTy, "b2s");
+          nV1 = m_builder->CreateZExt(getI8Value(v1), cmpTy, "b2s");
         }
         newVal = m_builder->CreateICmp(cmpInst->getPredicate(), nV0, nV1, "b2s");
         cmpInst->replaceAllUsesWith(newVal);
