@@ -1,6 +1,6 @@
 #=========================== begin_copyright_notice ============================
 #
-# Copyright (C) 2017-2021 Intel Corporation
+# Copyright (C) 2017-2026 Intel Corporation
 #
 # SPDX-License-Identifier: MIT
 #
@@ -38,6 +38,9 @@ set(IGC_BUILD__GenISAIntrinsics_GENERATOR_OUTPUT_HEADERS
     "${IGC_OPTION__OUTPUT_DIR}/${IGC_CMAKE_CFG_INTDIR}/GenIntrinsicLookupTable.h"
     )
 
+# Family wrappers depend on headers available only in the D3D build.
+set(IGC_BUILD__GenISAIntrinsics_GENERATOR_FAMILY_OPTIONS --no_families)
+
 set(IGC_BUILD__GenISAIntrinsics_GENERATOR_OUTPUT_SOURCES
     "${IGC_OPTION__OUTPUT_DIR}/${IGC_CMAKE_CFG_INTDIR}/GenIntrinsicDefinition.cpp"
     )
@@ -50,6 +53,7 @@ COMMAND
     ${CMAKE_COMMAND} -E env "PYTHONPATH=${BS_DIR_EXTERNAL_COMPONENTS}/build-tools/python-site-packages"
         ${PYTHON_EXECUTABLE} Intrinsic_generator.py
             "${IGC_BUILD__GenISAIntrinsics_GENERATOR_INPUT_FILES}" --output ${IGC_OPTION__OUTPUT_DIR}/${IGC_CMAKE_CFG_INTDIR} --llvm_version \"${IGC_OPTION__LLVM_PREFERRED_VERSION}\"
+            ${IGC_BUILD__GenISAIntrinsics_GENERATOR_FAMILY_OPTIONS}
             $<$<NOT:$<CONFIG:Release>>:"--use_comments">
 DEPENDS
     ${IGC_BUILD__GenISAIntrinsics_GENERATOR_INPUT_FILES}
@@ -92,11 +96,15 @@ set(IGC_BUILD__SRC__GenISAIntrinsics
 set(IGC_BUILD__HDR__GenISAIntrinsics
     ${IGC_BUILD__GenISAIntrinsics_GENERATOR_OUTPUT_HEADERS}
     "${CMAKE_CURRENT_SOURCE_DIR}/GenIntrinsicInst.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/GenIntrinsicInstBase.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/GenIntrinsicDefinitionSupport.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/GenIntrinsics.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/GenIntrinsicFunctions.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/GenIntrinsicLookup.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/RegistryLookup.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/LlvmTypesMapping.h"
   )
+
 
 if(MSVC)
   set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/GenIntrinsicFunctions.cpp" PROPERTIES COMPILE_FLAGS /bigobj)
@@ -110,6 +118,8 @@ add_library("${IGC_BUILD__PROJ__GenISAIntrinsics}" STATIC
 set_target_properties("${IGC_BUILD__PROJ__GenISAIntrinsics}" PROPERTIES FOLDER "Libraries")
 
 target_include_directories("${IGC_BUILD__PROJ__GenISAIntrinsics}"
+PUBLIC
+    "${IGC_OPTION__OUTPUT_DIR}/${IGC_CMAKE_CFG_INTDIR}/GenISAIntrinsics/Generated"
 PRIVATE
     ${IGC_OPTION__OUTPUT_DIR}/${IGC_CMAKE_CFG_INTDIR}
     )

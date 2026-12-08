@@ -1,6 +1,6 @@
 /*========================== begin_copyright_notice ============================
 
-Copyright (C) 2020-2022 Intel Corporation
+Copyright (C) 2020-2026 Intel Corporation
 
 SPDX-License-Identifier: MIT
 
@@ -43,3 +43,4 @@ void IntrinsicAnnotator::emitFunctionAnnot(const Function *func, formatted_raw_o
     }
   }
 }
+

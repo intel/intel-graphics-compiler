@@ -58,6 +58,7 @@ SPDX-License-Identifier: MIT
 
 #include "common/LLVMWarningsPop.hpp"
 #include <optional>
+#include <array>
 #include "CodeGenPublicEnums.h"
 #include "AdaptorOCL/TranslationBlock.h"
 #include "AdaptorCommon/RayTracing/API/BVHInfo.h"
@@ -1038,6 +1039,12 @@ public:
   /// requested in this context
   typedef llvm::ValueMap<const llvm::Function *, unsigned> SafeIntrinsicIDCacheTy;
   SafeIntrinsicIDCacheTy m_SafeIntrinsicIDCache;
+  // Lookup by (Function*, Family), with ValueMap tracking function lifetime.
+  // Empty slots are unqueried; the family's registry size represents a cached miss.
+  using IntrinsicFamilyInfoSlots =
+      std::array<std::optional<size_t>, static_cast<size_t>(llvm::GenISAIntrinsic::Family::Count)>;
+  using SafeIntrinsicInfoCacheTy = llvm::ValueMap<const llvm::Function *, IntrinsicFamilyInfoSlots>;
+  SafeIntrinsicInfoCacheTy m_IntrinsicInfoCache;
   /// metadata caching
   UserAddrSpaceMD m_UserAddrSpaceMD;
   // structType caching : for unique identified struct type

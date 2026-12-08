@@ -1,22 +1,25 @@
 /*========================== begin_copyright_notice ============================
 
-Copyright (C) 2023 Intel Corporation
+Copyright (C) 2023-2026 Intel Corporation
 
 SPDX-License-Identifier: MIT
 
 ============================= end_copyright_notice ===========================*/
 #pragma once
 
-#include "GenIntrinsicEnum.h"
+#include "GenISAIntrinsics/GenIntrinsicDefinitionSupport.h"
+% if family:
+#include <array>
+% endif
 
 namespace IGC
 {
 
-template<llvm::GenISAIntrinsic::ID id>
-struct IntrinsicDescription;
-
 <%!
 from Intrinsic_generator import IntrinsicFormatter
+%>\
+<%
+IntrinsicFormatter.llvm_major_version=llvm_major_version
 %>\
 % for el in intrinsic_definitions:
 template<>
@@ -36,7 +39,29 @@ public:
         Count = 0
     % endif
     };
+% if family:
+    static constexpr auto Family = llvm::GenISAIntrinsic::Family::${family};
+% endif
 };
 
 % endfor
+% if family:
+template <> struct IntrinsicFamilyDescription<llvm::GenISAIntrinsic::Family::${family}> {
+    static constexpr std::array<llvm::GenISAIntrinsic::ID, ${len(intrinsic_definitions)}> Items{
+    % for el in intrinsic_definitions:
+        llvm::GenISAIntrinsic::${el.name}${',' if not loop.last else ''}
+    % endfor
+    };
+};
+% endif
 } // namespace IGC
+% if family:
+
+namespace llvm {
+% for el in intrinsic_definitions:
+template <> struct IntrinsicDescriptor<GenISAIntrinsic::${el.name}>
+    : IGC::IntrinsicDescription<GenISAIntrinsic::${el.name}> {};
+
+% endfor
+} // namespace llvm
+% endif

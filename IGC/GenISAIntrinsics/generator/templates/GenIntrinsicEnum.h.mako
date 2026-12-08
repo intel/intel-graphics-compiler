@@ -1,6 +1,6 @@
 /*========================== begin_copyright_notice ============================
 
-Copyright (C) 2023 Intel Corporation
+Copyright (C) 2023-2026 Intel Corporation
 
 SPDX-License-Identifier: MIT
 
@@ -17,6 +17,14 @@ namespace llvm
 {
 
 namespace GenISAIntrinsic {
+
+enum class Family : uint32_t
+{
+% for family in families:
+    ${family},
+% endfor
+    Count
+};
 
 enum ID : uint32_t
 {

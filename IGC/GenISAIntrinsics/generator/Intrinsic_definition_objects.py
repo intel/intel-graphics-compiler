@@ -1,6 +1,6 @@
 # ========================== begin_copyright_notice ============================
 #
-# Copyright (C) 2023 Intel Corporation
+# Copyright (C) 2023-2026 Intel Corporation
 #
 # SPDX-License-Identifier: MIT
 #
@@ -11,7 +11,7 @@ from enum import Enum
 import yaml
 
 def generate_anchor(self, node):
-    if node.tag == TypeDefinition.yaml_tag:
+    if node.tag in (TypeDefinition.yaml_tag, IntrinsicDefinition.yaml_tag):
         return node.anchor_name
     else:
         res = super(yaml.Dumper, self).generate_anchor(node)
@@ -20,7 +20,7 @@ def generate_anchor(self, node):
 yaml.Dumper.generate_anchor = generate_anchor
 
 def ignore_aliases(self, data):
-    if isinstance(data, TypeDefinition):
+    if isinstance(data, (TypeDefinition, IntrinsicDefinition, EnumDefinition)):
         return False
     else:
         return True
@@ -31,6 +31,8 @@ def custom_represent_data(self, data):
     res = super(yaml.Dumper, self).represent_data(data)
     if isinstance(data, TypeDefinition):
         res.anchor_name = str(data)
+    elif isinstance(data, IntrinsicDefinition):
+        res.anchor_name = str(data.name)
     return res
 
 yaml.Dumper.represent_data = custom_represent_data
@@ -550,6 +552,8 @@ def _normalize_constraint_key(value):
 
 class TypeDefinition(SafeYAMLObject):
     yaml_tag = u'TypeDefinition'
+    # YAML construction may omit the optional extraction field.
+    extraction = ReferenceExtractionType.NoExtraction
 
     def __init__(self, typeID : TypeID, bit_width : int  = 0, num_elements = 0,
                 address_space : AddressSpace = AddressSpace.Undefined, internal_type = None,
@@ -773,7 +777,7 @@ class TypeDefinition(SafeYAMLObject):
             res = {
                 "ID":  str(self.ID),
                 "index": self.index,
-                "extraction": str(self.extraction)
+                "extraction": str(getattr(self, 'extraction', ReferenceExtractionType.NoExtraction))
             }
         elif self.ID == TypeID.Void:
             res = {
@@ -794,7 +798,9 @@ class TypeDefinition(SafeYAMLObject):
     @staticmethod
     def from_dict(json_dct : dict):
         ID = TypeID.from_str(json_dct['ID'])
-        if ID == TypeID.Integer:
+        if ID == TypeID.Void:
+            return TypeDefinition(ID)
+        elif ID == TypeID.Integer:
             return TypeDefinition(ID, bit_width=json_dct['bit_width'])
         elif ID == TypeID.Float:
             return TypeDefinition(ID, bit_width=json_dct['bit_width'])
@@ -821,6 +827,22 @@ class TypeDefinition(SafeYAMLObject):
             type_list = [TypeDefinition.from_dict(el) for el in json_dct['type_list']]
             return TypeDefinition(ID, internal_types=type_list)
 
+class EnumDefinition(SafeYAMLObject):
+    """The C++ enum and the header that owns its declaration."""
+    yaml_tag = u'EnumDefinition'
+
+    @classmethod
+    def from_yaml(cls, loader, node):
+        return cls(**loader.construct_mapping(node, deep=True))
+
+    def __init__(self, name: str, header: str):
+        self.name = name
+        self.header = header
+
+    def to_dict(self):
+        return dict(name=self.name, header=self.header)
+
+
 class ArgumentDefinition(SafeYAMLObject):
 
     yaml_tag = u'ArgumentDefinition'
@@ -830,8 +852,12 @@ class ArgumentDefinition(SafeYAMLObject):
         arg_dict = loader.construct_mapping(node, deep=True)
         return cls(**arg_dict)
 
-    def __init__(self, name : str, type_definition, comment : str, param_attr : ParamAttributeID = None, capture : str = None):
+    def __init__(self, name : str, type_definition, comment : str, param_attr : ParamAttributeID = None, capture : str = None,
+                 enum_type : Optional[EnumDefinition] = None, constant : bool = False, bitmask : bool = False):
         self.name = name
+        self.enum_type = enum_type
+        self.constant = constant
+        self.bitmask = bitmask
         if isinstance(type_definition, list):
             self.type_definition = TypeDefinition(TypeID.TypeList, internal_types=type_definition)
         else:
@@ -860,12 +886,20 @@ class ArgumentDefinition(SafeYAMLObject):
         }
         if hasattr(self, 'param_attr'):
             res["param_attr"] = str(self.param_attr)
+        if self.enum_type is not None:
+            res["enum_type"] = self.enum_type.to_dict()
+        if self.constant:
+            res["constant"] = self.constant
+        if self.bitmask:
+            res["bitmask"] = self.bitmask
         return res
 
     @staticmethod
     def from_dict(json_dct : dict):
         type_definition = TypeDefinition.from_dict(json_dct['type_definition'])
-        return ArgumentDefinition(json_dct['name'], type_definition, json_dct['comment'], json_dct.get('param_attr'), json_dct.get('capture'))
+        return ArgumentDefinition(json_dct['name'], type_definition, json_dct['comment'], json_dct.get('param_attr'), json_dct.get('capture'),
+                                  EnumDefinition(**json_dct['enum_type']) if json_dct.get('enum_type') else None,
+                                  json_dct.get('constant', False), json_dct.get('bitmask', False))
 
 class MemoryRestriction(SafeYAMLObject):
 
@@ -941,6 +975,11 @@ class IntrinsicDefinition(SafeYAMLObject):
 
     yaml_tag = u'IntrinsicDefinition'
 
+    @classmethod
+    def to_yaml(intrinsic_class, dumper, data):
+        fields = dict(data.__dict__)
+        return dumper.represent_mapping(intrinsic_class.yaml_tag, fields)
+
     AttributeSet = Set[Union[AttributeID
     ]]
 
@@ -953,12 +992,13 @@ class IntrinsicDefinition(SafeYAMLObject):
     def __init__(self, name : str, comment : str, return_definition : ReturnDefinition,
                  arguments : List[ArgumentDefinition], attributes : AttributeSet,
                  memory_effects : List[MemoryRestriction] = [ MemoryRestriction() ],
-                 is_variadic : bool = False):
+                 is_variadic : bool = False, family : Optional[str] = None):
         self.name = QuotedString(name)
         self.comment = QuotedString(comment)
         self.return_definition = return_definition
         self.arguments = arguments
         self.is_variadic = bool(is_variadic)
+        self.family = family
 
         self.attributes = [attr for attr in attributes if isinstance(attr, AttributeID)]
         self.attributes = sorted(self.attributes, key=lambda x: x.__str__())
@@ -989,12 +1029,13 @@ class IntrinsicDefinition(SafeYAMLObject):
             "attributes": [str(el) for el in self.attributes],
             "memory_effects": [ el.to_dict() for el in self.memory_effects ],
             "is_variadic": self.is_variadic,
+            "family": self.family,
         }
         return res
 
     @staticmethod
     def from_dict(json_dct : dict):
-        return_definition = ArgumentDefinition.from_dict(json_dct['return_definition'])
+        return_definition = ReturnDefinition.from_dict(json_dct['return_definition'])
         arguments = []
         for arg in json_dct['arguments']:
             arguments.append(ArgumentDefinition.from_dict(arg))
@@ -1007,7 +1048,7 @@ class IntrinsicDefinition(SafeYAMLObject):
                                    arguments,
                                    attributes
                                    , memory_effects,
-                                   is_variadic=json_dct.get('is_variadic', False))
+                                   is_variadic=json_dct.get('is_variadic', False), family=json_dct.get('family'))
 
 class PrimitiveArgumentDefinition(SafeYAMLObject):
 
@@ -1074,9 +1115,15 @@ class InternalGrammar(SafeYAMLObject):
 
     yaml_tag = u'InternalGrammar'
 
-    def __init__(self, types : List[TypeDefinition], intrinsics : List[IntrinsicDefinition]):
+    @classmethod
+    def from_yaml(cls, loader, node):
+        return cls(**loader.construct_mapping(node, deep=True))
+
+    def __init__(self, types : List[TypeDefinition], intrinsics : List[IntrinsicDefinition],
+                 enums : Optional[List[EnumDefinition]] = None):
         self.types = types
         self.intrinsics = intrinsics
+        self.enums = enums or []
 
     def __repr__(self):
         return "%s(types=%r, intrinsics=%r)" % (
@@ -1085,7 +1132,8 @@ class InternalGrammar(SafeYAMLObject):
     def to_dict(self):
         res = {
             "types": [ el.to_dict() for el in self.types ],
-            "intrinsics": [ el.to_dict() for el in self.intrinsics ]
+            "intrinsics": [ el.to_dict() for el in self.intrinsics ],
+            "enums": [ el.to_dict() for el in self.enums ]
         }
         return res
 
@@ -1097,7 +1145,8 @@ class InternalGrammar(SafeYAMLObject):
         intrinsics = []
         for arg in json_dct['intrinsics']:
             intrinsics.append(IntrinsicDefinition.from_dict(arg))
-        return InternalGrammar(types, intrinsics)
+        enums = [EnumDefinition(**item) for item in json_dct.get("enums", [])]
+        return InternalGrammar(types, intrinsics, enums)
 
 if __name__ == '__main__':
     import sys

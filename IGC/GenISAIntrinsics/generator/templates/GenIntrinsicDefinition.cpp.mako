@@ -1,12 +1,17 @@
 /*========================== begin_copyright_notice ============================
 
-Copyright (C) 2023 Intel Corporation
+Copyright (C) 2023-2026 Intel Corporation
 
 SPDX-License-Identifier: MIT
 
 ============================= end_copyright_notice ===========================*/
 
 #include "GenIntrinsicDefinition.h"
+#include "common/StringMacros.hpp"
+#include <array>
+% for family in families:
+#include "${family}/Gen${family}IntrinsicDefinition.h"
+% endfor
 
 namespace IGC
 {

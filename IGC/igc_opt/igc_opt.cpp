@@ -22,6 +22,7 @@ See LICENSE.TXT for details.
 
 #include "common/LLVMUtils.h"
 #include "common/igc_llvm_option_defaults.hpp"
+#include "common/IntrinsicAnnotator.hpp"
 #include "CreateIGCContext.h"
 #include "InitializeAllIGCPasses.h"
 #include "RestoreGenISAIntrinsicDeclarations.h"
@@ -147,6 +148,7 @@ static cl::opt<std::string> OutputFilename("o", cl::desc("Override output filena
 static cl::opt<bool> NoOutput("disable-output", cl::desc("Do not write result bitcode file"), cl::Hidden);
 
 static cl::opt<bool> OutputAssembly("S", cl::desc("Write output as LLVM assembly"));
+static cl::opt<bool> AnnotateIntrinsics("annotate-intrinsics", cl::desc("Annotate intrinsic operands in -S output"));
 
 static cl::opt<bool> NoVerify("disable-verify", cl::desc("Do not verify result module"), cl::Hidden);
 
@@ -420,9 +422,10 @@ int main(int argc, char **argv) {
   if (!NoOutput) {
     IGC_ASSERT(nullptr != Out);
     OS = &Out->os();
-    if (OutputAssembly)
-      Passes.add(createPrintModulePass(*OS, ""));
-    else
+    if (OutputAssembly) {
+      if (!AnnotateIntrinsics)
+        Passes.add(createPrintModulePass(*OS, ""));
+    } else
       Passes.add(createBitcodeWriterPass(*OS));
   }
 
@@ -430,6 +433,11 @@ int main(int argc, char **argv) {
   cl::PrintOptionValues();
 
   Passes.run(*M);
+
+  if (OS && OutputAssembly && AnnotateIntrinsics) {
+    IGC::IntrinsicAnnotator Annotator;
+    M->print(*OS, &Annotator);
+  }
 
   if (ctx->HasError())
     errs() << ctx->GetError() << "\n";

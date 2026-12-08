@@ -1,32 +1,29 @@
 /*========================== begin_copyright_notice ============================
 
-Copyright (C) 2023 Intel Corporation
+Copyright (C) 2023-2026 Intel Corporation
 
 SPDX-License-Identifier: MIT
 
 ============================= end_copyright_notice ===========================*/
 #pragma once
 
-#include "GenIntrinsicDescription.h"
-#include "StringMacros.hpp"
-#include "LlvmTypesMapping.h"
+#include "${description_header}"
+#include "GenISAIntrinsics/GenIntrinsicDefinitionSupport.h"
+#include "GenISAIntrinsics/LlvmTypesMapping.h"
+% if family:
+#include "GenISAIntrinsics/GenIntrinsicDefinitionTraits.h"
+#include <tuple>
+% for header in enum_headers:
+#include "${header}"
+% endfor
+% endif
 #include "llvmWrapper/Support/ModRef.h"
-
-#include "common/LLVMWarningsPush.hpp"
 #include "llvm/IR/Attributes.h"
-#include "common/LLVMWarningsPop.hpp"
-
-#include <string_view>
 #include <array>
 #include <utility>
 
 namespace IGC
 {
-
-static constexpr std::string_view scIntrinsicPrefix = "${IntrinsicFormatter.get_prefix()}";
-
-template<llvm::GenISAIntrinsic::ID id>
-struct IntrinsicDefinition;
 
 <%!
 from Intrinsic_generator import IntrinsicFormatter
@@ -37,6 +34,9 @@ IntrinsicFormatter.llvm_major_version=llvm_major_version
 % for el in intrinsic_definitions:
 template<>
 class IntrinsicDefinition<llvm::GenISAIntrinsic::ID::${el.name}>
+% if family:
+    : public IntrinsicDescription<llvm::GenISAIntrinsic::ID::${el.name}>
+% endif
 {
 public:
     static constexpr llvm::GenISAIntrinsic::ID scID = llvm::GenISAIntrinsic::ID::${el.name};
@@ -59,6 +59,44 @@ public:
         % endfor
     };
     % endif
+% if family:
+    % for arg in el.arguments:
+
+    struct ${arg.name} {
+        static constexpr Argument Index = Argument::${arg.name};
+#if defined(_DEBUG) || defined(_RELEASE_INTERNAL)
+        static constexpr const char *Name = "${arg.name}";
+#endif
+        static constexpr auto Type = scArguments[static_cast<unsigned>(Index)].m_Type;
+        % if arg.enum_type:
+        using EnumType = ${arg.enum_type.name};
+        % endif
+        % if arg.constant:
+        static constexpr bool IsConstant = true;
+        % endif
+        % if arg.bitmask:
+        static constexpr bool IsBitMask = true;
+        % endif
+    };
+    % endfor
+    using Arguments = std::tuple<${', '.join(arg.name for arg in el.arguments)}>;
+    template <Argument A> using ArgumentInfo = std::tuple_element_t<static_cast<unsigned>(A), Arguments>;
+
+    struct TypeBindings {
+        using ResultType = llvm::intrinsic::TypeBinding<llvm::intrinsic::TypeArgument::Result>;
+    % for arg in el.arguments:
+        using ${arg.name}Type = llvm::intrinsic::TypeBinding<Argument::${arg.name}>;
+    % endfor
+    };
+
+    struct ValueBindings {
+    % for arg in el.arguments:
+        using ${arg.name}Value = llvm::intrinsic::ArgumentBinding<
+            Argument::${arg.name}, llvm::IntrinsicArgumentTraits<${arg.name}>::ValueType *>;
+    % endfor
+    };
+% endif
+
     static const char* scMainComment;
     static const char* scResultComment;
     % if hasattr(el, 'arguments') and el.arguments and len(el.arguments) > 0:

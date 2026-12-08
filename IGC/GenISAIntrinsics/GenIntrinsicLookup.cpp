@@ -1,15 +1,16 @@
 /*========================== begin_copyright_notice ============================
 
-Copyright (C) 2023 Intel Corporation
+Copyright (C) 2023-2026 Intel Corporation
 
 SPDX-License-Identifier: MIT
 
 ============================= end_copyright_notice ===========================*/
 
 #include "GenIntrinsicLookup.h"
-#include "GenIntrinsicDefinition.h"
 #include "GenIntrinsicLookupTable.h"
 #include "llvmWrapper/ADT/StringRef.h"
+#include <algorithm>
+#include <iterator>
 
 namespace IGC {
 

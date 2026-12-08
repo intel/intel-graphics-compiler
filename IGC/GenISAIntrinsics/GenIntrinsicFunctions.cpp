@@ -1,6 +1,6 @@
 /*========================== begin_copyright_notice ============================
 
-Copyright (C) 2017-2022 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
 SPDX-License-Identifier: MIT
 
@@ -190,6 +190,7 @@ public:
   using IntrinsicDefinitionT = IntrinsicDefinition<scID>;
   using Argument = typename IntrinsicDefinitionT::Argument;
 
+
   static bool classof(const llvm::Value *pValue) {
     return llvm::isa<llvm::Function>(pValue) && llvm::isa<IntrinsicFunctionImp<id>>(llvm::cast<llvm::Function>(pValue));
   }
@@ -340,6 +341,7 @@ private:
                            IntrinsicDefinitionT::scFunctionRootName, i + 1);
       }
     }
+
 
 #ifndef NDEBUG
     // Phase 2: Cross-argument verification for PropertyRef constraints.

@@ -1,6 +1,6 @@
 # ========================== begin_copyright_notice ============================
 #
-# Copyright (C) 2023 Intel Corporation
+# Copyright (C) 2023-2026 Intel Corporation
 #
 # SPDX-License-Identifier: MIT
 #
@@ -30,7 +30,7 @@ def remove_all_whitespace_at_line_end(text):
         text:   An input text.
     Returns:
         The formatted text without trailing whitespaces at the ends of lines"""
-    text = re.sub("[ \t]+(\r?)\n", '\g<1>\n', text, flags=re.MULTILINE)
+    text = re.sub("[ \t]+(\r?)\n", r'\g<1>\n', text, flags=re.MULTILINE)
     return text
 
 def set_windows_line_ends(text):
@@ -55,23 +55,28 @@ def write_to_file_using_template(file_path, template, use_clang_format=True, **k
         content = set_windows_line_ends(content)
         if use_clang_format:
             content = format_with_clang_format(content, style_path())
+        encoded_content = content.encode()
         if os.path.isfile(file_path):
+            # Preserve timestamps so changes to one family do not rebuild every consumer.
+            if Path(file_path).read_bytes() == encoded_content:
+                return
             os.chmod(file_path, 0o666)
         with safe_open(file_path, 'wb') as f:
-            f.write(content.encode())
+            f.write(encoded_content)
         print(" --- Successfully generated in the following location: \n    %s"%(os.path.abspath(file_path)))
         os.chmod(file_path, 0o444)
     except IOError as e:
         print(" --- The file is not generated in the following location: \n    %s"%(os.path.abspath(file_path)))
         print("I/O error: %s" % e.strerror)
+        raise
     except AssertionError as e:
         print(" --- The file is not generated in the following location: \n    %s"%(os.path.abspath(file_path)))
         print(e)
         print(traceback.format_exc())
+        raise
     except Exception as e:
         print(" --- The file is not generated in the following location: \n    %s"%(os.path.abspath(file_path)))
-        print(e.text_error_template().render())
-        print(traceback.format_exc())
+        raise RuntimeError("Failed to generate {}".format(file_path)) from e
 
 def style_path():
     root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))

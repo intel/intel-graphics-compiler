@@ -1,6 +1,6 @@
 # ========================== begin_copyright_notice ============================
 #
-# Copyright (C) 2023 Intel Corporation
+# Copyright (C) 2023-2026 Intel Corporation
 #
 # SPDX-License-Identifier: MIT
 #
@@ -302,7 +302,7 @@ def parse_llvm_version(llvm_full_version):
     else:
         raise Exception("[ERROR] Invalid LLVM version provided '{}'. Expected something like '16.0.6'.".format(llvm_full_version))
 
-def generate_intrinsic_defintion_files(intrinsic_definitions : List[IntrinsicDefinition], output_directory : str, use_comments, llvm_major_version : int):
+def generate_intrinsic_defintion_files(intrinsic_definitions : List[IntrinsicDefinition], output_directory : str, use_comments, llvm_major_version : int, generate_families=True):
     intrinsic_ids = set()
     unique_intrinsic_definitions = []
     for intrinsic_def in intrinsic_definitions:
@@ -312,31 +312,42 @@ def generate_intrinsic_defintion_files(intrinsic_definitions : List[IntrinsicDef
         unique_intrinsic_definitions.append(intrinsic_def)
         intrinsic_ids.add(intrinsic_def.name)
     intrinsic_definitions = unique_intrinsic_definitions
+    families = {}
+    unassigned = []
+    for definition in intrinsic_definitions:
+        if definition.family and generate_families:
+            families.setdefault(definition.family, []).append(definition)
+        else:
+            unassigned.append(definition)
 
     template_lookup = TemplateLookup(directories=[r'.'])
     template = Template(filename=r'templates/GenIntrinsicEnum.h.mako',
                         lookup=template_lookup)
     output_file_path = os.path.join(
         output_directory, from_template_name_to_destination_name(template.filename))
-    write_to_file_using_template(output_file_path, template, intrinsic_definitions=intrinsic_definitions)
-
-    template = Template(filename=r'templates/GenIntrinsicDescription.h.mako',
-                        lookup=template_lookup)
-    output_file_path = os.path.join(
-        output_directory, from_template_name_to_destination_name(template.filename))
-    write_to_file_using_template(output_file_path, template, intrinsic_definitions=intrinsic_definitions)
-
-    template = Template(filename=r'templates/GenIntrinsicDefinition.h.mako',
-                        lookup=template_lookup)
-    output_file_path = os.path.join(
-        output_directory, from_template_name_to_destination_name(template.filename))
-    write_to_file_using_template(output_file_path, template, intrinsic_definitions=intrinsic_definitions, llvm_major_version = llvm_major_version)
+    write_to_file_using_template(output_file_path, template, intrinsic_definitions=intrinsic_definitions,
+                                families=["Common", *families])
+    for role in ("Description", "Definition"):
+        template = Template(filename=f"templates/GenIntrinsic{role}.h.mako", lookup=template_lookup)
+        write_to_file_using_template(os.path.join(output_directory, f"GenIntrinsic{role}.h"), template,
+                                    intrinsic_definitions=unassigned, llvm_major_version=llvm_major_version,
+                                    description_header="GenIntrinsicDescription.h", family=None, enum_headers=[])
+        for family, members in families.items():
+            directory = f"GenISAIntrinsics/Generated/{family}"
+            header = f"{directory}/Gen{family}Intrinsic{role}.h"
+            write_to_file_using_template(os.path.join(output_directory, header), template,
+                                        intrinsic_definitions=members, llvm_major_version=llvm_major_version,
+                                        description_header=f"{family}/Gen{family}IntrinsicDescription.h",
+                                        family=family,
+                                        enum_headers=sorted({arg.enum_type.header for member in members
+                                                             for arg in member.arguments if arg.enum_type}))
 
     template = Template(filename=r'templates/GenIntrinsicDefinition.cpp.mako',
                         lookup=template_lookup)
     output_file_path = os.path.join(
         output_directory, from_template_name_to_destination_name(template.filename))
-    write_to_file_using_template(output_file_path, template, intrinsic_definitions=intrinsic_definitions, use_comments=use_comments)
+    write_to_file_using_template(output_file_path, template, intrinsic_definitions=intrinsic_definitions,
+                                use_comments=use_comments, families=families)
 
     template = Template(filename=r'templates/GenIntrinsicLookupTable.h.mako',
                         lookup=template_lookup)
@@ -352,6 +363,8 @@ if __name__ == '__main__':
         parser.add_argument("--output", help="the directory for the files with intrinsic definitions",
                         type=dir_path)
         parser.add_argument("--use_comments", action='store_true')
+        parser.add_argument("--no_families", action='store_true',
+                            help="generate flat intrinsic definitions without family metadata")
         parser.add_argument("--llvm_version", help="the LLVM version to use", type=str, required=True)
 
         args = parser.parse_args(args[1:])
@@ -367,17 +380,20 @@ if __name__ == '__main__':
             if file_ext == json_ext:
                 with open(el) as f:
                     try:
-                        intrinsic_definitions.extend(InternalGrammar.from_dict(json.load(f)).intrinsics)
+                        grammar = InternalGrammar.from_dict(json.load(f))
+                        intrinsic_definitions.extend(grammar.intrinsics)
                     except Exception as err:
-                        print("Error on loading data from: {}\n{}".format(el, err))
+                        raise ValueError("Error loading {}: {}".format(el, err)) from err
             else:
                 with open(el) as f:
                     try:
-                        intrinsic_definitions.extend(yaml.safe_load(f).intrinsics)
+                        grammar = yaml.safe_load(f)
+                        intrinsic_definitions.extend(grammar.intrinsics)
                     except Exception as err:
-                        print("Error on loading data from: {}\n{}".format(el, err))
+                        raise ValueError("Error loading {}: {}".format(el, err)) from err
 
         if len(intrinsic_definitions) > 0:
-            generate_intrinsic_defintion_files(intrinsic_definitions, args.output, args.use_comments, LLVM_MAJOR_VERSION)
+            generate_intrinsic_defintion_files(intrinsic_definitions, args.output, args.use_comments, LLVM_MAJOR_VERSION,
+                                              generate_families=not args.no_families)
 
     main(sys.argv)
