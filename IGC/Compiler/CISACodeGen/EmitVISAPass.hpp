@@ -1119,6 +1119,8 @@ private:
   bool mayHaveStoreLeavingDirtyL1(const llvm::Function &F);
   // Function group head (or function without groups) -> whether it has a store leaving dirty L1.
   llvm::DenseMap<const llvm::Function *, bool> m_hasStoreLeavingDirtyL1;
+  LSC_SCOPE getSystemFenceScope(bool Acquire) const;
+  LSC_SCOPE getLegalLSCFenceScope(LSC_SFID Sfid, LSC_SCOPE Scope) const;
 
   CVariable *getStackSizePerThread(llvm::Function *parentFunc);
   uint32_t getReqBlkBitsForBlockStLd(llvm::CallInst *call);
