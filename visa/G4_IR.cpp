@@ -4846,6 +4846,7 @@ G4_DstRegRegion::G4_DstRegRegion(G4_DstRegRegion &rgn)
 
 void G4_DstRegRegion::computeLeftBound(const IR_Builder &builder) {
   top_dcl = NULL;
+  rightBoundSet = false;
   uint32_t newregoff = regOff, offset = 0;
   if (base && base->isRegVar()) {
     top_dcl = base->asRegVar()->getDeclare();
@@ -6362,6 +6363,7 @@ void G4_AddrExp::emit(std::ostream &output) {
 
 void G4_SrcRegRegion::computeLeftBound(const IR_Builder &builder) {
   top_dcl = NULL;
+  rightBoundSet = false;
   unsigned newregoff = regOff, offset = 0;
 
   if (base) {
