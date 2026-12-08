@@ -943,6 +943,9 @@ public:
     base = b;
     elementSize = eltSize;
     vectorIO = vectorType;
+    // The scalarized index counts eltSize-byte lanes, so a GEP over a reinterpreting
+    // vector (e.g. <8 x i32> on double lanes) must step in lanes, not vector elements.
+    m_promotedLaneBytes = eltSize;
     m_idxUnitBytes = eltSize;
   }
   void handleLoadInst(LoadInst *pLoad, Value *pScalarizedIdx) {
