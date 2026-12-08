@@ -11,8 +11,11 @@
 
 REQUIRES: regkeys
 
+# Pulling is enabled by default on Xe2+
+# RUN: IGCOCLInterfaceTester max_param_size --platform bmg 2>&1 | FileCheck %s --check-prefix=PULLED
+
 # Pulling disabled: the push budget is reported
-# RUN: IGCOCLInterfaceTester max_param_size --platform bmg 2>&1 | FileCheck %s --check-prefix=PUSHED
+# RUN: env IGC_PullKernelArgs=0 IGCOCLInterfaceTester max_param_size --platform bmg 2>&1 | FileCheck %s --check-prefix=PUSHED
 
 # Pulling enabled, Xe2+ platforms
 # RUN: env IGC_PullKernelArgs=1 IGCOCLInterfaceTester max_param_size --platform bmg 2>&1 | FileCheck %s --check-prefix=PULLED
