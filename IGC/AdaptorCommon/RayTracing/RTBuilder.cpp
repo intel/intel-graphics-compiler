@@ -720,6 +720,23 @@ Value *RTBuilder::lowerNonIndexRayInfoFromStack(RTBuilder::StackPointerVal *perL
   return coerceRayInfoValueType(this, Info, I->getType());
 }
 
+// Leaf type for a primitive/geometry index query. Triangle hits can be QUAD or
+// MESHLET leaves; a constant QUAD lets the primitive leaf query paths re-read
+// the real type from the hit, but a runtime isProcedural (HitObject accessors)
+// would hide it behind a select, so read the leaf type from the hit then.
+template <typename StackPointerValT>
+static Value *knownLeafTypeForIndexQuery(RTBuilder &IRB, StackPointerValT *PerLaneStackPtr, Value *ShaderType,
+                                         Value *IsProcedural) {
+  auto GetHitLeafType = [&]() {
+    Value *IsClosestHit = IRB.CreateICmpEQ(ShaderType, IRB.getInt32(CallableShaderTypeMD::ClosestHit));
+    return IRB.getLeafType(PerLaneStackPtr, IsClosestHit);
+  };
+  if (!IsProcedural)
+    return GetHitLeafType();
+  Value *TriangleLeafType = isa<Constant>(IsProcedural) ? IRB.getInt32(NODE_TYPE_QUAD) : GetHitLeafType();
+  return IRB.CreateSelect(IsProcedural, IRB.getInt32(NODE_TYPE_PROCEDURAL), TriangleLeafType);
+}
+
 Value *RTBuilder::lowerIndexFromStack(RTBuilder::StackPointerVal *perLaneStackPtr, Instruction *I, uint32_t InfoKind,
                                       Value *ShaderTy, bool checkInstanceLeafPtr, Value *KnownLeafType) {
   IGC_ASSERT_MESSAGE(InfoKind == PRIMITIVE_INDEX || InfoKind == GEOMETRY_INDEX, "Unsupported index query kind");
@@ -973,13 +990,7 @@ Value *RTBuilder::lowerRayInfoFromMemory(StackPointerValT *perLaneStackPtr, RayI
   IGC_ASSERT_MESSAGE(perLaneStackPtr, "Stack pointer is required for stack-backed ray info lowering");
 
   if (infoKind == PRIMITIVE_INDEX || infoKind == GEOMETRY_INDEX) {
-    Value *knownLeafType = nullptr;
-    if (isProcedural) {
-      knownLeafType = CreateSelect(isProcedural, getInt32(NODE_TYPE_PROCEDURAL), getInt32(NODE_TYPE_QUAD));
-    } else {
-      knownLeafType =
-          getLeafType(perLaneStackPtr, CreateICmpEQ(shaderType, getInt32(CallableShaderTypeMD::ClosestHit)));
-    }
+    Value *knownLeafType = knownLeafTypeForIndexQuery(*this, perLaneStackPtr, shaderType, isProcedural);
     return lowerIndexFromStack(perLaneStackPtr, I, infoKind, shaderType,
                                std::is_same_v<RayInfoIntrinsicT, RayQueryInfoIntrinsic>, knownLeafType);
   }
@@ -989,6 +1000,8 @@ Value *RTBuilder::lowerRayInfoFromMemory(StackPointerValT *perLaneStackPtr, RayI
 
 template Value *RTBuilder::lowerRayInfoFromMemory<RTBuilder::SyncStackPointerVal, RayQueryInfoIntrinsic>(
     RTBuilder::SyncStackPointerVal *, RayQueryInfoIntrinsic *, Value *, std::optional<bool>, bool);
+template Value *RTBuilder::lowerRayInfoFromMemory<RTBuilder::SyncStackPointerVal, RayQueryInfoIntrinsic>(
+    RTBuilder::SyncStackPointerVal *, RayQueryInfoIntrinsic *, Value *, Value *, bool);
 
 
 // If MemHit is invalid (below if case), workload might still try to access data with InstanceLeafPtr which is not set
@@ -2534,9 +2547,7 @@ Value *RTBuilder::lowerRayInfo(StackPointerValT *perLaneStackPtr, RayInfoIntrins
     info = getInstanceIndex(perLaneStackPtr, shaderType, I, checkInstanceLeafPtr);
     break;
   case PRIMITIVE_INDEX: {
-    auto *nodeType = isProcedural ? CreateSelect(isProcedural, getInt32(NODE_TYPE_PROCEDURAL), getInt32(NODE_TYPE_QUAD))
-                                  : getLeafType(perLaneStackPtr,
-                                                CreateICmpEQ(shaderType, getInt32(CallableShaderTypeMD::ClosestHit)));
+    auto *nodeType = knownLeafTypeForIndexQuery(*this, perLaneStackPtr, shaderType, isProcedural);
     info = getPrimitiveIndex(perLaneStackPtr, I, nodeType, shaderType, checkInstanceLeafPtr);
     break;
   }
@@ -2550,9 +2561,7 @@ Value *RTBuilder::lowerRayInfo(StackPointerValT *perLaneStackPtr, RayInfoIntrins
     info = getWorldToObj(perLaneStackPtr, dim, shaderType, I, checkInstanceLeafPtr);
     break;
   case GEOMETRY_INDEX: {
-    auto *nodeType = isProcedural ? CreateSelect(isProcedural, getInt32(NODE_TYPE_PROCEDURAL), getInt32(NODE_TYPE_QUAD))
-                                  : getLeafType(perLaneStackPtr,
-                                                CreateICmpEQ(shaderType, getInt32(CallableShaderTypeMD::ClosestHit)));
+    auto *nodeType = knownLeafTypeForIndexQuery(*this, perLaneStackPtr, shaderType, isProcedural);
     info = getGeometryIndex(perLaneStackPtr, I, nodeType, shaderType, checkInstanceLeafPtr);
     break;
   }
