@@ -502,12 +502,30 @@ private:
   //      * prePVC: no src2 suppression
   //      * PVC+:    4 groups of 4 consecutive registers
   //      * XE3P+:   16 groups of 4 consecutive registers
-  // c) Fwd is set
+  // c) Fwd is set. The rules are platform specific:
+  //    Before XE3P:
   //    - current and next dpas are both dpas8x8
   //    - next DPAS's src0and dst are both identical to current DPAS's dst
   //    - src0, dst types are fp32 or int32(type size is 32)
   //    - next DPAS's src1 and src2 should not have dependency to the current
   //    DPAS's dst
+  //    XE3P+:
+  //    - current and next dpas are both dpas8x8
+  //    - next DPAS's src0 and dst are both identical to current DPAS's dst
+  //      when its datatype is int32
+  //    - when next and current DPAS src0 and dst are fp32 or bf16, the base
+  //      register of the next DPAS's src0 and dst are both identical to the
+  //      current DPAS's dst base register inclusive of subregister addressing
+  //    - when next and current DPAS src0 and dst are fp32 or bf16, the
+  //      datatype of the next DPAS's src0 is identical to the current DPAS's
+  //      dst
+  //    - the base register of src0 in the 1st instruction of the Fwd sequence
+  //      should be the same as the base register of its dst if they overlap
+  //    - src0, dst types are fp32 or int32 (type size is 32), or bf16
+  //    - next DPAS's src1 and src2 should not have dependency to the current
+  //      DPAS's dst
+  //    The Fwd feature is disabled in the FiveDistPipeCvtToIntNoFwd encode
+  //    mode.
 
   // The entry point to form a dpas macro is DpasMacroBuilder::formMacro
   // To simplify the implementation, we do not emulate the FIFO behavior in HW
@@ -579,13 +597,15 @@ private:
     // Check if this dpas can have {Fwd} set with the next dpas.
     // If can Fwd, treat this and the next instruction as one instruction to
     // go through the following checks
+    // - fwd_dst_bits is the dsts of the dpas in the Fwd sequence before cur
     bool canFwd(const Instruction &cur, const Instruction &next,
                 const DstRegRangeType &cur_dst_range,
                 const SrcRegRangeType &cur_src_range,
                 const DstRegRangeType &next_dst_range,
                 const SrcRegRangeType &next_src_range,
                 const BitSet<> &prev_dst_bits,
-                const BitSet<> &prev_src_bits) const;
+                const BitSet<> &prev_src_bits,
+                const BitSet<> &fwd_dst_bits) const;
 
     // form the Fwd block of dpas those have the same dst and src0 forward.
     // Return the number of dpas found in this fwd block.

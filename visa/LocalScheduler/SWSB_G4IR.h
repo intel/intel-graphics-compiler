@@ -863,6 +863,8 @@ public:
 
   bool hasInternalDependenceWithinDPAS(SBNode *node) const;
   bool hasRAWDependenceBetweenDPASNodes(SBNode *node, SBNode *nextNode) const;
+  bool hasRAWDependenceBetweenDPASNodes(SBNode *node, SBNode *nextNode,
+                                        Gen4_Operand_Number opndNum) const;
   // check if the given src can be cached (by src suppression buffer)
   bool dpasSrcFootPrintCache(Gen4_Operand_Number opNum, SBNode *curNode,
                              SBNode *nextNode) const;

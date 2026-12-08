@@ -6773,20 +6773,34 @@ bool G4_BB_SB::hasInternalDependenceWithinDPAS(SBNode *node) const {
 
 bool G4_BB_SB::hasRAWDependenceBetweenDPASNodes(SBNode *node,
                                                 SBNode *nextNode) const {
-  const SBFootprint *fp = node->getFirstFootprint(Opnd_dst);
-  if (fp) {
-    for (Gen4_Operand_Number opndNum2 :
-         {Opnd_src0, Opnd_src1, Opnd_src2, Opnd_src3, Opnd_src4}) {
-      const SBFootprint *nextfp = nextNode->getFirstFootprint(opndNum2);
-      unsigned short internalOffset = 0;
-      if (nextfp && nextfp->hasOverlap(fp, internalOffset)) {
-        // Exception: if the dependence distance is far enough, it's ok
-        if (node->getDPASSize() - internalOffset > tokenAfterDPASCycle) {
-          return false;
-        }
+  // Check all the operands: a far enough dependence of one operand doesn't
+  // cover a close dependence of another one.
+  for (Gen4_Operand_Number opndNum :
+       {Opnd_src0, Opnd_src1, Opnd_src2, Opnd_src3, Opnd_src4}) {
+    if (hasRAWDependenceBetweenDPASNodes(node, nextNode, opndNum))
+      return true;
+  }
 
+  return false;
+}
+
+// Check if the opndNum operand of nextNode reads the dst of any DPAS in the
+// (macro) node that is not far enough from it.
+bool G4_BB_SB::hasRAWDependenceBetweenDPASNodes(
+    SBNode *node, SBNode *nextNode, Gen4_Operand_Number opndNum) const {
+  // The dst footprints of a macro are ordered from back to front, each with
+  // its own distance, so check each of them instead of the first overlap.
+  for (const SBFootprint *dstfp = node->getFirstFootprint(Opnd_dst); dstfp;
+       dstfp = dstfp->next) {
+    // Exception: if the dependence distance is far enough, it's ok
+    if (node->getDPASSize() - dstfp->offset > tokenAfterDPASCycle)
+      continue;
+
+    for (const SBFootprint *srcfp = nextNode->getFirstFootprint(opndNum);
+         srcfp; srcfp = srcfp->next) {
+      if (srcfp->fType == dstfp->fType && srcfp->LeftB <= dstfp->RightB &&
+          srcfp->RightB >= dstfp->LeftB)
         return true;
-      }
     }
   }
 
@@ -6922,8 +6936,23 @@ bool G4_BB_SB::dpasCanFwd(SBNode &curNode, SBNode &nextNode) const {
     return false;
 
   // 4. next DPAS's src1 and src2 can't have dependency to current DPAS's dst
-  //    This means that next DPAS has no internal dependency since next DPAS's
-  //    dst is the same as current's dst
+  //    Check them against current DPAS's dst itself: with mixed dst/src0
+  //    types, next DPAS's dst may cover only part of current DPAS's dst.
+  //    Fwd resolves only the dependency of src0, so they also can't have a
+  //    close dependency to the dst of an earlier DPAS in the macro.
+  for (Gen4_Operand_Number opndNum :
+       {Opnd_src1, Opnd_src2, Opnd_src3, Opnd_src4}) {
+    for (const SBFootprint *fp = nextNode.getFirstFootprint(opndNum); fp;
+         fp = fp->next) {
+      if (fp->fType == curDst->fType && fp->LeftB <= curDst->RightB &&
+          fp->RightB >= curDst->LeftB)
+        return false;
+    }
+    if (hasRAWDependenceBetweenDPASNodes(&curNode, &nextNode, opndNum))
+      return false;
+  }
+
+  // 5. next DPAS has no internal dependency
   if (hasInternalDependenceWithinDPAS(&nextNode))
     return false;
 
@@ -7031,14 +7060,18 @@ bool G4_BB_SB::isCandidateOfDpasGroupForSrc1RsWA(
 //          1) Current and next dpas are both dpas8x8
 //          2) Next DPAS's src0 and dst are both identical to current DPAS's dst
 //             when its datatype is int32
-//             1) When next and current DPAS src0 and dst are fp32 or bf16, the
-//                register of the next DPAS’s src0 and dst are both identical to
-//                the current DPAS’s dst
-//             2) When next and current DPAS src0 and dst are fp32 or bf16, the
-//                datatype of the next DPA’s src0 is identical to the current
-//                DPAS's dst
-//          3) Src0, dst types are fp32 or int32 (type size is 32), or bf16
-//          4) Next DPAS's src1 and src2 should not have dependency to the
+//             1) When next and current DPAS src0 and dst are fp32 or bf16,
+//                the base register of the next DPAS's src0 and dst are both
+//                identical to the current DPAS's dst base register inclusive
+//                of subregister addressing
+//             2) When next and current DPAS src0 and dst are fp32 or bf16,
+//                the datatype of the next DPAS's src0 is identical to the
+//                current DPAS's dst
+//          3) The base register of src0 in the 1st instruction of the FWD
+//             sequence should be the same as the base register of its dst if
+//             they overlap
+//          4) Src0, dst types are fp32 or int32 (type size is 32), or bf16
+//          5) Next DPAS's src1 and src2 should not have dependency to the
 //          current DPAS's dst
 bool G4_BB_SB::isLastDpas(SBNode *curNode, SBNode *nextNode,
                           unsigned *dpasCountInLastGroupWithSameSrc1) {

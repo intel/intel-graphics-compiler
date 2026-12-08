@@ -673,6 +673,8 @@ size_t DepSetBuilder::DpasMacroBuilder::formSrcSuppressionBlock(
   Instruction *prev_inst = nullptr;
   SrcRegRangeType prev_src_range, prev_extra_src_range;
   DstRegRangeType prev_dst_range;
+  // dsts of the dpas in the current Fwd sequence before prev_inst
+  BitSet<> fwdDstBits(m_dsBuilder.getGRF_LEN());
 
   // find until the last instruction that can be suppressed
   while (it != m_instList.end()) {
@@ -693,7 +695,8 @@ size_t DepSetBuilder::DpasMacroBuilder::formSrcSuppressionBlock(
       if (prev_inst &&
           (prev_inst->hasInstOpt(InstOpt::FWD) ||
            canFwd(*prev_inst, **it, prev_dst_range, prev_src_range, dst_range,
-                  src_range, allDstNoLastBits, allSrcNoLastBits))) {
+                  src_range, allDstNoLastBits, allSrcNoLastBits,
+                  fwdDstBits))) {
         // set the forward block. It's sure that it can be forwarded, even if
         // later we found out this suppression block can't suppress any
         // instruction and we decide not to form macro for the suppression, we
@@ -707,9 +710,13 @@ size_t DepSetBuilder::DpasMacroBuilder::formSrcSuppressionBlock(
         // r2:bf  r76.0:bf {Fwd, Atomic} dpas.8x8 (16|M0)  r110:f  r110:f  r2:bf
         // r84.0:b
         skipSetLastBits = true;
+        setBits(fwdDstBits, prev_dst_range.first, prev_dst_range.second);
       } else
         break;
     }
+    // the Fwd sequence ends when this dpas is not forwarded from prev_inst
+    if (!skipSetLastBits)
+      fwdDstBits.clear();
 
     // at this point, we can add this DPAS into the macro
     ++numSuppressed;
@@ -951,11 +958,11 @@ bool DepSetBuilder::DpasMacroBuilder::hasInternalDep(
   const auto &dstOp = dpas.getDestination();
   const auto &src0Op = dpas.getSource(0);
 
-  if (hasIntersect(dst_range, src_range[1]))
-    return true;
-
-  if (hasIntersect(dst_range, src_range[2]))
-    return true;
+  // src1, src2, and src3/src4 (bdpas scales) can't overlap with dst
+  for (size_t i = 1; i < src_range.size(); ++i) {
+    if (hasIntersect(dst_range, src_range[i]))
+      return true;
+  }
 
   // if src0 is null, skip it
   if (src_range[0].first != std::numeric_limits<uint32_t>::max()) {
@@ -1007,6 +1014,8 @@ size_t DepSetBuilder::DpasMacroBuilder::formFwdBlock(InstListIterator first) {
                      /*inFwdSeq=*/true))
     return count;
 
+  // dsts of the dpas in the Fwd block before cur
+  BitSet<> fwdDstBits(m_dsBuilder.getGRF_LEN());
   InstListIterator next = cur;
   next++;
   while (next != m_instList.end()) {
@@ -1022,13 +1031,14 @@ size_t DepSetBuilder::DpasMacroBuilder::formFwdBlock(InstListIterator first) {
                        GetDpasSystolicDepth((*next)->getDpasFc()) == 8,
                        /*inFwdSeq=*/true))
       break;
-    // no need to check the producer-consumer dependency (leave
-    // allDstBits/allSrcBits as 0) since if FWD block can be formed, add the dst
-    // must be the same
+    // no need to check the producer-consumer dependency of all sources (leave
+    // allDstBits/allSrcBits as 0) since if FWD block can be formed, the dst
+    // must start at the same register. src1/src2 are checked against the dsts
+    // of the Fwd block in canFwd, which may differ in size with mixed types.
     BitSet<> allDstBits(m_dsBuilder.getGRF_LEN());
     BitSet<> allSrcBits(m_dsBuilder.getGRF_LEN());
     if (canFwd(**cur, **next, dst_range, src_range, next_dst_range,
-               next_src_range, allDstBits, allSrcBits)) {
+               next_src_range, allDstBits, allSrcBits, fwdDstBits)) {
       (*cur)->addInstOpt(InstOpt::ATOMIC);
       (*cur)->addInstOpt(InstOpt::FWD);
       updateRegFootprintsToDepSets(next_src_range, next_src_extra_range,
@@ -1041,6 +1051,7 @@ size_t DepSetBuilder::DpasMacroBuilder::formFwdBlock(InstListIterator first) {
     } else {
       break;
     }
+    setBits(fwdDstBits, dst_range.first, dst_range.second);
     src_range.assign(next_src_range.begin(), next_src_range.end());
     src_extra_range.assign(next_src_extra_range.begin(),
                            next_src_extra_range.end());
@@ -1057,7 +1068,7 @@ bool DepSetBuilder::DpasMacroBuilder::canFwd(
     const DstRegRangeType &cur_dst_range, const SrcRegRangeType &cur_src_range,
     const DstRegRangeType &next_dst_range,
     const SrcRegRangeType &next_src_range, const BitSet<> &prev_dst_bits,
-    const BitSet<> &prev_src_bits) const {
+    const BitSet<> &prev_src_bits, const BitSet<> &fwd_dst_bits) const {
 
   // this function must be called after next is verified can be a candidate
   assert(!nextIsNotMacroCandidate(cur, next));
@@ -1098,7 +1109,11 @@ bool DepSetBuilder::DpasMacroBuilder::canFwd(
     return false;
 
   // 4. next DPAS's src1 and src2 can't have dependency to current DPAS's dst
-  BitSet<> cur_dst_bits(m_dsBuilder.getGRF_LEN());
+  //    Fwd resolves only the dependency of src0, so they also can't have
+  //    dependency to the dst of an earlier DPAS in the Fwd sequence
+  //    (fwd_dst_bits), which can be larger than current DPAS's dst when the
+  //    dst types are mixed (e.g. fp32 and bf16)
+  BitSet<> cur_dst_bits(fwd_dst_bits);
   BitSet<> next_src12_bits(m_dsBuilder.getGRF_LEN());
   setBits(cur_dst_bits, cur_dst_range.first, cur_dst_range.second);
   auto i = next_src_range.begin();
