@@ -32,8 +32,15 @@ IPSCCPLegacyPassWrapper::IPSCCPLegacyPassWrapper() : ModulePass(ID) {
 bool IPSCCPLegacyPassWrapper::runOnModule(llvm::Module &M) {
   if (skipModule(M))
     return false;
-  // Run the New Pass Manager implementation of the pass.
+  // Match the legacy IPSCCP pass, which never specialized functions.
+  // TODO: Consider enabling function specialization. Its perf impact on GPU
+  // code is unknown, and its clones would need FunctionsInfo metadata, which
+  // EmitPass requires to emit code.
+#if LLVM_VERSION_MAJOR >= 16
+  IPSCCPPass Implementation(IPSCCPOptions(/*AllowFuncSpec=*/false));
+#else
   IPSCCPPass Implementation;
+#endif
   Implementation.run(M, MAM);
   return true;
 }
