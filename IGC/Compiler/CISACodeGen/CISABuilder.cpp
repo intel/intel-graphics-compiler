@@ -453,6 +453,19 @@ void CEncoder::Jump(CVariable *flag, uint label) {
   V(vKernel->AppendVISACFGotoInst(predOpnd, emask, execSize, visaLabel));
 }
 
+// Jumps to Labels[Index]; the index has to be uniform and within the table.
+void CEncoder::SwitchJump(CVariable *Index, llvm::ArrayRef<uint> Labels) {
+  // switchjmp takes up to 255 labels: up to 254 entries for the case values
+  // and one for the default.
+  IGC_ASSERT(Index->IsUniform() && !Labels.empty() && Labels.size() <= UINT8_MAX);
+  std::vector<VISA_LabelOpnd *> VisaLabels;
+  VisaLabels.reserve(Labels.size());
+  for (uint Label : Labels) {
+    VisaLabels.push_back(GetOrCreateLabel(Label));
+  }
+  V(vKernel->AppendVISACFSwitchJMPInst(GetUniformSource(Index), (unsigned char)VisaLabels.size(), VisaLabels.data()));
+}
+
 void CEncoder::AddLabel(uint label) {
   VISA_LabelOpnd *visaLabel = GetOrCreateLabel(label);
   V(vKernel->AppendVISACFLabelInst(visaLabel));

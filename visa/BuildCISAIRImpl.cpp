@@ -3820,6 +3820,10 @@ bool CISA_IR_Builder::CISA_create_switch_instruction(
     ISA_Opcode opcode, unsigned exec_size, VISA_opnd *indexOpnd,
     const std::deque<const char *> &labels, int lineNum) {
   int numLabels = (int)labels.size();
+  if (numLabels < 1 || numLabels > UINT8_MAX) {
+    RecordParseError(lineNum, "switchjmp must have between 1 and 255 labels");
+    return false;
+  }
   std::vector<VISA_LabelOpnd *> jmpTargets(numLabels);
   for (int i = 0; i < numLabels; ++i) {
     auto labelOpnd = m_kernel->getLabelOpndFromLabelName(labels[i]);

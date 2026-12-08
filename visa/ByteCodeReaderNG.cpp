@@ -1228,19 +1228,20 @@ static void readInstructionControlFlow(unsigned &bytePos, const char *buf,
     readExecSizeNG(bytePos, buf, esize, emask, container);
 
     uint8_t numLabels = readPrimitiveOperandNG<uint8_t>(bytePos, buf);
-    vISA_ASSERT_INPUT(0 < numLabels && numLabels < 33,
-                 "Number of labels in SWITCHJMP must be between 1 and 32.");
+    vISA_ASSERT_INPUT(
+        0 < numLabels,
+        "Number of labels in SWITCHJMP must be between 1 and 255.");
 
     VISA_VectorOpnd *index =
         readVectorOperandNG(bytePos, buf, container, false);
 
-    VISA_LabelOpnd *labels[32]; /// 32 is max
+    std::vector<VISA_LabelOpnd *> labels(numLabels);
     for (unsigned i = 0; i < numLabels; i++)
       labels[i] =
           container
               .labelVarDecls[readPrimitiveOperandNG<uint16_t>(bytePos, buf)];
 
-    kernelBuilder->AppendVISACFSwitchJMPInst(index, numLabels, labels);
+    kernelBuilder->AppendVISACFSwitchJMPInst(index, numLabels, labels.data());
     break;
   }
   default:

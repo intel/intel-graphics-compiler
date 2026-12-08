@@ -56,7 +56,9 @@ int CisaInst::createCisaInstruction(ISA_Opcode opcode, unsigned char exec_size,
   //
   // compare (descOpndCount != explicitOpnds + implicitOperands)
   //    mismatch assert
-  if (opcode != ISA_FCALL) {
+
+  // The last switchjmp operand descriptor covers the whole label list.
+  if (opcode != ISA_FCALL && opcode != ISA_SWITCHJMP) {
     // != doens't work here because predication and exec size are treated
     // differently; it might be descOpndCount == numOpnds (+ HAS_EXEC) (+
     // HAS_PRED) if (descOpndCount != numOpnds)

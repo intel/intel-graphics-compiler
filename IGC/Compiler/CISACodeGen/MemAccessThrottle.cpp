@@ -313,8 +313,8 @@ bool MemAccessThrottle::hasWorkgroupUniformTripCount(Loop *L, WIAnalysisRunner &
 bool MemAccessThrottle::isWorkgroupUniformlyReached(BasicBlock *BB, WIAnalysisRunner &WI,
                                                     PostDominatorTree &PDT) const {
   for (BasicBlock &A : *BB->getParent()) {
-    auto *BI = dyn_cast<IGCLLVM::CondBrInst>(A.getTerminator());
-    if (!BI || PDT.dominates(BB, &A))
+    Instruction *Term = A.getTerminator();
+    if (Term->getNumSuccessors() < 2 || PDT.dominates(BB, &A))
       continue;
 
     bool AnyReaches = false, AllReach = true;
@@ -325,7 +325,15 @@ bool MemAccessThrottle::isWorkgroupUniformlyReached(BasicBlock *BB, WIAnalysisRu
         AllReach = false;
     }
 
-    if (AnyReaches && !AllReach && !isWorkgroupUniform(BI->getCondition(), WI))
+    // A terminator other than a conditional branch or a switch counts as not
+    // uniform.
+    Value *Cond = nullptr;
+    if (auto *BI = dyn_cast<IGCLLVM::CondBrInst>(Term))
+      Cond = BI->getCondition();
+    else if (auto *SI = dyn_cast<SwitchInst>(Term))
+      Cond = SI->getCondition();
+
+    if (AnyReaches && !AllReach && (!Cond || !isWorkgroupUniform(Cond, WI)))
       return false;
   }
   return true;

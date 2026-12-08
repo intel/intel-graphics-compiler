@@ -401,6 +401,7 @@ public:
   G4_BB *mergeSubRoutineReturn(G4_Label *subroutine);
   void normalizeSubRoutineBB(FuncInfoHashTable &funcInfoTable);
   void processGoto();
+  void threadSwitchJmpTargets();
   void processSCF();
   // Insert a join at the beginning of 'bb' with given 'execsize' and
   // 'maskoffset'. If a join is already present, update that join to cover the

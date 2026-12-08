@@ -407,6 +407,7 @@ public:
   void emitGenericToAddrSpaceCast(CVariable *srcV, bool isDst32Bit);
   void emitCondBrInst(IGCLLVM::CondBrInst *br, const SSource &cond, e_predMode predMode);
   void emitUncondBrInst(IGCLLVM::UncondBrInst *br);
+  void emitSwitch(llvm::SwitchInst *SI, const SSource &cond);
   void emitAluNoModifier(llvm::GenIntrinsicInst *inst);
 
   CVariable *GetVMaskPred(CVariable *&predicate);

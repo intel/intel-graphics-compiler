@@ -17,6 +17,7 @@ SPDX-License-Identifier: MIT
 #include "Compiler/Optimizer/BarrierSkipOptimization.hpp"
 #include "Compiler/Optimizer/OpenCLPasses/Decompose2DBlockFuncs/Decompose2DBlockFuncs.hpp"
 #include "Compiler/CISACodeGen/GenerateFrequencyData.hpp"
+#include "Compiler/CISACodeGen/SwitchJumpTable.hpp"
 #include "AdaptorCommon/RayTracing/RTStackFormat.h"
 #include "DeSSA.hpp"
 #include "messageEncoding.hpp"
@@ -1139,7 +1140,7 @@ bool EmitPass::runOnFunction(llvm::Function &F) {
 
         // before inserting the terminator, initialize constant pool & insert
         // the de-ssa moves
-        if (isa<IGCLLVM::CondBrInst, IGCLLVM::UncondBrInst>(llvmInst)) {
+        if (isa<IGCLLVM::CondBrInst, IGCLLVM::UncondBrInst, SwitchInst>(llvmInst)) {
           m_encoder->SetSecondHalf(false);
           // insert constant initializations.
           InitConstant(block.bb);
@@ -1525,13 +1526,20 @@ void EmitPass::MovPhiSources(llvm::BasicBlock *aBB) {
         if (PN->getMetadata("MyUniqueExclusiveLoadMetadata") != nullptr) {
           m_encoder->SetUniqueExcusiveLoad(true);
         }
+        // Further entries for fromBB (one per edge) have the same value.
+        break;
       }
     }
   };
 
   // main code to generate phi-mov
+  llvm::SmallPtrSet<llvm::BasicBlock *, 4> VisitedSuccs;
   for (unsigned succ = 0, e = TI->getNumSuccessors(); succ != e; ++succ) {
     llvm::BasicBlock *Succ = TI->getSuccessor(succ);
+    // A successor reached by several edges (e.g. from a switch) is handled once.
+    if (!VisitedSuccs.insert(Succ).second) {
+      continue;
+    }
     for (auto II = Succ->begin(), IE = Succ->end(); II != IE; ++II) {
       llvm::PHINode *PN = llvm::dyn_cast<llvm::PHINode>(II);
       if (!PN) {
@@ -13761,6 +13769,113 @@ void EmitPass::emitUncondBrInst(IGCLLVM::UncondBrInst *branch) {
   if ((next == NULL) || (next != succ)) {
     uint label = m_pattern->GetBlockId(succ);
     m_encoder->Jump(label);
+    m_encoder->Push();
+  }
+}
+
+// A switch on a uniform value (the same in all channels) jumps through a table:
+//
+//   switch i32 %x, label %sw.default.i [ i32 10, label %sw.bb.i
+//                                        i32 12, label %sw.bb1.i ]
+// becomes in vISA (regions omitted; %sw.bb1.i is emitted next, so its entry
+// jumps to it directly)
+//   add (M1_NM, 1) switch_index x_0v 0xfffffff6:d     // x - 10
+//   min (M1_NM, 1) switch_index switch_index 0x3:ud   // a value outside 10..12 picks entry 3
+//   switchjmp (M1, 1) switch_index (_k_006_switch_entry, _k_005_switch_entry, _k_001_sw_bb1_i, _k_005_switch_entry)
+//   _k_005_switch_entry:
+//       goto (M1, 1) _k_003_sw_default_i
+//   _k_006_switch_entry:
+//       goto (M1, 1) _k_002_sw_bb_i
+//   _k_001_sw_bb1_i:
+//       ...
+//
+// The entries jump to the trampolines right after the table, not to the blocks,
+// because a switchjmp must not jump over a label where channels may wait. vISA
+// lets an entry jump to the block directly when its trampoline becomes a scalar
+// jump. Other switches (on a non-uniform value, with cases too far apart, or on
+// a platform without switchjmp) compare the value with each case in turn.
+void EmitPass::emitSwitch(SwitchInst *SI, const SSource &cond) {
+  BasicBlock *Next = m_blockCoalescing->SkipEmptyBasicBlock(SI->getParent()->getNextNode());
+  BasicBlock *DefaultDest = m_blockCoalescing->FollowEmptyBlock(SI->getDefaultDest());
+  CVariable *CondValue = GetSrcVariable(cond);
+  [[maybe_unused]] unsigned BitWidth = SI->getCondition()->getType()->getIntegerBitWidth();
+  IGC_ASSERT_MESSAGE(BitWidth == 8 || BitWidth == 16 || BitWidth == 32, "Switch condition should be 8, 16 or 32-bit.");
+
+  std::optional<SwitchJumpTable> Table;
+  if (CondValue->IsUniform() && m_currShader->m_Platform->supportsSwitchJump()) {
+    Table = getSwitchJumpTable(*SI);
+  }
+
+  if (!Table) {
+    // The terminator is emitted once, so compare both halves of a SIMD32
+    // shader that is emitted as two SIMD16 halves.
+    for (auto &C : SI->cases()) {
+      CVariable *Flag = m_currShader->GetNewVariable(numLanes(m_currShader->m_SIMDSize), ISA_TYPE_BOOL, EALIGN_BYTE,
+                                                     false, m_currShader->m_numberInstance, CName("case"));
+      CVariable *CaseValue = m_currShader->ImmToVariable(C.getCaseValue()->getZExtValue(), CondValue->GetType());
+      for (uint i = 0; i < m_currShader->m_numberInstance; i++) {
+        m_encoder->SetSecondHalf(i == 1);
+        m_encoder->Cmp(EPREDICATE_EQ, Flag, CondValue, CaseValue);
+        m_encoder->Push();
+      }
+      m_encoder->SetSecondHalf(false);
+      m_encoder->Jump(Flag, m_pattern->GetBlockId(m_blockCoalescing->FollowEmptyBlock(C.getCaseSuccessor())));
+      m_encoder->Push();
+    }
+    if (Next != DefaultDest) {
+      m_encoder->Jump(m_pattern->GetBlockId(DefaultDest));
+      m_encoder->Push();
+    }
+    return;
+  }
+
+  // A table whose lowest case is small starts at 0 instead: the default
+  // entries in front take a little code space but save the add on every
+  // dispatch. A negative Low reads as a large unsigned value here.
+  constexpr unsigned MaxExtraDefaultEntries = 4;
+  if (Table->Low != 0 && Table->Low.ule(MaxExtraDefaultEntries) &&
+      Table->NumEntries + Table->Low.getZExtValue() <= SwitchJumpTable::MaxNumEntries) {
+    Table->NumEntries += unsigned(Table->Low.getZExtValue());
+    Table->Low = 0;
+  }
+
+  // A condition narrower than 32 bits is zero-extended like the cases.
+  CondValue = m_currShader->BitCast(CondValue, GetUnsignedType(CondValue->GetType()));
+  CVariable *Index = m_currShader->GetNewVariable(1, ISA_TYPE_UD, EALIGN_DWORD, true, CName("switch_index"));
+  if (Table->Low != 0) {
+    m_encoder->Add(Index, CondValue, m_currShader->ImmToVariable((-Table->Low).getZExtValue(), ISA_TYPE_D));
+    m_encoder->Push();
+    CondValue = Index;
+  }
+  m_encoder->Min(Index, CondValue, m_currShader->ImmToVariable(Table->NumEntries, ISA_TYPE_UD));
+  m_encoder->Push();
+
+  // Each destination gets one trampoline, placed right after the switchjmp.
+  // The block emitted next is the exception: its entries jump to it directly.
+  // This jumps over trampoline labels only, and no channel waits at those,
+  // because only the table jumps there.
+  llvm::MapVector<BasicBlock *, uint> Trampolines;
+  auto GetEntryLabel = [&](BasicBlock *Dest) {
+    Dest = m_blockCoalescing->FollowEmptyBlock(Dest);
+    if (Dest == Next) {
+      return m_pattern->GetBlockId(Dest);
+    }
+    auto [It, Inserted] = Trampolines.insert({Dest, 0});
+    if (Inserted) {
+      It->second = m_encoder->GetNewLabelID("switch_entry");
+    }
+    return It->second;
+  };
+  std::vector<uint> Labels(Table->NumEntries + 1, GetEntryLabel(DefaultDest));
+  for (auto &C : SI->cases()) {
+    Labels[Table->getEntry(C.getCaseValue()->getValue())] = GetEntryLabel(C.getCaseSuccessor());
+  }
+  m_encoder->SwitchJump(Index, Labels);
+  m_encoder->Push();
+
+  for (auto &[Dest, Label] : Trampolines) {
+    m_encoder->AddLabel(Label);
+    m_encoder->Jump(m_pattern->GetBlockId(Dest));
     m_encoder->Push();
   }
 }

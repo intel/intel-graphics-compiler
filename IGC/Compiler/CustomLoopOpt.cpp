@@ -1109,13 +1109,22 @@ bool SpecialCasesDisableLICM::LoopHasInvariantSwitchDispatch(const Loop &L) {
   if (IGC_IS_FLAG_DISABLED(EnableLICMInvariantSwitchDispatchDetection)) {
     return false;
   }
-  // Switches are lowered to a BST of icmp+br before this pass runs.
+  // Switches are lowered to a BST of icmp+br before this pass runs, except
+  // the ones kept for a jump table, which count as one compare per case.
   // When the dispatch value is loop-invariant, LICM hoists each arm's
   // independent computations to the preheader.
   [[maybe_unused]] constexpr unsigned MIN_DISPATCH_BRANCHES = 15;
   llvm::DenseMap<Value *, size_t> InvariantBranchCounts;
   llvm::SmallVector<ICmpInst *, 16> SeenICMP;
+  llvm::SmallVector<SwitchInst *> SeenSwitches;
   for (BasicBlock *BB : L.blocks()) {
+    if (auto *SI = dyn_cast<SwitchInst>(BB->getTerminator())) {
+      if (L.isLoopInvariant(SI->getCondition())) {
+        SeenSwitches.push_back(SI);
+        InvariantBranchCounts[SI->getCondition()] += SI->getNumCases();
+      }
+      continue;
+    }
     auto *BI = dyn_cast<IGCLLVM::CondBrInst>(BB->getTerminator());
     if (!BI) {
       continue;
@@ -1180,6 +1189,11 @@ bool SpecialCasesDisableLICM::LoopHasInvariantSwitchDispatch(const Loop &L) {
       if (isa<ConstantInt>(Dispatch))
         Dispatch = Cmp->getOperand(1);
       if (InvariantBranchCounts.lookup(Dispatch) >= MIN_DISPATCH_BRANCHES && DT.dominates(Cmp->getParent(), BB))
+        return true;
+    }
+    for (SwitchInst *SI : SeenSwitches) {
+      if (InvariantBranchCounts.lookup(SI->getCondition()) >= MIN_DISPATCH_BRANCHES &&
+          DT.dominates(SI->getParent(), BB))
         return true;
     }
   }

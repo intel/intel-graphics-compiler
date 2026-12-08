@@ -252,6 +252,11 @@ bool StatelessToStateful::isItSafeToHoistLoad(LoadInst *LI, PHINode *Phi) {
   for (unsigned i = 0; i < Phi->getNumIncomingValues(); ++i) {
     BasicBlock *IncomingBlock = Phi->getIncomingBlock(i);
 
+    // Only branches are supported: a switch may have several successors other
+    // than the load block, or several edges to it.
+    if (!isa<IGCLLVM::CondBrInst, IGCLLVM::UncondBrInst>(IncomingBlock->getTerminator()))
+      return false;
+
     // Skip incoming block if it leads to the load block only.
     if (IncomingBlock->getTerminator()->getNumSuccessors() == 1)
       continue;

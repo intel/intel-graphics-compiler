@@ -3681,57 +3681,41 @@ int VISAKernelImpl::AppendVISACFSwitchJMPInst(VISA_VectorOpnd *index,
 
   AppendVISAInstCommon();
 
+  if (index == NULL || labelCount == 0 || labels == NULL) {
+    vASSERT(false);
+    return VISA_FAILURE;
+  }
+
   int status = VISA_SUCCESS;
   if (IS_GEN_BOTH_PATH) {
-    G4_Label *labelsArray[50];
-    if (labelCount >= 50) {
-      vASSERT(false);
-      status = VISA_FAILURE;
-    } else {
-      for (int i = 0; i < labelCount; i++) {
-        labelsArray[i] = (G4_Label *)labels[i]->g4opnd;
-      }
-      status = m_builder->translateVISACFSwitchInst(index->g4opnd, labelCount,
-                                                    labelsArray);
+    std::vector<G4_Label *> labelsArray(labelCount);
+    for (int i = 0; i < labelCount; i++) {
+      labelsArray[i] = (G4_Label *)labels[i]->g4opnd;
     }
+    status = m_builder->translateVISACFSwitchInst(index->g4opnd, labelCount,
+                                                  labelsArray.data());
   }
   if (IS_VISA_BOTH_PATH) {
-    VISA_INST_Desc *inst_desc_temp = NULL;
-    VISA_INST_Desc *inst_desc =
-        (VISA_INST_Desc *)m_mem.alloc(sizeof(VISA_INST_Desc));
     int num_pred_desc_operands = 1;
     unsigned int num_operands = 0;
     ISA_Opcode opcode = ISA_SWITCHJMP;
-    inst_desc_temp = &CISA_INST_table[opcode];
-    *inst_desc = CISA_INST_table[opcode];
-    GET_NUM_PRED_DESC_OPNDS(num_pred_desc_operands, inst_desc_temp);
+    const VISA_INST_Desc *inst_desc = &CISA_INST_table[opcode];
+    GET_NUM_PRED_DESC_OPNDS(num_pred_desc_operands, inst_desc);
 
-    VISA_opnd *opnd[35];
-
-    if (index == NULL || labelCount == 0 || labels == NULL) {
-      vASSERT(false);
-      return VISA_FAILURE;
-    }
-
+    std::vector<VISA_opnd *> opnd(2 + labelCount);
     opnd[num_operands] = CreateOtherOpndHelper(
-        num_pred_desc_operands, num_operands, inst_desc_temp, labelCount);
+        num_pred_desc_operands, num_operands, inst_desc, labelCount);
     ++num_operands;
     opnd[num_operands] = index;
     ++num_operands;
-
-    std::copy_n(labels, labelCount, opnd + num_operands);
-    /*
-    Making a copy of descriptor adn setting correct number of operands.
-    This is used later to calculate total size of the buffer.
-    */
-    inst_desc->opnd_num = num_pred_desc_operands + labelCount + num_operands;
+    std::copy_n(labels, labelCount, opnd.begin() + num_operands);
 
     CisaFramework::CisaInst *inst = new (m_mem) CisaFramework::CisaInst(m_mem);
 
     unsigned char size = EXEC_SIZE_1;
     size += vISA_EMASK_M1 << 4;
     inst->createCisaInstruction(opcode, size, 0, PredicateOpnd::getNullPred(),
-                                opnd, labelCount + num_operands, inst_desc);
+                                opnd.data(), (int)opnd.size(), inst_desc);
 
     addInstructionToEnd(inst);
   }

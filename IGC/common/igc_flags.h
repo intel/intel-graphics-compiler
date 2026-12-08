@@ -934,6 +934,17 @@ DECLARE_IGC_REGKEY_UMD(DWORD, EnableSamplerBackingByLSC, 0x0,
                        DEBUG_ONLY)
 DECLARE_IGC_REGKEY(bool, EnableSinkPointerConstAdd, true,
                    "Enable sinking of pointer constant additions closer to their use", DEBUG_ONLY)
+DECLARE_IGC_REGKEY(bool, EnablePropagateSwitches, true,
+                   "On XeHPC and later, keep the switches that can become jump tables until code generation instead "
+                   "of lowering them early. Those on a uniform value become jump tables (switchjmp)",
+                   DEBUG_ONLY)
+DECLARE_IGC_REGKEY(DWORD, SwitchJumpTableMinCases, 4,
+                   "Minimum number of case ranges with their own destination for a switch to become a jump table",
+                   DEBUG_ONLY)
+DECLARE_IGC_REGKEY(DWORD, SwitchJumpTableMinDensity, 10,
+                   "Minimum number of case ranges with their own destination per 100 jump table entries for a switch "
+                   "to become a jump table",
+                   DEBUG_ONLY)
 DECLARE_IGC_REGKEY(bool, ForceHoistUDivURem, false,
                    "Always hoist UDiv/URem to common ancestor, even if it results in speculative execution", DEBUG_ONLY)
 DECLARE_IGC_REGKEY(DWORD, FPRangeAnalysisMaxDepth, 64, "Max recursive depth for FP range analysis", DEBUG_ONLY)

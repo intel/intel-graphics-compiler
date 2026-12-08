@@ -881,8 +881,9 @@ void FlowGraph::constructFlowGraph(INST_LIST &instlist) {
 
   if (hasGoto) {
     // Structurizer requires that the last BB has no goto (ie, the
-    // last BB is either a return or an exit).
-    if (builder->getOption(vISA_EnableStructurizer) && !endWithGotoInLastBB()) {
+    // last BB is either a return or an exit). It does not support switchjmp.
+    if (builder->getOption(vISA_EnableStructurizer) && !endWithGotoInLastBB() &&
+        indirectJmpTarget.empty()) {
       doCFGStructurize(this);
       pKernel->dumpToFile("after.CFGStructurizer");
 
@@ -891,6 +892,7 @@ void FlowGraph::constructFlowGraph(INST_LIST &instlist) {
     } else {
       processGoto();
       pKernel->dumpToFile("after.ProcessGoto");
+      threadSwitchJmpTargets();
     }
   }
 
@@ -3065,6 +3067,67 @@ void FlowGraph::convertGotoToJmpi(G4_INST *gotoInst) {
   gotoInst->asCFInst()->setUip(NULL);
   gotoInst->setExecSize(g4::SIMD1);
   gotoInst->setOptions(InstOpt_NoOpt | InstOpt_WriteEnable);
+}
+
+// Redirect switchjmp table entries past blocks that only hold a jmpi.
+//
+// A frontend can route each table entry through a trampoline right after the
+// table, so that the switchjmp itself never jumps past a join:
+//
+//       switchjmp idx (L0, L1)
+//   L0: goto (1) T0
+//   L1: goto (1) T1
+//
+// processGoto turns a trampoline into a jmpi when no join is pending on the way
+// to its target. Such a block does nothing but jump, so its table entries can
+// go to the target directly and the block is removed:
+//
+//       switchjmp idx (T0, L1)
+//   L1: goto (1) T1      // a join is pending on the way: stays a goto
+//
+// Only blocks reached from switchjmp tables alone are changed, and only forward
+// jumps are followed: markDivergentBBs does not accept backward table entries.
+void FlowGraph::threadSwitchJmpTargets() {
+  if (indirectJmpTarget.empty())
+    return;
+
+  for (auto it = BBs.begin(); it != BBs.end();) {
+    auto bbIt = it++;
+    G4_BB *bb = *bbIt;
+    if (bb->size() != 2 || bb->Succs.size() != 1 || bb->Preds.empty())
+      continue;
+    G4_INST *jmp = bb->back();
+    G4_BB *target = bb->Succs.front();
+    if (jmp->opcode() != G4_jmpi || jmp->getPredicate() ||
+        !jmp->getSrc(0)->isLabel() || target->getId() <= bb->getId())
+      continue;
+    bool onlySwitchJmpPreds =
+        std::all_of(bb->Preds.begin(), bb->Preds.end(), [&](G4_BB *pred) {
+          return pred->getId() < bb->getId() &&
+                 isIndirectJmpTarget(pred->back());
+        });
+    if (!onlySwitchJmpPreds)
+      continue;
+
+    G4_Label *label = bb->getLabel();
+    while (!bb->Preds.empty()) {
+      G4_BB *pred = bb->Preds.front();
+      for (G4_INST *inst : *pred) {
+        if (isIndirectJmpTarget(inst) && inst->getSrc(0) == label)
+          inst->setSrc(target->getLabel(), 0);
+      }
+      for (G4_BB *&succ : pred->Succs) {
+        if (succ == bb) {
+          succ = target;
+          target->Preds.push_front(pred);
+        }
+      }
+      bb->Preds.remove(pred);
+    }
+    removePredSuccEdges(bb, target);
+    bb->clear();
+    erase(bbIt);
+  }
 }
 
 /*

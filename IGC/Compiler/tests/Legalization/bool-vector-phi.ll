@@ -269,6 +269,22 @@ Join:
   ret i1 %r
 }
 
+; Duplicate entries for one predecessor must share one byte bitcast.
+define i8 @test_phi_dup_pred(<8 x i1> %v, i32 %s) {
+; CHECK-LABEL: define i8 @test_phi_dup_pred(
+; CHECK:       [[B:%.*]] = bitcast <8 x i1> %v to <1 x i8>
+; CHECK:     Join:
+; CHECK-NEXT:  phi <1 x i8> [ [[B]], %entry ], [ [[B]], %entry ]
+;
+entry:
+  switch i32 %s, label %Join [ i32 0, label %Join ]
+
+Join:
+  %p = phi <8 x i1> [ %v, %entry ], [ %v, %entry ]
+  %r = bitcast <8 x i1> %p to i8
+  ret i8 %r
+}
+
 ; A loop-carried sub-byte phi takes its latch lanes, defined after the phi, in the latch.
 define i1 @test_phi_sub_byte_loop(i1 %a, i32 %n) {
 ; CHECK-LABEL: define i1 @test_phi_sub_byte_loop(
@@ -320,7 +336,7 @@ exit:
   ret i1 %r
 }
 
-!igc.functions = !{!0, !2, !3, !4, !5, !6, !7, !8, !9, !10}
+!igc.functions = !{!0, !2, !3, !4, !5, !6, !7, !8, !9, !10, !11}
 
 !0 = !{ptr @test_phi_bit24, !1}
 !2 = !{ptr @test_phi_bitcast_wide, !1}
@@ -332,4 +348,5 @@ exit:
 !8 = !{ptr @test_phi_sub_byte_dup_pred, !1}
 !9 = !{ptr @test_phi_sub_byte_loop, !1}
 !10 = !{ptr @test_phi_sub_byte_loop_last_phi, !1}
+!11 = !{ptr @test_phi_dup_pred, !1}
 !1 = !{}
