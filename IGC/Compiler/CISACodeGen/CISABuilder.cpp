@@ -4905,15 +4905,16 @@ void CEncoder::InitVISABuilderOptions(TARGET_PLATFORM VISAPlatform, bool canAbor
 
   // The new spill cost function improves spill-victim selection when register
   // pressure forces spills (e.g. under VRT/adjusted-RPE GRF reduction), so it is
-  // enabled by default for 3D (graphics pipeline) shaders on the platforms listed
-  // in enableNewSpillCostFunctionDefault(). It can still be force-enabled for any
+  // enabled by default for all 3D API shaders (OpenCL and Level Zero kernels are
+  // not enabled yet) on the platforms listed in
+  // enableNewSpillCostFunctionDefault(). It can still be force-enabled for any
   // shader via the NewSpillCostFunction regkey, the compiler option or the
   // compute-shader metadata opt-in, and the default-on behavior can be turned off
   // via the DisableNewSpillCostFunction kill-switch.
   const bool newSpillCostForcedOn =
       IGC_IS_FLAG_ENABLED(NewSpillCostFunction) || context->getCompilerOption().NewSpillCostFunction ||
       (context->type == ShaderType::COMPUTE_SHADER && context->getModuleMetaData()->csInfo.enableNewSpillCostFunction);
-  const bool newSpillCostDefaultOnFor3D = context->isGraphicsShaderType() &&
+  const bool newSpillCostDefaultOnFor3D = context->type != ShaderType::OPENCL_SHADER &&
                                           m_program->m_Platform->enableNewSpillCostFunctionDefault() &&
                                           !IGC_IS_FLAG_ENABLED(DisableNewSpillCostFunction);
   if (newSpillCostForcedOn || newSpillCostDefaultOnFor3D) {
