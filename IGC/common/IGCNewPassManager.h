@@ -94,9 +94,11 @@ public:
     llvm::StringRef displayName;
     if constexpr (detail::HasGetPassName<DecayedPassT>::value)
       displayName = DecayedPassT::getPassName();
-    if (shouldSkipPassNewPM(m_pContext, passName, displayName, m_name))
+    const bool hasDistinctDisplay = !displayName.empty() && displayName != passName;
+    if (shouldSkipPassNewPM(m_pContext, passName, m_name) ||
+        (hasDistinctDisplay && shouldSkipPassNewPM(m_pContext, displayName, m_name)))
       return;
-    if (!displayName.empty() && displayName != passName)
+    if (hasDistinctDisplay)
       m_passToggleAlias[std::string(passName)] = std::string(displayName);
     if constexpr (detail::IsFunctionPass<DecayedPassT>::value) {
       // Function pass: record its name so the adaptor's module-level dump callback can be remapped to

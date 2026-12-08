@@ -62,10 +62,11 @@ private:
 void DumpHashToOptions(const ShaderHash &, const ShaderType);
 
 // New Pass Manager counterpart of the per-pass skip handling in IGCPassManager::add.
-// ShaderPassDisable can match the registration name or the optional display name.
-// Both identify the same pass number in the pipeline.
-bool shouldSkipPassNewPM(IGC::CodeGenContext *ctx, llvm::StringRef passName, llvm::StringRef displayName,
-                         llvm::StringRef pmName);
+// Returns true if the next pass (named `passName`) added to a New Pass Manager
+// pipeline named `pmName` should be skipped, honoring the same registry keys as the
+// legacy pass manager (DisablePassToggles, ShaderPassDisable,
+// ShaderDisableOptPassesAfter, ShaderDumpTranslationOnly, ShaderDisplayAllPassesNames).
+bool shouldSkipPassNewPM(IGC::CodeGenContext *ctx, llvm::StringRef passName, llvm::StringRef pmName);
 
 class InlineHelper {
 private:
