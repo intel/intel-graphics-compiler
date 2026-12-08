@@ -484,11 +484,8 @@ long16 __attribute__((overloadable)) __spirv_ocl_s_rhadd(long16 x, long16 y) {
 
 INLINE
 ulong __attribute__((overloadable)) __spirv_ocl_u_rhadd(ulong x, ulong y) {
-  ulong hi = 0;
-  ulong result = (ulong)x + (ulong)y + 1;
-  if ((result < x) || (result < y))
-    hi = 1;
-  return ((result >> 1) & 0x7FFFFFFFFFFFFFFF) | (hi << 63);
+  ulong carry = (x | y) & 0x1UL;
+  return (x >> 1) + (y >> 1) + (carry);
 }
 
 INLINE
