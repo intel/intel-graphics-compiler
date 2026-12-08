@@ -125,7 +125,6 @@ private:
   uint32_t getMaxUnitSize();
   void getFunctionsToTrim(llvm::Function *root, TotalTrimmingPool &pools, bool ignoreStackCallBoundary,
                           uint32_t &func_cnt);
-  void updateStaticFuncFreq();
 
   size_t estimateSizeWithLoopIteration(llvm::Function &F, llvm::LoopInfo *LI);
 

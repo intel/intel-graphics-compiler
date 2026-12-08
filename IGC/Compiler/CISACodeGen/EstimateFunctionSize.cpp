@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT
 ============================= end_copyright_notice ===========================*/
 
 #include "Compiler/CISACodeGen/EstimateFunctionSize.h"
+#include "Compiler/CISACodeGen/StaticCallCounts.hpp"
 #include "Compiler/CodeGenContextWrapper.hpp"
 #include "Compiler/MetaDataUtilsWrapper.h"
 #include "Compiler/CodeGenPublic.h"
@@ -21,18 +22,13 @@ SPDX-License-Identifier: MIT
 #include "llvm/Analysis/BranchProbabilityInfo.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ScalarEvolution.h"
-#include "llvm/Analysis/SyntheticCountsUtils.h"
-#include "llvm/Analysis/CallGraph.h"
 #include "common/LLVMWarningsPop.hpp"
 #include "llvmWrapper/IR/BasicBlock.h"
-#include "llvmWrapper/ADT/Optional.h"
-#include "llvmWrapper/Support/BlockFrequency.h"
 #include "Probe/Assertion.h"
 #include <deque>
 #include <cfloat>
 #include <algorithm>
 #include <cmath>
-#include <optional>
 
 using namespace llvm;
 using namespace IGC;
@@ -267,7 +263,7 @@ struct FunctionNode {
   FunctionNode(Function *F, std::size_t Size)
       : F(F), InitialSize(Size), UnitSize(Size), ExpandedSize(Size), SizeAfterCollapsing(Size), Inline_cnt(0),
         tmpSize(Size), CallingSubroutine(false), FunctionAttr(0), InMultipleUnit(false), HasImplicitArg(false),
-        IsSmallLeafFunc(false), staticFuncFreq(0, 0), EntryFreq(0, 0) {}
+        IsSmallLeafFunc(false), staticFuncFreq(0, 0) {}
 
   Function *F;
 
@@ -306,9 +302,6 @@ struct FunctionNode {
 
   bool HasImplicitArg;
   bool IsSmallLeafFunc;
-
-  Scaled64 EntryFreq;
-  std::unordered_map<llvm::BasicBlock *, Scaled64> blockFreqs;
 
   /// \brief All functions directly called in this function, mapped to the number of call sites.
   /// Structural count only: every reader multiplies a code size by it, so one call site means
@@ -422,9 +415,6 @@ struct FunctionNode {
     FunctionAttr = FA_STACKCALL;
     return;
   }
-
-  void setEntryFrequency(uint64_t digit, uint16_t scale) { EntryFreq = Scaled64(digit, scale); }
-  Scaled64 getEntryFrequency() { return EntryFreq; }
 
   bool isEntryFunc() { return FunctionAttr == FA_KERNEL_ENTRY; }
   bool isAddrTakenFunc() { return FunctionAttr == FA_ADDR_TAKEN; }
@@ -649,102 +639,25 @@ void EstimateFunctionSize::visitCallInst(CallInst &CI) {
   tmpHasImplicitArg = matched;
 }
 
-void EstimateFunctionSize::updateStaticFuncFreq() {
-  DenseMap<Function *, ScaledNumber<uint64_t>> Counts;
-  auto MayHaveIndirectCalls = [](Function &F) {
-    for (auto *U : F.users()) {
-      if (!isa<CallInst>(U) && !isa<InvokeInst>(U))
-        return true;
-    }
-    return false;
-  };
-  uint64_t InitialSyntheticCount = 10;
-  uint64_t InlineSyntheticCount = 15;
-  uint64_t ColdSyntheticCount = 5;
-  for (Function &F : *M) {
-    uint64_t InitialCount = InitialSyntheticCount;
-    if (F.empty() || F.isDeclaration())
-      continue;
-    if (F.hasFnAttribute(llvm::Attribute::AlwaysInline) || F.hasFnAttribute(llvm::Attribute::InlineHint)) {
-      // Use a higher value for inline functions to account for the fact that
-      // these are usually beneficial to inline.
-      InitialCount = InlineSyntheticCount;
-    } else if (F.hasLocalLinkage() && !MayHaveIndirectCalls(F)) {
-      // Local functions without inline hints get counts only through
-      // propagation.
-      InitialCount = 0;
-    } else if (F.hasFnAttribute(llvm::Attribute::Cold) || F.hasFnAttribute(llvm::Attribute::NoInline)) {
-      // Use a lower value for noinline and cold functions.
-      InitialCount = ColdSyntheticCount;
-    }
-    Counts[&F] = Scaled64(InitialCount, 0);
-  }
-  // Edge includes information about the source. Hence ignore the first
-  // parameter.
-  auto GetCallSiteProfCount = [&](const CallGraphNode *, const CallGraphNode::CallRecord &Edge) {
-    std::optional<Scaled64> Res = std::nullopt;
-    if (!Edge.first)
-      return IGCLLVM::makeLLVMOptional(Res);
-    CallBase &CB = *cast<CallBase>(*Edge.first);
-    Function *Caller = CB.getCaller();
-    BasicBlock *CSBB = CB.getParent();
-    // Now compute the callsite count from relative frequency and
-    // entry count:
-    Scaled64 EntryFreq = get<FunctionNode>(Caller)->getEntryFrequency();
-    Scaled64 BBCount = get<FunctionNode>(Caller)->blockFreqs[CSBB];
-    IGC_ASSERT(EntryFreq != 0);
-    BBCount /= EntryFreq;
-    BBCount *= Counts[Caller];
-    return IGCLLVM::makeLLVMOptional(std::optional<Scaled64>(BBCount));
-  };
-  CallGraph CG(*M);
-  // Propgate the entry counts on the callgraph.
-  SyntheticCountsUtils<const CallGraph *>::propagate(&CG, GetCallSiteProfCount,
-                                                     [&](const CallGraphNode *N, Scaled64 New) {
-                                                       auto F = N->getFunction();
-                                                       if (!F || F->isDeclaration())
-                                                         return;
-                                                       Counts[F] += New;
-                                                     });
-
-  for (auto &F : M->getFunctionList()) {
-    if (F.empty())
-      continue;
-    FunctionNode *Node = get<FunctionNode>(&F);
-
-    if (Counts.find(&F) != Counts.end())
-      Node->setStaticFuncFreq(Counts[&F]);
-  }
-  return;
-}
-
 void EstimateFunctionSize::runStaticAnalysis() {
-  // Analyze function frequencies from SyntheticCountsPropagation
-  PrintStaticProfileGuidedKernelSizeReduction(
-      0x1, "------------------Static analysis start------------------") for (auto &F : M->getFunctionList()) {
-    if (F.empty())
-      continue;
-    auto &BFI = m_getBFI(F);
-    FunctionNode *Node = get<FunctionNode>(&F);
-    Node->setEntryFrequency(IGCLLVM::getFrequency(BFI.getEntryFreq()), 0);
+  PrintStaticProfileGuidedKernelSizeReduction(0x1, "------------------Static analysis start------------------");
+  RelativeBlockFrequencies BlockFreqs;
+  for (Function &F : *M)
+    if (!F.empty())
+      collectRelativeBlockFrequencies(F, m_getBFI(F), BlockFreqs);
+  for (const auto &Entry : computeStaticFunctionFrequencies(*M, BlockFreqs))
+    get<FunctionNode>(Entry.first)->setStaticFuncFreq(Entry.second);
 
-    for (auto &B : F)
-      Node->blockFreqs[&B] = Scaled64(BFI.getBlockFreq(&B).getFrequency(), 0);
-  }
-  updateStaticFuncFreq();
   std::vector<Scaled64> freqLog;
   if (BlockFrequencySampling) { // Set basic blocks as the sample space
     for (auto &F : M->getFunctionList()) {
       if (F.empty())
         continue;
       FunctionNode *Node = get<FunctionNode>(&F);
-      Scaled64 EntryFreq = Node->getEntryFrequency();
       PrintStaticProfileGuidedKernelSizeReduction(0x1, "Function frequency of "
                                                            << Node->F->getName().str() << ": "
                                                            << Node->getStaticFuncFreqStr()) for (auto &B : F) {
-        Scaled64 BBCount = Node->blockFreqs[&B];
-        BBCount /= EntryFreq;
-        BBCount *= Node->getStaticFuncFreq();
+        Scaled64 BBCount = BlockFreqs[&B] * Node->getStaticFuncFreq();
         PrintStaticProfileGuidedKernelSizeReduction(0x1, "Block frequency of " << B.getName().str() << ": "
                                                                                << BBCount.toString())
 
