@@ -42,6 +42,7 @@ llvm::json::Value toJSON(const PERF_STATS_VERBOSE &p) {
       {"singlePipeAtOneDistNum", p.singlePipeAtOneDistNum},
       {"allAtOneDistNum", p.allAtOneDistNum},
       {"AfterWriteTokenDepCount", p.AfterWriteTokenDepCount},
+      {"PrivateSizePerLane", p.PrivateSizePerLane},
   };
   if (p.RAIterNum) {
     jsonObject.insert({"RAIterNum", p.RAIterNum});

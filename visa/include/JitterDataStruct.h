@@ -136,6 +136,10 @@ struct PERF_STATS_VERBOSE {
   // so that we could overwrite its payload registers)
   uint32_t AfterReadTokenDepCount = 0;
 
+  // Unpromoted private memory (allocas that were not promoted to registers)
+  // in bytes per lane, over the whole call chain. Provided by IGC.
+  uint32_t PrivateSizePerLane = 0;
+
   // Fields below are meaningful only when Graph-Coloring RA is executed.
   // Number of iterations taken by GCRA. Any variables that do not
   // get an assignment will be spilled and trigger another round of RA.

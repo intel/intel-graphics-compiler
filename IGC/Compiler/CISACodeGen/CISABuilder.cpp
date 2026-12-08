@@ -5969,6 +5969,8 @@ void CEncoder::Compile(bool hasSymbolTable, GenXFunctionGroupAnalysis *&pFGA) {
     pMainKernel->GetJitInfo(jitInfo);
 
     jitInfo->stats.scratchSpaceSizeLimit = m_program->ProgramOutput()->m_scratchSpaceSizeLimit;
+    // Reported in the vISA verbose stats (.stats.json) for shader statistics.
+    jitInfo->statsVerbose.PrivateSizePerLane = static_cast<uint32_t>(m_program->PrivateMemoryPerWI());
     m_vIsaCompileStatus = vbuilder->Compile(m_enableVISAdump ? GetDumpFileName("isaasm").c_str() : "", emitVisaOnly);
   }
 
