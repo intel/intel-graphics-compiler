@@ -2027,13 +2027,7 @@ void COpenCLKernel::FillZEUserAttributes(IGC::IGCMD::FunctionInfoMetaDataHandle 
 }
 
 void COpenCLKernel::FillKernel(SIMDMode simdMode) {
-  auto pOutput = ProgramOutput();
-  if (simdMode == SIMDMode::SIMD32)
-    m_kernelInfo.m_kernelProgram.simd32 = std::move(*pOutput);
-  else if (simdMode == SIMDMode::SIMD16)
-    m_kernelInfo.m_kernelProgram.simd16 = std::move(*pOutput);
-  else if (simdMode == SIMDMode::SIMD8)
-    m_kernelInfo.m_kernelProgram.simd8 = std::move(*pOutput);
+  const SProgramOutput *pOutput = ProgramOutput();
 
   m_Context->SetSIMDInfo(SIMD_SELECTED, simdMode, ShaderDispatchMode::NOT_APPLICABLE);
 
@@ -2115,15 +2109,15 @@ void COpenCLKernel::FillKernel(SIMDMode simdMode) {
   m_kernelInfo.m_executionEnvironment.HasBindlessImageRead = ModMD->HasBindlessImageRead;
 
   m_kernelInfo.m_executionEnvironment.HasGlobalAtomics = GetHasGlobalAtomics();
-  m_kernelInfo.m_threadPayload.OffsetToSkipPerThreadDataLoad = ProgramOutput()->m_offsetToSkipPerThreadDataLoad;
-  m_kernelInfo.m_threadPayload.OffsetToSkipSetFFIDGP = ProgramOutput()->m_offsetToSkipSetFFIDGP;
+  m_kernelInfo.m_threadPayload.OffsetToSkipPerThreadDataLoad = pOutput->m_offsetToSkipPerThreadDataLoad;
+  m_kernelInfo.m_threadPayload.OffsetToSkipSetFFIDGP = pOutput->m_offsetToSkipSetFFIDGP;
 
-  m_kernelInfo.m_executionEnvironment.NumGRFRequired = ProgramOutput()->m_numGRFTotal;
+  m_kernelInfo.m_executionEnvironment.NumGRFRequired = pOutput->m_numGRFTotal;
 
   m_kernelInfo.m_executionEnvironment.HasDPAS = m_State.GetHasDPAS();
   m_kernelInfo.m_executionEnvironment.StatelessWritesCount = GetStatelessWritesCount();
   m_kernelInfo.m_executionEnvironment.IndirectStatelessCount = GetIndirectStatelessCount();
-  m_kernelInfo.m_executionEnvironment.numThreads = ProgramOutput()->m_numThreads;
+  m_kernelInfo.m_executionEnvironment.numThreads = pOutput->m_numThreads;
 
   m_kernelInfo.m_executionEnvironment.UseBindlessMode = m_Context->m_InternalOptions.UseBindlessMode;
   m_kernelInfo.m_executionEnvironment.HasStackCalls = HasStackCalls();

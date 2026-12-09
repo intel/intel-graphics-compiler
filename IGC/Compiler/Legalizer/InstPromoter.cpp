@@ -613,7 +613,7 @@ bool InstPromoter::visitInsertElementInst(InsertElementInst &I) {
       Promoted = (IndexImm > 0) ? IRB->CreateShl(ZExt, ShiftFactor) : ZExt;
 
       if (!isa<UndefValue>(VecVal) &&
-          !(isa<Constant>(VecVal) && IGCLLVM::Constant::isNullValue(dyn_cast<Constant>(VecVal)))) {
+          !(isa<Constant>(VecVal) && IGCLLVM::Constant::isNullValue(cast<Constant>(VecVal)))) {
         // Generate 'and' instruction to merge value returned by another insert element instruction
         // with value to be inserted.
         IGC_ASSERT(VecVal->getType()->isIntegerTy());

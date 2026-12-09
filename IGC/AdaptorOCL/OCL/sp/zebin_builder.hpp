@@ -19,6 +19,7 @@ SPDX-License-Identifier: MIT
 
 namespace IGC {
 struct SOpenCLKernelInfo;
+struct SProgramOutput;
 struct SOpenCLKernelCostExpInfo;
 struct SOpenCLProgramInfo;
 class CBTILayout;
@@ -68,16 +69,12 @@ public:
   // Set the module-level L1 cache policy.
   void setL1CachePolicy(zebin::PreDefinedAttrGetter::ArgL1CachePolicy value);
 
-  // Pair of name for the section (1st elem) and VISA asm text (2nd elem).
-  using NamedVISAAsm = std::pair<std::string, std::string>;
-
   /// add kernel information. Also create kernel metadata information for .ze_info
   /// This function can be called several times for adding different kernel information
   /// into this ZEObject
-  /// The given rawIsaBinary must be lived through the entire ZEBinaryBuilder life
-  void createKernel(const char *rawIsaBinary, unsigned int rawIsaBinarySize, const IGC::SOpenCLKernelInfo &annotations,
-                    const IGC::SOpenCLKernelCostExpInfo &costExpAnnotation, const uint32_t grfSize,
-                    const std::vector<NamedVISAAsm> &visaasm);
+  /// The given output must be lived through the entire ZEBinaryBuilder life
+  void createKernel(const IGC::SProgramOutput &output, const IGC::SOpenCLKernelInfo &annotations,
+                    const IGC::SOpenCLKernelCostExpInfo &costExpAnnotation, const uint32_t grfSize);
 
   // getElfSymbol - find a symbol name in ELF binary and return a symbol entry
   // that will later be transformed to ZE binary format
@@ -156,7 +153,7 @@ private:
 
   /// add symbols of this kernel corresponding to kernel binary
   /// added by addKernelBinary
-  void addKernelSymbols(zebin::ZEELFObjectBuilder::SectionID kernelSectId, const IGC::SOpenCLKernelInfo &annotations);
+  void addKernelSymbols(zebin::ZEELFObjectBuilder::SectionID kernelSectId, const IGC::SProgramOutput &output);
 
   /// get symbol type
   /// FIXME: this should be decided when symbol being created
@@ -167,7 +164,7 @@ private:
 
   /// add relocations of this kernel corresponding to binary added by
   /// addKernelBinary.
-  void addKernelRelocations(zebin::ZEELFObjectBuilder::SectionID targetId, const IGC::SOpenCLKernelInfo &annotations);
+  void addKernelRelocations(zebin::ZEELFObjectBuilder::SectionID targetId, const IGC::SProgramOutput &output);
 
   /// add local ids as per-thread payload argument
   void addLocalIds(uint32_t simdSize, uint32_t grfSize, bool has_local_id_x, bool has_local_id_y, bool has_local_id_z,
@@ -188,10 +185,10 @@ private:
   /// add gtpin_info section
   /// Add everything used to be in patch token iOpenCL::PATCH_TOKEN_GTPIN_INFO
   /// into gtpin_info section
-  void addGTPinInfo(const IGC::SOpenCLKernelInfo &annotations);
+  void addGTPinInfo(const IGC::SOpenCLKernelInfo &annotations, const IGC::SProgramOutput &output);
 
   /// Add function attributes for external functions.
-  void addFunctionAttrs(const IGC::SOpenCLKernelInfo &annotations);
+  void addFunctionAttrs(const IGC::SOpenCLKernelInfo &annotations, const IGC::SProgramOutput &output);
 
   /// check if the kernel has misc info. The entry of this function in
   /// kernels_misc_info should only be created when this function return

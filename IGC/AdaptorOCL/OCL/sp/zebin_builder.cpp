@@ -72,13 +72,12 @@ void ZEBinaryBuilder::setL1CachePolicy(PreDefinedAttrGetter::ArgL1CachePolicy va
   mZEInfoBuilder.setL1CachePolicy(value);
 }
 
-void ZEBinaryBuilder::createKernel(const char *rawIsaBinary, unsigned int rawIsaBinarySize,
-                                   const SOpenCLKernelInfo &annotations,
-                                   const IGC::SOpenCLKernelCostExpInfo &costExpAnnotation, const uint32_t grfSize,
-                                   const std::vector<NamedVISAAsm> &visaasm) {
-  ZEELFObjectBuilder::SectionID textID = addKernelBinary(annotations.m_kernelName, rawIsaBinary, rawIsaBinarySize);
-  addKernelSymbols(textID, annotations);
-  addKernelRelocations(textID, annotations);
+void ZEBinaryBuilder::createKernel(const SProgramOutput &output, const SOpenCLKernelInfo &annotations,
+                                   const IGC::SOpenCLKernelCostExpInfo &costExpAnnotation, const uint32_t grfSize) {
+  ZEELFObjectBuilder::SectionID textID =
+      addKernelBinary(annotations.m_kernelName, (const char *)output.m_programBin.get(), output.m_programSize);
+  addKernelSymbols(textID, output);
+  addKernelRelocations(textID, output);
 
   // zeinfo kernels
   zeInfoKernel &zeKernel = mZEInfoBuilder.createKernel(annotations.m_kernelName);
@@ -105,9 +104,9 @@ void ZEBinaryBuilder::createKernel(const char *rawIsaBinary, unsigned int rawIsa
     addKernelCostInfo(costExpAnnotation, kernelCost);
   }
 
-  addGTPinInfo(annotations);
-  addFunctionAttrs(annotations);
-  for (auto &&[name, visa] : visaasm)
+  addGTPinInfo(annotations, output);
+  addFunctionAttrs(annotations, output);
+  for (auto &&[name, visa] : output.m_VISAAsm)
     addKernelVISAAsm(name, visa);
 }
 
@@ -117,32 +116,12 @@ void ZEBinaryBuilder::addGlobalHostAccessInfo(const SOpenCLProgramInfo &annotati
   }
 }
 
-void ZEBinaryBuilder::addGTPinInfo(const IGC::SOpenCLKernelInfo &annotations) {
-  const IGC::SKernelProgram *program = &(annotations.m_kernelProgram);
-  const SProgramOutput *output = nullptr;
-  switch (annotations.m_executionEnvironment.CompiledSIMDSize) {
-  case 1:
-    output = &(program->simd1);
-    break;
-  case 8:
-    output = &(program->simd8);
-    break;
-  case 16:
-    output = &(program->simd16);
-    break;
-  case 32:
-    output = &(program->simd32);
-    break;
-  default:
-    IGC_ASSERT(output != nullptr);
-    break;
-  }
-
-  uint8_t *buffer = (uint8_t *)output->m_gtpinBuffer.get();
-  uint32_t size = output->m_gtpinBufferSize;
+void ZEBinaryBuilder::addGTPinInfo(const IGC::SOpenCLKernelInfo &annotations, const IGC::SProgramOutput &output) {
+  uint8_t *buffer = (uint8_t *)output.m_gtpinBuffer.get();
+  uint32_t size = output.m_gtpinBufferSize;
   if (buffer != nullptr && size)
     mBuilder.addSectionGTPinInfo(annotations.m_kernelName, buffer, size);
-  for (auto &funcGTPin : output->m_FuncGTPinInfoList) {
+  for (auto &funcGTPin : output.m_FuncGTPinInfoList) {
     buffer = (uint8_t *)funcGTPin.buffer.get();
     size = funcGTPin.bufferSize;
     if (buffer != nullptr && size)
@@ -150,20 +129,8 @@ void ZEBinaryBuilder::addGTPinInfo(const IGC::SOpenCLKernelInfo &annotations) {
   }
 }
 
-void ZEBinaryBuilder::addFunctionAttrs(const IGC::SOpenCLKernelInfo &annotations) {
-  // get function attribute list from the current process SKernelProgram
-  auto funcAttrs = [](int simdSize, const IGC::SKernelProgram &program) {
-    if (simdSize == 8)
-      return program.simd8.m_funcAttrs;
-    else if (simdSize == 16)
-      return program.simd16.m_funcAttrs;
-    else if (simdSize == 32)
-      return program.simd32.m_funcAttrs;
-    else
-      return program.simd1.m_funcAttrs;
-  }(annotations.m_executionEnvironment.CompiledSIMDSize, annotations.m_kernelProgram);
-
-  for (auto &funcAttr : funcAttrs) {
+void ZEBinaryBuilder::addFunctionAttrs(const IGC::SOpenCLKernelInfo &annotations, const IGC::SProgramOutput &output) {
+  for (auto &funcAttr : output.m_funcAttrs) {
     if (!funcAttr.f_isKernel && funcAttr.f_isExternal) {
       zeInfoFunction &zeFunction = mZEInfoBuilder.createFunction(funcAttr.f_name);
       addFunctionExecEnv(annotations, funcAttr, zeFunction);
@@ -393,19 +360,8 @@ void ZEBinaryBuilder::addProgramSymbols(const IGC::SOpenCLProgramInfo &annotatio
     addSymbol(sym, llvm::ELF::STB_GLOBAL, mGlobalSectID);
 }
 
-void ZEBinaryBuilder::addKernelSymbols(ZEELFObjectBuilder::SectionID kernelSectId,
-                                       const IGC::SOpenCLKernelInfo &annotations) {
-  // get symbol list from the current process SKernelProgram
-  auto symbols = [](int simdSize, const IGC::SKernelProgram &program) {
-    if (simdSize == 8)
-      return program.simd8.m_symbols;
-    else if (simdSize == 16)
-      return program.simd16.m_symbols;
-    else if (simdSize == 32)
-      return program.simd32.m_symbols;
-    else
-      return program.simd1.m_symbols;
-  }(annotations.m_executionEnvironment.CompiledSIMDSize, annotations.m_kernelProgram);
+void ZEBinaryBuilder::addKernelSymbols(ZEELFObjectBuilder::SectionID kernelSectId, const IGC::SProgramOutput &output) {
+  const auto &symbols = output.m_symbols;
 
   // add local symbols of this kernel binary
   for (const auto &sym : symbols.local) {
@@ -437,19 +393,8 @@ void ZEBinaryBuilder::addProgramRelocations(const IGC::SOpenCLProgramInfo &annot
                               mGlobalSectID);
 }
 
-void ZEBinaryBuilder::addKernelRelocations(ZEELFObjectBuilder::SectionID targetId,
-                                           const IGC::SOpenCLKernelInfo &annotations) {
-  // get relocation list from the current process SKernelProgram
-  auto relocs = [](int simdSize, const IGC::SKernelProgram &program) {
-    if (simdSize == 8)
-      return program.simd8.m_relocs;
-    else if (simdSize == 16)
-      return program.simd16.m_relocs;
-    else if (simdSize == 32)
-      return program.simd32.m_relocs;
-    else
-      return program.simd1.m_relocs;
-  }(annotations.m_executionEnvironment.CompiledSIMDSize, annotations.m_kernelProgram);
+void ZEBinaryBuilder::addKernelRelocations(ZEELFObjectBuilder::SectionID targetId, const IGC::SProgramOutput &output) {
+  const auto &relocs = output.m_relocs;
 
   // FIXME: For r_type, zebin::R_TYPE_ZEBIN should have the same enum value as visa::GenRelocType.
   // Take the value directly

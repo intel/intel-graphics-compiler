@@ -22542,8 +22542,7 @@ static void GetReductionOp(WaveOps op, Type *opndTy, uint64_t &identity, e_opcod
     if (ty->isDoubleTy()) {
       return ISA_TYPE_DF;
     }
-    IGC_ASSERT_MESSAGE(ty->isIntegerTy(), "expect integer type");
-    auto width = dyn_cast<IntegerType>(ty)->getBitWidth();
+    auto width = cast<IntegerType>(ty)->getBitWidth();
     IGC_ASSERT(width == 8 || width == 16 || width == 32 || width == 64);
     if (isSigned) {
       return width == 64 ? ISA_TYPE_Q : (width == 16 ? ISA_TYPE_W : (width == 8 ? ISA_TYPE_B : ISA_TYPE_D));

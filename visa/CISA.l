@@ -1194,7 +1194,6 @@ type[ ]*=[ ]*(ud|d|uw|w|ub|b|df|f|bool|uq|q|UD|D|UW|W|UB|B|DF|F|Bool|BOOL|UQ|Q|h
         if (yytext[2]  == '6')
           CISAlval.lsc_addr_size = LSC_ADDR_SIZE_64b;
         else if (yytext[2]  == '3') {
-          CISAlval.lsc_addr_size = LSC_ADDR_SIZE_32b;
           CISAlval.lsc_addr_size =
             yytext[4] == 's' ? LSC_ADDR_SIZE_32bS :
             yytext[4] == 'u' ? LSC_ADDR_SIZE_32bU :
