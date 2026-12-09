@@ -2859,8 +2859,9 @@ void GenSpecificPattern::visitMul(llvm::BinaryOperator &I) {
   IGCLLVM::IRBuilder<> builder(&I);
   // 2^n case
   if (ConstOp->isPowerOf2()) {
+    // Multiplies by sign bit (INT_MIN) overflows the shift, so we cant copy the NSW flag
     Value *Shl = builder.CreateShl(ValOp, (uint64_t)ConstOp->exactLogBase2(), "",
-                                   /*bool NUW=*/HasNUW, /*bool NSW=*/HasNSW);
+                                   /*bool NUW=*/HasNUW, /*bool NSW=*/HasNSW && !ConstOp->isNegative());
     I.replaceAllUsesWith(Shl);
     I.eraseFromParent();
     return;
@@ -2869,18 +2870,13 @@ void GenSpecificPattern::visitMul(llvm::BinaryOperator &I) {
   // -2^n case - legality checks
   if (!ConstOp->isNegatedPowerOf2())
     return;
-  // We cannot retain NUW semantics on a negation reliably (LLVM rightly
-  // folds 'sub nuw 0, %y' into 0). Therefore, a transformation like
-  // 'mul nuw %x, -2^n' -> 'shl nuw %x, n'; 'sub 0, %shl'
-  // would be semantically incorrect, and should be skipped.
+  // Keep the multiply when it carries unsigned overflow information.
   if (HasNUW)
     return;
 
-  // -2^n case - implementation
-  APInt ConstOpAbs = ConstOp->abs();
-  Value *Shl = builder.CreateShl(ValOp, (uint64_t)ConstOpAbs.exactLogBase2(), "",
-                                 /*bool NUW=*/HasNUW, /*bool NSW=*/HasNSW);
-  Value *Neg = builder.CreateNegNoNUW(Shl, "", /*bool NSW=*/HasNSW);
+  // A defined product can be INT_MIN, so both the shift and its negation may wrap.
+  Value *Shl = builder.CreateShl(ValOp, ConstOp->abs().exactLogBase2());
+  Value *Neg = builder.CreateNeg(Shl);
   I.replaceAllUsesWith(Neg);
   I.eraseFromParent();
 
@@ -2912,12 +2908,10 @@ void GenSpecificPattern::visitMul(llvm::BinaryOperator &I) {
     // ongoing InstVisitor iteration, however subsequent DCE instances will
     // handle the orphaned instructions anyway.
     auto *AddI = cast<Instruction>(UI);
-    if (AddI->hasNoSignedWrap() != HasNSW)
-      continue;
 
     builder.SetInsertPoint(AddI);
-    Value *Sub = builder.CreateSub(Addend, Shl, "",
-                                   /*bool NUW=*/AddI->hasNoUnsignedWrap(), /*bool NSW=*/HasNSW);
+    // Adding -Shl and subtracting Shl have different overflow conditions.
+    Value *Sub = builder.CreateSub(Addend, Shl);
     AddI->replaceAllUsesWith(Sub);
   }
 }
@@ -3361,7 +3355,11 @@ void GenSpecificPattern::visitAdd(BinaryOperator &I) {
         for (int ImmSrcId2 = 0; ImmSrcId2 < 2; ImmSrcId2++) {
           ConstantInt *AddConstant = dyn_cast<ConstantInt>(AddInst->getOperand(ImmSrcId2));
           if (AddConstant) {
-            llvm::APInt CombineAddValue = AddConstant->getValue() + IConstant->getValue();
+            bool SignedOverflow;
+            llvm::APInt CombineAddValue = AddConstant->getValue().sadd_ov(IConstant->getValue(), SignedOverflow);
+            I.andIRFlags(AddInst);
+            if (SignedOverflow)
+              I.setHasNoSignedWrap(false);
             I.setOperand(0, AddInst->getOperand(1 - ImmSrcId2));
             I.setOperand(1, ConstantInt::get(I.getType(), CombineAddValue));
           }

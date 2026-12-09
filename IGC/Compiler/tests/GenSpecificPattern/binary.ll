@@ -33,6 +33,44 @@ define void @test_add(i64 %src1) {
   ret void
 }
 
+; The inner add can wrap when %x is INT_MAX or UINT_MAX, respectively.
+define i32 @add_outer_nsw(i32 %x) {
+; CHECK-LABEL: @add_outer_nsw(
+; CHECK: %r = add i32 %x, 2
+; CHECK: ret i32 %r
+  %t = add i32 %x, 1
+  %r = add nsw i32 %t, 1
+  ret i32 %r
+}
+
+define i32 @add_outer_nuw(i32 %x) {
+; CHECK-LABEL: @add_outer_nuw(
+; CHECK: %r = add i32 %x, 2
+; CHECK: ret i32 %r
+  %t = add i32 1, %x
+  %r = add nuw i32 1, %t
+  ret i32 %r
+}
+
+define i32 @add_both_nowrap(i32 %x) {
+; CHECK-LABEL: @add_both_nowrap(
+; CHECK: %r = add nuw nsw i32 %x, 2
+; CHECK: ret i32 %r
+  %t = add nuw nsw i32 %x, 1
+  %r = add nuw nsw i32 %t, 1
+  ret i32 %r
+}
+
+; With %x = -1 both signed adds fit, but -1 + INT_MIN overflows.
+define i32 @add_constant_sum_overflows(i32 %x) {
+; CHECK-LABEL: @add_constant_sum_overflows(
+; CHECK: %r = add i32 %x, -2147483648
+; CHECK: ret i32 %r
+  %t = add nsw i32 %x, 2147483647
+  %r = add nsw i32 %t, 1
+  ret i32 %r
+}
+
 define void @test_trunc_hi(i64 %src1) {
 ; CHECK-LABEL: @test_trunc_hi(
 ; CHECK:    [[TMP1:%[A-z0-9.]*]] = trunc i64 %src1 to i32

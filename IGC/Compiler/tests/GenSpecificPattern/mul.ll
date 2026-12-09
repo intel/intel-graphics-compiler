@@ -62,6 +62,14 @@ define void @test_mul_pow2_overflow_flags(i64 %arg) {
 ; CHECK:       call void @use.i64(i64 %[[SHL_NUW_NSW]])
 ; CHECK:       ret void
 
+define i32 @test_mul_signed_min(i32 %arg) {
+  %m = mul nuw nsw i32 %arg, -2147483648
+  ret i32 %m
+}
+; CHECK-LABEL: @test_mul_signed_min(
+; CHECK:       %[[SHL:.+]] = shl nuw i32 %arg, 31
+; CHECK:       ret i32 %[[SHL]]
+
 define void @test_mul_neg_pow2_overflow_flags(i64 %arg) {
   %1 = mul nsw i64 %arg, -256
   call void @use.i64(i64 %1)
@@ -73,9 +81,9 @@ define void @test_mul_neg_pow2_overflow_flags(i64 %arg) {
 }
 ; CHECK-LABEL: @test_mul_neg_pow2_overflow_flags(i64 %arg
 ; COM: Only 'mul's without NUW can be transformed
-; CHECK:       %[[SHL_NSW:.+]] = shl nsw i64 %arg, 8
-; CHECK:       %[[NEG_NSW:.+]] = sub nsw i64 0, %[[SHL_NSW]]
-; CHECK:       call void @use.i64(i64 %[[NEG_NSW]])
+; CHECK:       %[[SHL:.+]] = shl i64 %arg, 8
+; CHECK:       %[[NEG:.+]] = sub i64 0, %[[SHL]]
+; CHECK:       call void @use.i64(i64 %[[NEG]])
 ; CHECK:       %[[MUL_NUW:.+]] = mul nuw i64 %arg, -256
 ; CHECK:       call void @use.i64(i64 %[[MUL_NUW]])
 ; CHECK:       %[[MUL_NUW_NSW:.+]] = mul nuw nsw i64 %arg, -1024
@@ -141,30 +149,24 @@ define void @test_mul_neg_pow2_with_binops_overflow_flags(i64 %arg0, i64 %arg1) 
   ret void
 }
 ; CHECK-LABEL: @test_mul_neg_pow2_with_binops_overflow_flags(i64 %arg0, i64 %arg1
-; COM: 'mul' with no flags
-; CHECK:       %[[SHL_NO_FLAG:.+]] = shl i64 %arg0, 8
-; CHECK:       %[[NEG_NO_FLAG:.+]] = sub i64 0, %[[SHL_NO_FLAG]]
-; COM: 'add's without 'nsw' can be simplified
-; CHECK:       %[[ADD_NO_FLAG:.+]] = sub i64 %arg1, %[[SHL_NO_FLAG]]
-; CHECK:       call void @use.i64(i64 %[[ADD_NO_FLAG]])
-; CHECK:       %[[ADD_NUW:.+]] = sub nuw i64 %arg1, %[[SHL_NO_FLAG]]
-; CHECK:       call void @use.i64(i64 %[[ADD_NUW]])
-; CHECK:       %[[ADD_NSW:.+]] = add nsw i64 %[[NEG_NO_FLAG]], %arg1
-; CHECK:       call void @use.i64(i64 %[[ADD_NSW]])
-; CHECK:       %[[ADD_NUW_NSW:.+]] = add nuw nsw i64 %arg1, %[[NEG_NO_FLAG]]
-; CHECK:       call void @use.i64(i64 %[[ADD_NUW_NSW]])
-; COM: 'mul' with 'nsw'
-; CHECK:       %[[SHL_NSW:.+]] = shl nsw i64 %arg0, 9
-; CHECK:       %[[NEG_NSW:.+]] = sub nsw i64 0, %[[SHL_NSW]]
-; COM: Any 'add's with 'nsw' can be simplified
-; CHECK:       %[[ADD_NO_FLAG:.+]] = add i64 %[[NEG_NSW]], %arg1
-; CHECK:       call void @use.i64(i64 %[[ADD_NO_FLAG]])
-; CHECK:       %[[ADD_NUW:.+]] = add nuw i64 %arg1, %[[NEG_NSW]]
-; CHECK:       call void @use.i64(i64 %[[ADD_NUW]])
-; CHECK:       %[[ADD_NSW:.+]] = sub nsw i64 %arg1, %[[SHL_NSW]]
-; CHECK:       call void @use.i64(i64 %[[ADD_NSW]])
-; CHECK:       %[[ADD_NUW_NSW:.+]] = sub nuw nsw i64 %arg1, %[[SHL_NSW]]
-; CHECK:       call void @use.i64(i64 %[[ADD_NUW_NSW]])
+; CHECK:       %[[SHL:.+]] = shl i64 %arg0, 8
+; CHECK:       %[[SUB:.+]] = sub i64 %arg1, %[[SHL]]
+; CHECK:       call void @use.i64(i64 %[[SUB]])
+; CHECK:       %[[SUB:.+]] = sub i64 %arg1, %[[SHL]]
+; CHECK:       call void @use.i64(i64 %[[SUB]])
+; CHECK:       %[[SUB:.+]] = sub i64 %arg1, %[[SHL]]
+; CHECK:       call void @use.i64(i64 %[[SUB]])
+; CHECK:       %[[SUB:.+]] = sub i64 %arg1, %[[SHL]]
+; CHECK:       call void @use.i64(i64 %[[SUB]])
+; CHECK:       %[[SHL:.+]] = shl i64 %arg0, 9
+; CHECK:       %[[SUB:.+]] = sub i64 %arg1, %[[SHL]]
+; CHECK:       call void @use.i64(i64 %[[SUB]])
+; CHECK:       %[[SUB:.+]] = sub i64 %arg1, %[[SHL]]
+; CHECK:       call void @use.i64(i64 %[[SUB]])
+; CHECK:       %[[SUB:.+]] = sub i64 %arg1, %[[SHL]]
+; CHECK:       call void @use.i64(i64 %[[SUB]])
+; CHECK:       %[[SUB:.+]] = sub i64 %arg1, %[[SHL]]
+; CHECK:       call void @use.i64(i64 %[[SUB]])
 ; CHECK:       ret void
 
 declare void @use.i64(i64)
