@@ -1263,6 +1263,7 @@ bool subgroupIntrinsicHasHelperLanes(const Instruction &I) {
   case GenISAIntrinsic::GenISA_WaveClusteredBroadcast:
     helperLaneIndex = 3;
     break;
+  case GenISAIntrinsic::GenISA_WavePartitioned:
   case GenISAIntrinsic::GenISA_WavePrefix:
   case GenISAIntrinsic::GenISA_WaveClusteredInterleave:
     helperLaneIndex = 4;
@@ -1551,10 +1552,11 @@ bool IsExtendedMathInstruction(llvm::Instruction *Inst) {
 // for now just include shuffle, reduce and scan,
 // which have simd32 implementations and should not be split into two instances
 bool IsSubGroupIntrinsicWithSimd32Implementation(EOPCODE opcode) {
-  return (opcode == llvm_waveAll || opcode == llvm_waveClustered || opcode == llvm_waveInterleave ||
-          opcode == llvm_waveClusteredInterleave || opcode == llvm_wavePrefix || opcode == llvm_waveClusteredPrefix ||
-          opcode == llvm_waveShuffleIndex || opcode == llvm_waveBroadcast || opcode == llvm_waveClusteredBroadcast ||
-          opcode == llvm_waveBallot || opcode == llvm_waveClusteredBallot || opcode == llvm_simdShuffleDown ||
+  return (opcode == llvm_wavePartitioned || opcode == llvm_waveAll || opcode == llvm_waveClustered ||
+          opcode == llvm_waveInterleave || opcode == llvm_waveClusteredInterleave || opcode == llvm_wavePrefix ||
+          opcode == llvm_waveClusteredPrefix || opcode == llvm_waveShuffleIndex || opcode == llvm_waveBroadcast ||
+          opcode == llvm_waveClusteredBroadcast || opcode == llvm_waveBallot || opcode == llvm_waveClusteredBallot ||
+          opcode == llvm_simdShuffleDown ||
           opcode == llvm_simdBlockRead || opcode == llvm_simdBlockReadBindless);
 }
 

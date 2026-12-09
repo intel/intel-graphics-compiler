@@ -2739,6 +2739,40 @@ intrinsics:
             - !<MemoryRestriction>
                 memory_location: !MemoryLocation InaccessibleMem
     - !<IntrinsicDefinition>
+        name: "GenISA_WavePartitioned"
+        comment: "Reduce or scan each ballot-defined partition of active lanes"
+        return_definition: !<ReturnDefinition>
+            type_definition: *any
+            comment: "result"
+        arguments:
+            - !<ArgumentDefinition>
+                name: Arg0
+                type_definition: *ref_0_
+                comment: "value"
+            - !<ArgumentDefinition>
+                name: Arg1
+                type_definition: *i8
+                comment: "IGC::WaveOps"
+            - !<ArgumentDefinition>
+                name: Arg2
+                type_definition: *i32
+                comment: "partition ballot"
+            - !<ArgumentDefinition>
+                name: Arg3
+                type_definition: *i8
+                comment: "IGC::WavePartitionOp: reduce(0), inclusive scan(1), exclusive scan(2)"
+            - !<ArgumentDefinition>
+                name: Arg4
+                type_definition: *i32
+                comment: "helperLaneMode : 0: not used; 1: helper lanes participate in\
+                    \ wave ops, 2: helper lanes do not participate in wave ops."
+        attributes:
+            - !AttributeID "Convergent"
+            - !AttributeID "NoUnwind"
+        memory_effects:
+            - !<MemoryRestriction>
+                memory_location: !MemoryLocation InaccessibleMem
+    - !<IntrinsicDefinition>
         name: "GenISA_WavePrefix"
         comment: "Accumulate and keep the intermediate results in each lane"
         return_definition: !<ReturnDefinition>

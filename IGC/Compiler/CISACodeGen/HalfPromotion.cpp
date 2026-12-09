@@ -82,9 +82,10 @@ void IGC::HalfPromotion::handleLLVMIntrinsic(llvm::IntrinsicInst &I) {
 
 void IGC::HalfPromotion::handleGenIntrinsic(llvm::GenIntrinsicInst &I) {
   GenISAIntrinsic::ID id = I.getIntrinsicID();
-  if (id == GenISAIntrinsic::GenISA_WaveAll || id == GenISAIntrinsic::GenISA_WavePrefix ||
-      id == GenISAIntrinsic::GenISA_WaveClusteredPrefix || id == GenISAIntrinsic::GenISA_WaveClustered ||
-      id == GenISAIntrinsic::GenISA_WaveInterleave || id == GenISAIntrinsic::GenISA_WaveClusteredInterleave) {
+  if (id == GenISAIntrinsic::GenISA_WavePartitioned || id == GenISAIntrinsic::GenISA_WaveAll ||
+      id == GenISAIntrinsic::GenISA_WavePrefix || id == GenISAIntrinsic::GenISA_WaveClusteredPrefix ||
+      id == GenISAIntrinsic::GenISA_WaveClustered || id == GenISAIntrinsic::GenISA_WaveInterleave ||
+      id == GenISAIntrinsic::GenISA_WaveClusteredInterleave) {
     Module *M = I.getParent()->getParent()->getParent();
     llvm::IGCIRBuilder<> builder(&I);
     std::vector<llvm::Value *> arguments;

@@ -326,6 +326,7 @@ void CheckInstrTypes::visitCallInst(CallInst &C) {
       g_InstrTypes.numTypedReadWrite++;
       g_InstrTypes.num2DAccesses++;
       break;
+    case GenISAIntrinsic::GenISA_WavePartitioned:
     case GenISAIntrinsic::GenISA_WaveAll:
     case GenISAIntrinsic::GenISA_WaveBallot:
     case GenISAIntrinsic::GenISA_wavebarrier:

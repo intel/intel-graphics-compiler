@@ -12,6 +12,10 @@ SPDX-License-Identifier: MIT
 #include "common/igc_regkeys.hpp"
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/ADT/STLExtras.h>
+#include <llvm/Analysis/AssumptionCache.h>
+#include <llvm/Analysis/ConstantFolding.h>
+#include <llvm/Analysis/ScalarEvolution.h>
+#include <llvm/Analysis/ScalarEvolutionExpressions.h>
 #include <llvm/Analysis/ValueTracking.h>
 #include <llvm/IR/InlineAsm.h>
 #include <llvm/IR/Dominators.h>
@@ -20,11 +24,12 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/Instruction.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/PatternMatch.h>
-#include "llvm/Support/KnownBits.h"
 #include "llvm/Support/MathExtras.h"
 #include "common/LLVMWarningsPop.hpp"
 #include <llvmWrapper/IR/Instructions.h>
+#include "llvmWrapper/Analysis/ValueTracking.h"
 #include "llvmWrapper/Support/Alignment.h"
+#include "llvmWrapper/Support/KnownBits.h"
 #include <llvmWrapper/IR/CmpPredicate.h>
 #include "llvmWrapper/IR/Constants.h"
 #include "llvmWrapper/Analysis/ValueTracking.h"
@@ -50,6 +55,8 @@ IGC_INITIALIZE_PASS_DEPENDENCY(WIAnalysis)
 IGC_INITIALIZE_PASS_DEPENDENCY(LiveVarsAnalysis)
 IGC_INITIALIZE_PASS_DEPENDENCY(LoopInfoWrapperPass)
 IGC_INITIALIZE_PASS_DEPENDENCY(DominatorTreeWrapperPass)
+IGC_INITIALIZE_PASS_DEPENDENCY(AssumptionCacheTracker)
+IGC_INITIALIZE_PASS_DEPENDENCY(ScalarEvolutionWrapperPass)
 IGC_INITIALIZE_PASS_DEPENDENCY(MetaDataUtilsWrapper)
 IGC_INITIALIZE_PASS_DEPENDENCY(PositionDepAnalysis)
 IGC_INITIALIZE_PASS_END(CodeGenPatternMatch, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
@@ -64,6 +71,20 @@ CodeGenPatternMatch::CodeGenPatternMatch()
 }
 
 CodeGenPatternMatch::~CodeGenPatternMatch() { delete[] m_blocks; }
+
+void CodeGenPatternMatch::getAnalysisUsage(AnalysisUsage &AU) const {
+  AU.addRequired<DominatorTreeWrapperPass>();
+  AU.addRequired<PostDominatorTreeWrapperPass>();
+  AU.addRequired<LoopInfoWrapperPass>();
+  AU.addRequired<AssumptionCacheTracker>();
+  AU.addRequired<ScalarEvolutionWrapperPass>();
+  AU.addRequired<WIAnalysis>();
+  AU.addRequired<LiveVarsAnalysis>();
+  AU.addRequired<MetaDataUtilsWrapper>();
+  AU.addRequired<PositionDepAnalysis>();
+  AU.addRequired<CodeGenContextWrapper>();
+  AU.setPreservesAll();
+}
 
 void CodeGenPatternMatch::CodeGenNode(llvm::DomTreeNode *node) {
   struct NodeRange {
@@ -1462,6 +1483,7 @@ void CodeGenPatternMatch::visitCallInst(CallInst &I) {
       case GenISAIntrinsic::GenISA_WaveBallot:
       case GenISAIntrinsic::GenISA_WaveInverseBallot:
       case GenISAIntrinsic::GenISA_WaveClusteredBallot:
+      case GenISAIntrinsic::GenISA_WavePartitioned:
       case GenISAIntrinsic::GenISA_WaveAll:
       case GenISAIntrinsic::GenISA_WaveClustered:
       case GenISAIntrinsic::GenISA_WaveInterleave:
@@ -7192,12 +7214,198 @@ bool CodeGenPatternMatch::MatchWaveShuffleIndex(llvm::GenIntrinsicInst &I) {
     HandleSubspanUse(I.getArgOperand(1), IsSourceOfSample(&I));
     HandleSubspanUse(&I, IsSourceOfSample(&I));
   }
+  auto *Shuffle = cast<WaveShuffleIntrinsic>(&I);
+  KnownBits Channel = getWaveOperandKnownBits(Shuffle->getChannel(), I);
+  if (Channel.isConstant()) {
+    struct ShufflePattern : Pattern {
+      WaveShuffleIntrinsic *Inst;
+      ConstantInt *Channel;
+      void Emit(EmitPass *Pass, const DstModifier &Modifier) override {
+        IGC_ASSERT(!Modifier.sat && !Modifier.flag);
+        Pass->emitSimdShuffle(Inst, Channel);
+      }
+    };
+    auto *Pat = new (m_allocator) ShufflePattern();
+    Pat->Inst = Shuffle;
+    Pat->Channel = ConstantInt::get(I.getContext(), Channel.getConstant());
+    MarkAsSource(Shuffle->getSrc(), IsSourceOfSample(&I));
+    AddPattern(Pat);
+    return true;
+  }
   return MatchSingleInstruction(I);
 }
+
+KnownBits CodeGenPatternMatch::getWaveOperandKnownBits(Value *V, Instruction &Context) {
+  auto &AC = getAnalysis<AssumptionCacheTracker>().getAssumptionCache(*Context.getFunction());
+  KnownBits Bits = IGCLLVM::computeKnownBits(V, *m_DL, &AC, &Context, DT);
+  if (!Bits.isConstant()) {
+    // SCEV retains correlations such as i - (i + 1) and caches range queries.
+    auto &SE = getAnalysis<ScalarEvolutionWrapperPass>().getSE();
+    const ConstantRange &Range = SE.getUnsignedRange(SE.getSCEV(V));
+    if (const APInt *Constant = Range.getSingleElement()) {
+      Bits.One = *Constant;
+      Bits.Zero = ~*Constant;
+    } else {
+      Bits.Zero |= APInt::getHighBitsSet(Bits.getBitWidth(), Range.getUnsignedMax().countLeadingZeros());
+    }
+  }
+  return Bits;
+}
+
+static constexpr unsigned MaxPartitionLanes = std::numeric_limits<uint32_t>::digits;
+
+// Specialize the ballot expression for each lane without creating IR. Bitwise
+// expressions can be opaque to SCEV, so fold their lane-specific operands first
+// and feed the resulting constants back into SCEV's parameter substitution.
+// Unknown inputs remain unknown; equal SCEVUnknown nodes are never used as a
+// proof that different lanes have equal values. PHIs retain their loop meaning.
+class WaveLaneAnalysis {
+  ScalarEvolution &SE;
+  const DataLayout &DL;
+  function_ref<KnownBits(Value *)> CommonFacts;
+  DenseMap<Value *, KnownBits> Common, Values;
+  ValueToSCEVMapTy Substitutions;
+  unsigned Lane = 0;
+
+  KnownBits get(Value *V, unsigned Depth = 0) {
+    auto Cached = Values.find(V);
+    if (Cached != Values.end())
+      return Cached->second;
+    auto Base = Common.find(V);
+    if (Base == Common.end())
+      Base = Common.try_emplace(V, CommonFacts(V)).first;
+    KnownBits Bits = Base->second;
+    if (auto *GI = dyn_cast<GenIntrinsicInst>(V); GI && GI->getIntrinsicID() == GenISAIntrinsic::GenISA_simdLaneId) {
+      Bits.One = APInt(Bits.getBitWidth(), Lane);
+      Bits.Zero = ~Bits.One;
+    } else if (auto *I = dyn_cast<Instruction>(V);
+               I && !Bits.isConstant() && Depth < MaxAnalysisRecursionDepth &&
+               isa<BinaryOperator, CastInst, ICmpInst, SelectInst>(I) &&
+               llvm::all_of(I->operands(), [](Value *Op) { return Op->getType()->isIntegerTy(); })) {
+      SmallVector<KnownBits, 3> Operands;
+      SmallVector<Constant *, 3> Constants;
+      for (Value *Op : I->operands()) {
+        Operands.push_back(get(Op, Depth + 1));
+        if (Operands.back().isConstant())
+          Constants.push_back(ConstantInt::get(I->getContext(), Operands.back().getConstant()));
+      }
+      KnownBits Local(Bits.getBitWidth());
+      if (Constants.size() == Operands.size()) {
+        // Older LLVM versions require the comparison predicate explicitly.
+        Constant *Folded = nullptr;
+        if (auto *Cmp = dyn_cast<ICmpInst>(I))
+          Folded = ConstantFoldCompareInstOperands(Cmp->getPredicate(), Constants[0], Constants[1], DL);
+        else
+          Folded = ConstantFoldInstOperands(I, Constants, DL);
+        if (auto *C = dyn_cast_or_null<ConstantInt>(Folded)) {
+          Local.One = C->getValue();
+          Local.Zero = ~Local.One;
+        }
+      } else {
+        switch (I->getOpcode()) {
+        case Instruction::And:
+          Local = Operands[0] & Operands[1];
+          break;
+        case Instruction::Or:
+          Local = Operands[0] | Operands[1];
+          break;
+        case Instruction::Xor:
+          Local = Operands[0] ^ Operands[1];
+          break;
+        case Instruction::Shl:
+          Local = KnownBits::shl(Operands[0], Operands[1]);
+          break;
+        case Instruction::LShr:
+          Local = KnownBits::lshr(Operands[0], Operands[1]);
+          break;
+        case Instruction::AShr:
+          Local = KnownBits::ashr(Operands[0], Operands[1]);
+          break;
+        case Instruction::Trunc:
+          Local = Operands[0].trunc(Bits.getBitWidth());
+          break;
+        case Instruction::ZExt:
+          Local = Operands[0].zext(Bits.getBitWidth());
+          break;
+        case Instruction::SExt:
+          Local = Operands[0].sext(Bits.getBitWidth());
+          break;
+        case Instruction::Select:
+          Local = Operands[0].isConstant() ? Operands[Operands[0].isZero() ? 2 : 1]
+                                           : IGCLLVM::commonBits(Operands[1], Operands[2]);
+          break;
+        default:
+          break;
+        }
+      }
+      Bits.One |= Local.One;
+      Bits.Zero |= Local.Zero;
+      if (!Bits.isConstant()) {
+        const SCEV *Expr = SCEVParameterRewriter::rewrite(SE.getSCEV(V), SE, Substitutions);
+        const ConstantRange &Range = SE.getUnsignedRange(Expr);
+        if (const APInt *C = Range.getSingleElement()) {
+          Bits.One = *C;
+          Bits.Zero = ~*C;
+        } else {
+          Bits.Zero |= APInt::getHighBitsSet(Bits.getBitWidth(), Range.getUnsignedMax().countLeadingZeros());
+        }
+      }
+    }
+    // A context assumption can rule out this synthetic lane altogether.
+    // Keep it conservative instead of materializing contradictory facts.
+    if (Bits.hasConflict())
+      Bits.resetAll();
+    if (Bits.isConstant())
+      Substitutions[V] = SE.getConstant(Bits.getConstant());
+    Values.try_emplace(V, Bits);
+    return Bits;
+  }
+
+public:
+  WaveLaneAnalysis(ScalarEvolution &SE, const DataLayout &DL, function_ref<KnownBits(Value *)> CommonFacts)
+      : SE(SE), DL(DL), CommonFacts(CommonFacts) {}
+
+  SmallVector<KnownBits, MaxPartitionLanes> getBallots(Value *V) {
+    SmallVector<KnownBits, MaxPartitionLanes> Ballots;
+    for (Lane = 0; Lane < MaxPartitionLanes; ++Lane) {
+      Values.clear();
+      Substitutions.clear();
+      Ballots.push_back(get(V));
+    }
+    return Ballots;
+  }
+};
 
 bool CodeGenPatternMatch::MatchWaveInstruction(llvm::GenIntrinsicInst &I) {
   if (subgroupIntrinsicHasHelperLanes(I)) {
     m_NeedVMask = true;
+  }
+  if (auto *Partitioned = dyn_cast<WavePartitionedIntrinsic>(&I)) {
+    Value *Ballot = Partitioned->getPartitionBallot();
+    auto CommonFacts = [&](Value *V) { return getWaveOperandKnownBits(V, I); };
+    WaveLaneAnalysis Lanes(getAnalysis<ScalarEvolutionWrapperPass>().getSE(), *m_DL, CommonFacts);
+    auto Bits = Lanes.getBallots(Ballot);
+    const bool AllMatch = m_WI->isUniform(Ballot);
+
+    if (AllMatch || llvm::any_of(Bits, [](const KnownBits &Lane) { return !Lane.isUnknown(); })) {
+      struct PartitionedPattern : Pattern {
+        WavePartitionedIntrinsic *Inst;
+        SmallVector<KnownBits, MaxPartitionLanes> Ballots;
+        bool AllMatch;
+        void Emit(EmitPass *Pass, const DstModifier &Modifier) override {
+          IGC_ASSERT(!Modifier.sat && !Modifier.flag);
+          Pass->emitWavePartitioned(Inst, Ballots, AllMatch);
+        }
+      };
+      auto *Pat = new (m_allocator) PartitionedPattern();
+      Pat->Inst = Partitioned;
+      Pat->Ballots = std::move(Bits);
+      Pat->AllMatch = AllMatch;
+      MarkAsSource(Partitioned->getSrc(), IsSourceOfSample(&I));
+      MarkAsSource(Ballot, IsSourceOfSample(&I));
+      AddPattern(Pat);
+      return true;
+    }
   }
   return MatchSingleInstruction(I);
 }

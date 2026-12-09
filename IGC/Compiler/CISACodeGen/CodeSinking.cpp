@@ -2521,6 +2521,7 @@ bool CodeLoopSinking::isSafeToLoopSinkLoad(Instruction *InstToSink, Loop *L) {
         case GenISAIntrinsic::GenISA_WaveInverseBallot:
         case GenISAIntrinsic::GenISA_WaveClusteredBallot:
         case GenISAIntrinsic::GenISA_WaveAll:
+        case GenISAIntrinsic::GenISA_WavePartitioned:
         case GenISAIntrinsic::GenISA_WaveClustered:
         case GenISAIntrinsic::GenISA_WaveInterleave:
         case GenISAIntrinsic::GenISA_WavePrefix:

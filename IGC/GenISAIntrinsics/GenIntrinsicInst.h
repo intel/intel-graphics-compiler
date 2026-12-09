@@ -1112,13 +1112,26 @@ public:
   static inline bool classof(const Value *V) { return isa<GenIntrinsicInst>(V) && classof(cast<GenIntrinsicInst>(V)); }
 };
 
-class WaveBroadcastIntrinsic : public GenIntrinsicInst {
+class WaveShuffleIntrinsic : public GenIntrinsicInst {
 public:
   Value *getSrc() const { return getOperand(0); }
-  Value *getLane() const { return getOperand(1); }
-  Value *getHelperLane() const { return getOperand(2); }
+  Value *getChannel() const { return getOperand(1); }
+  IGC::WaveHelperLaneMode getHelperLaneMode() const { return static_cast<IGC::WaveHelperLaneMode>(getImm64Operand(2)); }
+  bool isBroadcast() const { return getIntrinsicID() == GenISAIntrinsic::GenISA_WaveBroadcast; }
 
   void setSrc(Value *src) { setOperand(0, src); }
+
+  static inline bool classof(const GenIntrinsicInst *I) {
+    return I->getIntrinsicID() == GenISAIntrinsic::GenISA_WaveShuffleIndex ||
+           I->getIntrinsicID() == GenISAIntrinsic::GenISA_WaveBroadcast;
+  }
+  static inline bool classof(const Value *V) { return isa<GenIntrinsicInst>(V) && classof(cast<GenIntrinsicInst>(V)); }
+};
+
+class WaveBroadcastIntrinsic : public WaveShuffleIntrinsic {
+public:
+  Value *getLane() const { return getChannel(); }
+  Value *getHelperLane() const { return getOperand(2); }
 
   // Methods for support type inquiry through isa, cast, and dyn_cast:
   static inline bool classof(const GenIntrinsicInst *I) {
@@ -1127,13 +1140,8 @@ public:
   static inline bool classof(const Value *V) { return isa<GenIntrinsicInst>(V) && classof(cast<GenIntrinsicInst>(V)); }
 };
 
-class WaveShuffleIndexIntrinsic : public GenIntrinsicInst {
+class WaveShuffleIndexIntrinsic : public WaveShuffleIntrinsic {
 public:
-  Value *getSrc() const { return getOperand(0); }
-  Value *getChannel() const { return getOperand(1); }
-
-  void setSrc(Value *src) { setOperand(0, src); }
-
   // Methods for support type inquiry through isa, cast, and dyn_cast:
   static inline bool classof(const GenIntrinsicInst *I) {
     return I->getIntrinsicID() == GenISAIntrinsic::GenISA_WaveShuffleIndex;
@@ -1150,6 +1158,20 @@ public:
   // Methods for support type inquiry through isa, cast, and dyn_cast:
   static inline bool classof(const GenIntrinsicInst *I) {
     return I->getIntrinsicID() == GenISAIntrinsic::GenISA_QuadPrefix;
+  }
+  static inline bool classof(const Value *V) { return isa<GenIntrinsicInst>(V) && classof(cast<GenIntrinsicInst>(V)); }
+};
+
+class WavePartitionedIntrinsic : public GenIntrinsicInst {
+public:
+  Value *getSrc() const { return getOperand(0); }
+  IGC::WaveOps getOpKind() const { return static_cast<IGC::WaveOps>(getImm64Operand(1)); }
+  Value *getPartitionBallot() const { return getOperand(2); }
+  IGC::WavePartitionOp getPartitionOp() const { return static_cast<IGC::WavePartitionOp>(getImm64Operand(3)); }
+  IGC::WaveHelperLaneMode getHelperLaneMode() const { return static_cast<IGC::WaveHelperLaneMode>(getImm64Operand(4)); }
+
+  static inline bool classof(const GenIntrinsicInst *I) {
+    return I->getIntrinsicID() == GenISAIntrinsic::GenISA_WavePartitioned;
   }
   static inline bool classof(const Value *V) { return isa<GenIntrinsicInst>(V) && classof(cast<GenIntrinsicInst>(V)); }
 };

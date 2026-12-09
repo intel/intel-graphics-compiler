@@ -6487,14 +6487,25 @@ void EmitPass::emitSplat(llvm::Instruction *Inst) {
 }
 
 /// Emits VISA instructions for SIMD_SHUFFLE.
-void EmitPass::emitSimdShuffle(llvm::Instruction *inst) {
-  bool disableHelperLanes = int_cast<int>(cast<ConstantInt>(inst->getOperand(2))->getSExtValue()) == 2;
+void EmitPass::emitSimdShuffle(llvm::WaveShuffleIntrinsic *inst, ConstantInt *knownChannel) {
+  const bool isBroadcast = inst->isBroadcast();
+  const bool disableHelperLanes = inst->getHelperLaneMode() == WaveHelperLaneMode::Exclude;
+  CVariable *data = GetSymbol(inst->getSrc());
+  CVariable *simdChannel = GetSymbol(knownChannel ? knownChannel : inst->getChannel());
+  const Instruction *previous = inst->getPrevNode();
+  const bool allowLVNMatchingForAnd =
+      !(m_currShader->m_State.m_dispatchSize == SIMDMode::SIMD32 && data->GetType() == ISA_TYPE_F && previous &&
+        GetOpCode(previous) == EOPCODE::llvm_fadd);
   if (disableHelperLanes) {
     ForceDMask();
   }
-  CVariable *data = GetSymbol(inst->getOperand(0));
-  CVariable *simdChannel = GetSymbol(inst->getOperand(1));
+  emitSimdShuffle(data, simdChannel, isBroadcast, allowLVNMatchingForAnd);
+  if (disableHelperLanes) {
+    ResetVMask();
+  }
+}
 
+void EmitPass::emitSimdShuffle(CVariable *data, CVariable *simdChannel, bool isBroadcast, bool allowLVNMatchingForAnd) {
   const bool isSimd32 = (m_currShader->m_State.m_dispatchSize == SIMDMode::SIMD32);
 
   if (data->IsUniform()) {
@@ -6581,8 +6592,7 @@ void EmitPass::emitSimdShuffle(llvm::Instruction *inst) {
 
     bool channelUniform = simdChannel->IsUniform();
 
-    auto *GII = dyn_cast<GenIntrinsicInst>(inst);
-    if (GII && GII->getIntrinsicID() == GenISAIntrinsic::GenISA_WaveBroadcast && !channelUniform) {
+    if (isBroadcast && !channelUniform) {
       // OpGroupBroadcast guarantees that all channels must be enabled and the
       // simdChannel value must be the same for all of them. Therefore, even
       // though it was not possible to deduce, during compilation time, that
@@ -6666,14 +6676,8 @@ void EmitPass::emitSimdShuffle(llvm::Instruction *inst) {
         m_encoder->SetNoMask();
       }
 
-      bool bAllowLVNMatchingForAnd = true;
-      if (isSimd32 && data->GetType() == ISA_TYPE_F) {
-        if (auto *prevInst = dyn_cast_or_null<llvm::Instruction>(inst->getPrevNode()))
-          if (GetOpCode(prevInst) == EOPCODE::llvm_fadd)
-            bAllowLVNMatchingForAnd = false;
-      }
 
-      if (bAllowLVNMatchingForAnd) {
+      if (allowLVNMatchingForAnd) {
         CVariable *tempCopy = m_currShader->GetNewVariable(simdChannel, "SanitizedIndexShuffleTmp");
         m_encoder->And(tempCopy, simdChannel, m_currShader->ImmToVariable(maskOfValidLanes, ISA_TYPE_UW));
         simdChannelUW = m_currShader->BitCast(tempCopy, ISA_TYPE_UW); // clamped channel 0-15
@@ -6738,12 +6742,12 @@ void EmitPass::emitSimdShuffle(llvm::Instruction *inst) {
       CVariable *pDstArrElm = m_currShader->GetNewAddressVariable(addrSize, m_destination->GetType(), channelUniform,
                                                                   true, m_destination->getName());
 
-      if (GII && GII->getIntrinsicID() == GenISAIntrinsic::GenISA_WaveBroadcast) {
+      if (isBroadcast) {
         m_encoder->AddrAdd(pDstArrElm, src, pSrcElm, m_currentBlock);
         m_encoder->Push();
         m_encoder->Copy(m_destination, pDstArrElm);
         m_encoder->Push();
-      } else if (GII && GII->getIntrinsicID() == GenISAIntrinsic::GenISA_WaveShuffleIndex) {
+      } else {
         if (channelUniform) {
           m_encoder->AddrAdd(pDstArrElm, src, pSrcElm, m_currentBlock);
           m_encoder->Push();
@@ -6761,9 +6765,6 @@ void EmitPass::emitSimdShuffle(llvm::Instruction *inst) {
             m_encoder->Copy(m_destination, pDstArrElm);
             m_encoder->Push();
 
-            if (disableHelperLanes) {
-              ResetVMask();
-            }
             return;
           } else if (split4Movi) {
             // split SIMD32 mov to four SIMD16 movs to allow movi promotion
@@ -6826,9 +6827,6 @@ void EmitPass::emitSimdShuffle(llvm::Instruction *inst) {
             m_encoder->Copy(dstHi, pDstArrElm);
             m_encoder->Push();
 
-            if (disableHelperLanes) {
-              ResetVMask();
-            }
             return;
           } // if (split4Movi)
 
@@ -6887,10 +6885,7 @@ void EmitPass::emitSimdShuffle(llvm::Instruction *inst) {
             m_encoder->Push();
           }
         } // !channelUniform
-      } // else if (GII && GII->getIntrinsicID() ....
-      if (disableHelperLanes) {
-        ResetVMask();
-      }
+      } // !isBroadcast
       return;
     } // if (m_currShader->m_numberInstance == 1 ....
 
@@ -6968,9 +6963,6 @@ void EmitPass::emitSimdShuffle(llvm::Instruction *inst) {
       m_encoder->Push();
       m_encoder->SetSecondHalf(false);
     }
-  }
-  if (disableHelperLanes) {
-    ResetVMask();
   }
 }
 
@@ -10188,7 +10180,7 @@ void EmitPass::EmitGenIntrinsicMessage(llvm::GenIntrinsicInst *inst) {
     break;
   case GenISAIntrinsic::GenISA_WaveShuffleIndex:
   case GenISAIntrinsic::GenISA_WaveBroadcast:
-    emitSimdShuffle(inst);
+    emitSimdShuffle(cast<WaveShuffleIntrinsic>(inst));
     break;
   case GenISAIntrinsic::GenISA_JointWaveBroadcast:
     emitJointWaveBroadcast(inst);
@@ -10208,8 +10200,11 @@ void EmitPass::EmitGenIntrinsicMessage(llvm::GenIntrinsicInst *inst) {
   case GenISAIntrinsic::GenISA_WaveClusteredPrefix:
     emitWaveClusteredPrefix(inst);
     break;
+  case GenISAIntrinsic::GenISA_WavePartitioned:
+    emitWavePartitioned(cast<WavePartitionedIntrinsic>(inst));
+    break;
   case GenISAIntrinsic::GenISA_WaveAll:
-    emitWaveAll(inst);
+    emitWaveAll(cast<WaveAllIntrinsic>(inst));
     break;
   case GenISAIntrinsic::GenISA_WaveInterleave:
     emitWaveInterleave(inst);
@@ -10448,6 +10443,7 @@ void EmitPass::EmitGenIntrinsicMessage(llvm::GenIntrinsicInst *inst) {
 
 void EmitPass::EmitIntrinsicMessage(llvm::IntrinsicInst *inst) {
   switch (inst->getIntrinsicID()) {
+  case Intrinsic::assume:
   case Intrinsic::lifetime_start:
   case Intrinsic::lifetime_end:
   case Intrinsic::fabs:
@@ -15050,15 +15046,16 @@ void EmitPass::emitReductionTrees(e_opcode op, VISA_Type type, SIMDMode simdMode
 
 // do reduction and accumulate all the activate channels, return a uniform
 void EmitPass::emitReductionAll(e_opcode op, uint64_t identityValue, VISA_Type type, bool negate, CVariable *src,
-                                CVariable *dst) {
-  CVariable *srcH1 = ScanReducePrepareSrc(type, identityValue, negate, false /* secondHalf */, src, nullptr /* dst */);
+                                CVariable *dst, CVariable *flag) {
+  CVariable *srcH1 =
+      ScanReducePrepareSrc(type, identityValue, negate, false /* secondHalf */, src, nullptr /* dst */, flag);
   CVariable *temp = srcH1;
   if (m_currShader->m_State.m_dispatchSize == SIMDMode::SIMD32) {
     if (m_currShader->m_numberInstance == 1) {
       temp = ReductionReduceHelper(op, type, SIMDMode::SIMD16, temp);
     } else {
       CVariable *srcH2 =
-          ScanReducePrepareSrc(type, identityValue, negate, true /* secondHalf */, src, nullptr /* dst */);
+          ScanReducePrepareSrc(type, identityValue, negate, true /* secondHalf */, src, nullptr /* dst */, flag);
 
       temp = ReductionReduceHelper(op, type, SIMDMode::SIMD16, temp, srcH2);
     }
@@ -22876,6 +22873,454 @@ static void GetReductionOp(WaveOps op, Type *opndTy, uint64_t &identity, e_opcod
   }
 }
 
+void EmitPass::emitWavePartitioned(WavePartitionedIntrinsic *inst, ArrayRef<KnownBits> knownBallots, bool allMatch) {
+  const auto mode = inst->getPartitionOp();
+  IGC_ASSERT(mode == WavePartitionOp::Reduce || mode == WavePartitionOp::InclusiveScan ||
+             mode == WavePartitionOp::ExclusiveScan);
+  const bool isScan = mode != WavePartitionOp::Reduce;
+  const bool disableHelperLanes = inst->getHelperLaneMode() == WaveHelperLaneMode::Exclude;
+  if (disableHelperLanes)
+    ForceDMask();
+  m_encoder->SetSubSpanDestination(false);
+
+  VISA_Type type;
+  e_opcode op;
+  uint64_t identity = 0;
+  GetReductionOp(inst->getOpKind(), inst->getSrc()->getType(), identity, op, type);
+  const unsigned lanes = numLanes(m_currShader->m_SIMDSize);
+  const unsigned dispatchSize = numLanes(m_currShader->m_State.m_dispatchSize);
+  const unsigned instances = m_currShader->m_numberInstance;
+  const uint32_t dispatchMask = static_cast<uint32_t>(APInt::getLowBitsSet(32, dispatchSize).getZExtValue());
+  auto possibleMembers = [&](unsigned lane) {
+    return dispatchMask &
+           (knownBallots.empty() ? UINT32_MAX : ~static_cast<uint32_t>(knownBallots[lane].Zero.getZExtValue()));
+  };
+  // Emit the callback for each hardware instance. For a SIMD32 dispatch using
+  // two SIMD16 instances, cross-half values are exchanged by shuffle() in the
+  // tree loop below; this helper only selects the instance receiving instructions.
+  // The allMatch fast path delegates merging to emitReductionAll/emitScan.
+  auto eachHalf = [&](auto emit) {
+    for (unsigned half = 0; half < instances; ++half) {
+      m_encoder->SetSecondHalf(half != 0);
+      emit();
+    }
+    m_encoder->SetSecondHalf(false);
+  };
+  // A valid partition includes the invoking lane. If only one member is
+  // possible, there is no other value to reduce or preceding member to scan.
+  if (llvm::all_of(llvm::seq(0u, dispatchSize), [&](unsigned lane) {
+        uint32_t members = possibleMembers(lane);
+        return !(members & (1u << lane)) || isPowerOf2_32(members);
+      })) {
+    CVariable *value = mode == WavePartitionOp::ExclusiveScan ? m_currShader->ImmToVariable(identity, type)
+                                                              : GetSymbol(inst->getSrc());
+    eachHalf([&] {
+      m_encoder->Copy(m_destination, value);
+      m_encoder->Push();
+    });
+    if (disableHelperLanes)
+      ResetVMask();
+    return;
+  }
+  // The pattern proof is independent of dispatch width. Ignore ballot bits
+  // beyond this dispatch, but never infer that a possibly inactive lane runs.
+  // A uniform valid ballot puts all participating lanes in one partition,
+  // even if it excludes inactive lanes. Equal partial known-bit summaries
+  // alone would not prove that their remaining bits agree.
+  allMatch |= !knownBallots.empty() && llvm::all_of(knownBallots.take_front(dispatchSize), [&](const KnownBits &Bits) {
+    return (Bits.One.getZExtValue() & dispatchMask) == dispatchMask;
+  });
+  if (allMatch && !ScanReduceIsInt64EmulationNeeded(op, type)) {
+    if (isScan) {
+      emitScan(inst->getSrc(), inst->getOpKind(), mode == WavePartitionOp::InclusiveScan, nullptr, false);
+    } else {
+      // WavePartitioned's destination can be varying, unlike WaveAll's.
+      auto *total = m_currShader->GetNewVariable(1, type, EALIGN_GRF, true, "partitionReduction");
+      emitReductionAll(op, identity, type, false, GetSymbol(inst->getSrc()), total);
+      eachHalf([&] {
+        m_encoder->Copy(m_destination, total);
+        m_encoder->Push();
+      });
+    }
+    m_encoder->SetSecondHalf(false);
+    if (disableHelperLanes)
+      ResetVMask();
+    return;
+  }
+  auto newVariable = [&](VISA_Type variableType, const CName &name) {
+    if (variableType == ISA_TYPE_BOOL)
+      return m_currShader->GetNewVariable(dispatchSize, variableType, EALIGN_BYTE, false, name);
+    return m_currShader->GetNewVariable(lanes, variableType, EALIGN_GRF, false, instances, name);
+  };
+  auto imm = [&](uint32_t value) { return m_currShader->ImmToVariable(value, ISA_TYPE_UD); };
+
+  CVariable *src = GetSymbol(inst->getSrc());
+  CVariable *ballot = GetSymbol(inst->getPartitionBallot());
+  CVariable *active = GetExecutionMask();
+  CVariable *partition = newVariable(ISA_TYPE_UD, "partitionMask");
+  CVariable *laneIdUW = newVariable(ISA_TYPE_UW, "partitionLaneIdUW");
+  CVariable *laneId = newVariable(ISA_TYPE_UD, "partitionLaneId");
+  CVariable *accumulator = newVariable(type, "partitionValue");
+  eachHalf([&] {
+    m_currShader->GetSimdOffsetBase(laneIdUW);
+    m_encoder->Cast(laneId, laneIdUW);
+    m_encoder->Push();
+    // Ballots may contain bits for inactive invocations. Never shuffle from them.
+    m_encoder->And(partition, ballot, active);
+    m_encoder->Push();
+    m_encoder->Copy(accumulator, src);
+    m_encoder->Push();
+  });
+
+  CVariable *blockStart = newVariable(ISA_TYPE_UD, "partitionBlockStart");
+  CVariable *peerMask = newVariable(ISA_TYPE_UD, "partitionPeerMask");
+  CVariable *peerIndex = newVariable(ISA_TYPE_UD, "partitionPeerIndex");
+  CVariable *hasPeer = newVariable(ISA_TYPE_BOOL, "partitionHasPeer");
+  CVariable *upperHalf = isScan ? newVariable(ISA_TYPE_BOOL, "partitionUpperHalf") : nullptr;
+  CVariable *upperBit = isScan ? newVariable(ISA_TYPE_UD, "partitionUpperBit") : nullptr;
+  CVariable *peerValue = newVariable(type, "partitionPeerValue");
+  CVariable *combined = newVariable(type, "partitionCombined");
+
+  struct LaneRange {
+    unsigned First;
+    unsigned Width;
+  };
+  auto destinationRanges = [&](auto canReceive) {
+    SmallVector<LaneRange, 2> ranges;
+    for (unsigned half = 0; half < instances; ++half) {
+      uint32_t destinations = 0;
+      for (unsigned lane : llvm::seq(half * lanes, (half + 1) * lanes))
+        if (canReceive(lane))
+          destinations |= 1u << lane;
+      if (!destinations)
+        continue;
+      const unsigned first = IGCLLVM::countr_zero(destinations);
+      const unsigned last = std::numeric_limits<uint32_t>::digits - 1 - IGCLLVM::countl_zero(destinations);
+      // One aligned range per instance avoids replacing one wide instruction
+      // with several narrow ones. SIMD8 is the smallest masked group here.
+      const unsigned width = std::max<unsigned>(numLanes(SIMDMode::SIMD8), PowerOf2Ceil((first ^ last) + 1));
+      ranges.push_back({first & ~(width - 1), width});
+    }
+    return ranges;
+  };
+  auto coversDispatch = [&](ArrayRef<LaneRange> ranges) {
+    return ranges.size() == instances &&
+           llvm::all_of(ranges, [&](const LaneRange &range) { return range.Width == lanes; });
+  };
+  auto slice = [&](CVariable *value, const LaneRange &range) {
+    if (!value || value->IsUniform() || value->GetVarType() == EVARTYPE_PREDICATE || range.Width == lanes)
+      return value;
+    const unsigned offset = (range.First % lanes) * value->GetElemSize();
+    return m_currShader->GetNewAlias(value, value->GetType(), offset, range.Width);
+  };
+  auto eachRange = [&](ArrayRef<LaneRange> ranges, auto emit) {
+    for (const LaneRange &range : ranges) {
+      m_encoder->SetSecondHalf(instances == 2 && range.First >= lanes);
+      auto setRange = [&] {
+        m_encoder->SetSimdSize(lanesToSIMDMode(range.Width));
+        m_encoder->SetMask(static_cast<e_mask>((range.First % lanes) / numLanes(SIMDMode::SIMD8)));
+      };
+      // Push resets width and mask, so restore them for every instruction.
+      auto push = [&] {
+        m_encoder->Push();
+        setRange();
+      };
+      setRange();
+      emit(range, push);
+      m_encoder->Push();
+    }
+    m_encoder->SetSecondHalf(false);
+  };
+  auto shuffle = [&](ArrayRef<LaneRange> ranges) {
+    if (coversDispatch(ranges)) {
+      CVariable *savedDestination = m_destination;
+      m_destination = peerValue;
+      emitSimdShuffle(accumulator, peerIndex);
+      m_destination = savedDestination;
+      return;
+    }
+    // Narrow destinations still address the whole wave. Capture both source
+    // instances before gathering, including lanes whose accumulator is not
+    // updated at this level. Original lane IDs remain valid byte offsets.
+    CVariable *source = accumulator;
+    if (instances == 2) {
+      source = m_currShader->GetNewVariable(dispatchSize, type, EALIGN_GRF, false, "partitionSnapshot");
+      eachHalf([&] {
+        const unsigned offset = m_encoder->IsSecondHalf() ? lanes * source->GetElemSize() : 0;
+        m_encoder->Copy(m_currShader->GetNewAlias(source, type, offset, lanes), accumulator);
+        m_encoder->Push();
+      });
+    }
+    eachRange(ranges, [&](const LaneRange &range, auto push) {
+      auto *index = m_currShader->BitCast(slice(peerIndex, range), ISA_TYPE_UW);
+      auto *offset = m_currShader->GetNewVariable(range.Width, ISA_TYPE_UW, EALIGN_GRF, false, "partitionByteOffset");
+      // Keep indirect addresses in bounds even for inactive lanes.
+      m_encoder->SetNoMask();
+      m_encoder->SetSrcRegion(0, 2, 1, 0);
+      m_encoder->And(offset, index, m_currShader->ImmToVariable(dispatchSize - 1, ISA_TYPE_UW));
+      push();
+      m_encoder->SetNoMask();
+      m_encoder->Shl(offset, offset, m_currShader->ImmToVariable(Log2_32(source->GetElemSize()), ISA_TYPE_UW));
+      push();
+      auto *address = m_currShader->GetNewAddressVariable(range.Width, type, false, true, "partitionPeerAddress");
+      m_encoder->AddrAdd(address, source, offset, m_currentBlock);
+      push();
+      m_encoder->Copy(slice(peerValue, range), address);
+      push();
+    });
+  };
+  auto selectPeer = [&](bool lastPeer, const LaneRange &range, auto push) {
+    auto *index = slice(peerIndex, range);
+    auto *mask = slice(peerMask, range);
+    if (lastPeer) {
+      // FBH counts leading zeros in the UD ballot, even for SIMD8/16.
+      // Convert that count to a lane index using the ballot width.
+      constexpr unsigned ballotBitWidth = std::numeric_limits<uint32_t>::digits;
+      m_encoder->Fbh(index, mask);
+      push();
+      m_encoder->SetSrcModifier(1, EMOD_NEG);
+      m_encoder->Add(index, imm(ballotBitWidth - 1), index);
+    } else {
+      m_encoder->Fbl(index, mask);
+    }
+    push();
+    // An empty peer block must still have a valid shuffle index.
+    m_encoder->Select(hasPeer, index, index, slice(laneId, range));
+    push();
+  };
+
+  // Merge adjacent blocks at each level. Example: one active partition has
+  // members {0, 2, 3, 6}; '.' denotes a lane outside this partition.
+  //
+  //   lane:          0   1   2   3   4   5   6   7
+  //   input:         a   .   c   d   .   .   g   .
+  //   step = 1:    [ 0   1 ][2   3 ][4   5 ][6   7 ]
+  //   step = 2:    [ 0   1   2   3 ][4   5   6   7 ]
+  //   step = 4:    [ 0   1   2   3   4   5   6   7 ]
+  //
+  // For a reduction, every member holds its partition's total within its
+  // current block. Pick any member (here, the first) of the opposite block:
+  //
+  //                     lane 0      lane 2      lane 3      lane 6
+  //   after step 1:        a          c+d         c+d          g
+  //   after step 2:      a+c+d        a+c+d       a+c+d         g
+  //   after step 4:    a+c+d+g      a+c+d+g     a+c+d+g     a+c+d+g
+  //
+  // E.g. lane 0 at step 4 picks lane 6; its XOR partner, lane 4, is not a
+  // member. The opposite block is disjoint, so no value is counted twice.
+  //
+  // For a scan, each member instead holds its prefix within the current
+  // block. Only the upper half combines, taking the LAST member of the lower
+  // half: that member's prefix includes all preceding members of that block.
+  //
+  //                     lane 0      lane 2      lane 3      lane 6
+  //   after step 1:        a           c          c+d          g
+  //   after step 2:        a          a+c         a+c+d         g
+  //   after step 4:        a          a+c         a+c+d     a+c+d+g
+  //
+  // Empty peer blocks leave the accumulator unchanged. Complete the shuffle
+  // for BOTH SIMD16 halves before updating either half's accumulator, so all
+  // peers are read from the same tree level.
+  //
+  // Pattern matching specializes constant/quasi-constant ballots for each
+  // lane. For eight active lanes, ballot(L) = 0x11 << (L & 3): 0x11 has bits
+  // 0 and 4 set, and shifting it selects the following member lanes. A-D are
+  // just labels for equal ballots, not values computed by the shader.
+  //
+  //   lanes L   L & 3   ballot   set bits / members   partition label
+  //   {0, 4}      0     0x11     {0, 4}               A
+  //   {1, 5}      1     0x22     {1, 5}               B
+  //   {2, 6}      2     0x44     {2, 6}               C
+  //   {3, 7}      3     0x88     {3, 7}               D
+  //
+  //   lane:           0    1    2    3    4    5    6    7
+  //   partition:      A    B    C    D    A    B    C    D
+  //
+  // Here step is the size of each half being merged. Each '|' separates the
+  // two halves of one merge; a partition must occur on both sides to combine.
+  //
+  //   half size 1: [A | B] [C | D] [A | B] [C | D]   no match: skip level
+  //   half size 2: [A B | C D]     [A B | C D]       no match: skip level
+  //   half size 4: [A B C D | A B C D]               matches: emit level
+  //
+  // The first generated level is size 4: lane 0 combines with 4, 1 with 5,
+  // 2 with 6, and 3 with 7. The two smaller levels produce no instructions.
+  //
+  // Each lane has its own known bits; their union would lose this structure.
+  // Only known-zero bits exclude members. Unknown bits remain possible, so
+  // partially known ballots can remove a level only when no participating
+  // lane can have a peer there. This removes the level's mask construction,
+  // peer selection, shuffle and combine, without adding a runtime branch.
+  // Within a retained level, trim leading/trailing destinations that cannot
+  // receive a contribution to one aligned SIMD8/16/32 range per instance.
+  // Empty instances emit no work. Sources keep their original lane IDs and
+  // remain available even outside the narrowed destination ranges.
+  //
+  // The eight-lane example cannot narrow further: SIMD8 is the minimum,
+  // even for a scan where only lanes 4..7 receive contributions at size 4.
+  // To see trimming, use 32 lanes with partition A = {8, 12}; every other
+  // lane has its own singleton partition ('.' below). At half size 4,
+  // only this merge has members of one partition on both sides:
+  //
+  //   lane:      [ 8  9 10 11 | 12 13 14 15 ]
+  //   partition: [ A  .  .  . |  A  .  .  . ]
+  //
+  //   destinations: |  0..7  |  8..15 | 16..23 | 24..31 |
+  //   reduction:    |  none  |  8, 12 |  none  |  none  |
+  //   scan:         |  none  |   12   |  none  |  none  |
+  //   emitted:      |  trim  |  keep  |  trim  |  trim  |
+  //
+  // Both modes emit peer selection, gather and combine with (M3, 8),
+  // covering lanes 8..15. Other destinations cannot receive contributions;
+  // inside the kept group, hasPeer protects lanes without an active peer.
+  // The scan still reads lane 8 as lane 12's source. Trimming destinations
+  // never renumbers lanes or removes source values. With two SIMD16
+  // instances, the empty upper instance emits no destination work here.
+  //
+  // The execution mask still removes inactive members of each partition.
+  // Even a known-one ballot bit does not prove its peer is active, so retained
+  // levels still need the active-peer check before updating the accumulator.
+  // Whole-wave and singleton proofs bypass the tree above altogether.
+  for (unsigned blockSize = 1; blockSize < dispatchSize; blockSize *= 2) {
+    const unsigned mergedBlockSize = 2 * blockSize;
+    const uint32_t blockStartMask = ~(blockSize - 1);
+    const uint32_t mergedBlockStartMask = ~(mergedBlockSize - 1);
+    const uint32_t peerBlockLaneMask = (1u << blockSize) - 1;
+    // Only a block with possible members in both halves can combine values.
+    // Known-zero ballot bits can eliminate levels even for a dynamic ballot.
+    const auto ranges = destinationRanges([&](unsigned lane) {
+      const uint32_t members = possibleMembers(lane);
+      const unsigned peerStart = (lane ^ blockSize) & blockStartMask;
+      const bool canParticipate = (members & (1u << lane)) != 0;
+      // Scans update only the upper half of this merged block; reductions
+      // update both. This is a tree block.
+      const bool receivesContribution = !isScan || (lane & blockSize) != 0;
+      const bool canHavePeer = (members & (peerBlockLaneMask << peerStart)) != 0;
+      return canParticipate && receivesContribution && canHavePeer;
+    });
+    if (ranges.empty())
+      continue;
+    // Every retained level completes these phases in order:
+    //   eachRange: choose peerIndex and hasPeer for the destinations.
+    //   shuffle:   gather peerValue from the unchanged accumulators.
+    //   eachRange: combine peerValue and accumulator where hasPeer is true.
+    // Both instances finish gathering before either updates its accumulator,
+    // so every contribution comes from the same tree level.
+    eachRange(ranges, [&](const LaneRange &range, auto push) {
+      auto *start = slice(blockStart, range);
+      auto *lane = slice(laneId, range);
+      auto *mask = slice(peerMask, range);
+      if (isScan) {
+        auto *upper = slice(upperBit, range);
+        m_encoder->And(start, lane, imm(mergedBlockStartMask));
+        push();
+        m_encoder->And(upper, lane, imm(blockSize));
+        push();
+        m_encoder->Cmp(EPREDICATE_NE, upperHalf, upper, imm(0));
+        push();
+      } else {
+        m_encoder->Xor(start, lane, imm(blockSize));
+        push();
+        m_encoder->And(start, start, imm(blockStartMask));
+        push();
+      }
+      m_encoder->Shl(mask, imm(peerBlockLaneMask), start);
+      push();
+      m_encoder->And(mask, slice(partition, range), mask);
+      push();
+      m_encoder->Cmp(EPREDICATE_NE, hasPeer, mask, imm(0));
+      push();
+      if (isScan) {
+        m_encoder->And(hasPeer, hasPeer, upperHalf);
+        push();
+      }
+      // The last member's prefix includes the entire preceding block.
+      selectPeer(isScan, range, push);
+    });
+    // For two SIMD16 instances, smaller levels choose peers within each
+    // instance. At blockSize == 16, reductions exchange contributions between
+    // lanes 0..15 and 16..31; scans contribute only from 0..15 to 16..31.
+    shuffle(ranges);
+    eachRange(ranges, [&](const LaneRange &range, auto push) {
+      auto *peer = slice(peerValue, range);
+      auto *value = slice(accumulator, range);
+      auto *result = slice(combined, range);
+      const auto simd = lanesToSIMDMode(range.Width);
+      if (ScanReduceIsInt64Mul(op, type)) {
+        CVariable *sources[] = {peer, value};
+        // Emulation resets its mask internally. Start its private temporaries
+        // with that same mask, compute unmasked for a narrowed range, then
+        // restore the original lane mask for the accumulator write below.
+        m_encoder->Push();
+        Mul64(result, sources, simd, range.Width != lanes);
+        push();
+      } else if (ScanReduceIsInt64EmulationNeeded(op, type)) {
+        IGC_ASSERT_EXIT_MESSAGE(false, "Unsupported partitioned 64-bit operation");
+      } else {
+        m_encoder->GenericAlu(op, result, peer, value);
+        push();
+      }
+      m_encoder->Select(hasPeer, value, result, value);
+      push();
+    });
+  }
+
+  if (mode == WavePartitionOp::ExclusiveScan) {
+    // One extra pass converts the tree's inclusive result to exclusive:
+    //   eachRange: choose the preceding active member of the same partition.
+    //   shuffle:   gather that member's inclusive result.
+    //   eachRange: write the gathered value, or identity if no member precedes.
+    // This pass shifts along partition members without another combine:
+    //
+    //   lane:                0       2       3       6
+    //   preceding member:    -       0       2       3
+    //   inclusive:           a      a+c    a+c+d   a+c+d+g
+    //   exclusive:        identity   a      a+c     a+c+d
+    //
+    // Restrict the ballot to lower lane IDs, then select its last set bit.
+    // That preceding member can be in the other SIMD16 instance.
+    const auto ranges = destinationRanges([&](unsigned lane) {
+      const uint32_t members = possibleMembers(lane);
+      const bool canParticipate = (members & (1u << lane)) != 0;
+      const bool canHavePredecessor = (members & ((1u << lane) - 1)) != 0;
+      return canParticipate && canHavePredecessor;
+    });
+    // Unlike tree updates, omitted exclusive-scan destinations need identity,
+    // not their old accumulator. Initialize them before the narrowed writes.
+    if (!coversDispatch(ranges))
+      eachHalf([&] {
+        m_encoder->Copy(m_destination, m_currShader->ImmToVariable(identity, type));
+        m_encoder->Push();
+      });
+    eachRange(ranges, [&](const LaneRange &range, auto push) {
+      auto *mask = slice(peerMask, range);
+      m_encoder->Shl(mask, imm(1), slice(laneId, range));
+      push();
+      m_encoder->Add(mask, mask, imm(UINT32_MAX));
+      push();
+      m_encoder->And(mask, slice(partition, range), mask);
+      push();
+      m_encoder->Cmp(EPREDICATE_NE, hasPeer, mask, imm(0));
+      push();
+      selectPeer(true, range, push);
+    });
+    if (!ranges.empty())
+      shuffle(ranges);
+    eachRange(ranges, [&](const LaneRange &range, auto push) {
+      m_encoder->Select(hasPeer, slice(m_destination, range), slice(peerValue, range),
+                        m_currShader->ImmToVariable(identity, type));
+      push();
+    });
+  } else {
+    eachHalf([&] {
+      m_encoder->Copy(m_destination, accumulator);
+      m_encoder->Push();
+    });
+  }
+  if (disableHelperLanes)
+    ResetVMask();
+}
+
 void EmitPass::emitWavePrefix(WavePrefixIntrinsic *I) {
   auto helperLanes = int_cast<int>(cast<ConstantInt>(I->getArgOperand(4))->getSExtValue());
   bool disableHelperLanes = (helperLanes == 2);
@@ -22986,22 +23431,29 @@ void EmitPass::emitWaveClusteredPrefix(GenIntrinsicInst *I) {
   }
 }
 
-void EmitPass::emitWaveAll(llvm::GenIntrinsicInst *inst) {
+void EmitPass::emitWaveAll(llvm::WaveAllIntrinsic *inst) {
   bool disableHelperLanes = int_cast<int>(cast<ConstantInt>(inst->getArgOperand(3))->getSExtValue()) == 2;
   if (disableHelperLanes) {
     ForceDMask();
   }
   m_encoder->SetSubSpanDestination(false);
   CVariable *src = GetSymbol(inst->getOperand(0));
-  CVariable *dst = m_destination;
   const WaveOps op = static_cast<WaveOps>(cast<llvm::ConstantInt>(inst->getOperand(1))->getZExtValue());
   VISA_Type type;
   e_opcode opCode;
   uint64_t identity = 0;
+  GetReductionOp(op, inst->getSrc()->getType()->getScalarType(), identity, opCode, type);
+  Value *predicate = inst->getPredicate();
+  const auto *constantPredicate = dyn_cast<ConstantInt>(predicate);
+  CVariable *flag = constantPredicate && constantPredicate->isOne() ? nullptr : GetSymbol(predicate);
+  CVariable *dst = m_destination;
+  const unsigned elements =
+      inst->getType()->isVectorTy() ? cast<IGCLLVM::FixedVectorType>(inst->getType())->getNumElements() : 1;
+  if (flag)
+    dst = m_currShader->GetNewVariable(elements, type, EALIGN_GRF, true, "partitionReduction");
   if (inst->getOperand(0)->getType()->isVectorTy()) {
     // Joint Reduction optimzation from multiple consecutive independent wave
     // ops, can construct wider reduction tree
-    GetReductionOp(op, cast<VectorType>(inst->getOperand(0)->getType())->getElementType(), identity, opCode, type);
 
     if (m_currShader->m_State.m_dispatchSize == SIMDMode::SIMD32 && m_currShader->m_numberInstance > 1) {
       // Dual SIMD16 mode, use 1 SIMD16 inst per reduction for first layer to
@@ -23026,7 +23478,7 @@ void EmitPass::emitWaveAll(llvm::GenIntrinsicInst *inst) {
         CVariable *reduceSrcAlias = m_currShader->GetNewAlias(
             reduceSrc, type, i * numLanes(m_currShader->m_SIMDSize) * m_encoder->GetCISADataTypeSize(type),
             numLanes(m_currShader->m_SIMDSize), false);
-        ScanReducePrepareSrc(type, identity, false, false, srcAlias, reduceSrcAlias);
+        ScanReducePrepareSrc(type, identity, false, false, srcAlias, reduceSrcAlias, flag);
 
         // Prepare reduceSrcSecondHalf
         CVariable *srcSecondHalfAlias = m_currShader->GetNewAlias(
@@ -23035,7 +23487,7 @@ void EmitPass::emitWaveAll(llvm::GenIntrinsicInst *inst) {
         CVariable *reduceSrcSecondHalfAlias = m_currShader->GetNewAlias(
             reduceSrcSecondHalf, type, i * numLanes(m_currShader->m_SIMDSize) * m_encoder->GetCISADataTypeSize(type),
             numLanes(m_currShader->m_SIMDSize), false);
-        ScanReducePrepareSrc(type, identity, false, true, srcSecondHalfAlias, reduceSrcSecondHalfAlias);
+        ScanReducePrepareSrc(type, identity, false, true, srcSecondHalfAlias, reduceSrcSecondHalfAlias, flag);
 
         // Emit correct operations
         if (!int64EmulationNeeded) {
@@ -23067,7 +23519,7 @@ void EmitPass::emitWaveAll(llvm::GenIntrinsicInst *inst) {
         CVariable *reduceSrcAlias = m_currShader->GetNewAlias(
             reduceSrc, type, i * numLanes(m_currShader->m_SIMDSize) * m_encoder->GetCISADataTypeSize(type),
             numLanes(m_currShader->m_SIMDSize));
-        ScanReducePrepareSrc(type, identity, false, false, srcAlias, reduceSrcAlias);
+        ScanReducePrepareSrc(type, identity, false, false, srcAlias, reduceSrcAlias, flag);
       }
 
       emitReductionTrees(opCode, type, m_currShader->m_State.m_dispatchSize, reduceSrc, dst, 0,
@@ -23075,10 +23527,25 @@ void EmitPass::emitWaveAll(llvm::GenIntrinsicInst *inst) {
     }
   } else {
     // Single WaveAll, emit base reduction tree
-    GetReductionOp(op, inst->getOperand(0)->getType(), identity, opCode, type);
-    emitReductionAll(opCode, identity, type, false, src, dst);
+    emitReductionAll(opCode, identity, type, false, src, dst, flag);
   }
 
+  if (flag) {
+    const unsigned destinationLanes = m_destination->IsUniform() ? 1 : numLanes(m_currShader->m_SIMDSize);
+    const unsigned elementSize = CEncoder::GetCISADataTypeSize(type);
+    for (unsigned element = 0; element < elements; ++element) {
+      CVariable *result = m_currShader->GetNewAlias(dst, type, element * elementSize, 1, true);
+      CVariable *destination =
+          m_currShader->GetNewAlias(m_destination, type, element * destinationLanes * elementSize, destinationLanes);
+      for (unsigned half = 0; half < m_currShader->m_numberInstance; ++half) {
+        m_encoder->SetSecondHalf(half != 0);
+        m_encoder->SetPredicate(flag);
+        m_encoder->Copy(destination, result);
+        m_encoder->Push();
+      }
+    }
+    m_encoder->SetSecondHalf(false);
+  }
   if (disableHelperLanes) {
     ResetVMask();
   }

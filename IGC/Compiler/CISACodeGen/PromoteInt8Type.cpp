@@ -972,6 +972,8 @@ bool PromoteInt8Type::isUnsigned(GenIntrinsicInst *GII) const {
   WaveOps wop = WaveOps::UNDEF;
   if (WavePrefixIntrinsic *WPI = dyn_cast<WavePrefixIntrinsic>(GII)) {
     wop = WPI->getOpKind();
+  } else if (auto *Partitioned = dyn_cast<WavePartitionedIntrinsic>(GII)) {
+    wop = Partitioned->getOpKind();
   } else if (QuadPrefixIntrinsic *QPI = dyn_cast<QuadPrefixIntrinsic>(GII)) {
     wop = QPI->getOpKind();
   }
@@ -1020,6 +1022,7 @@ void PromoteInt8Type::promoteIntrinsic() {
                GII->isGenIntrinsic(GenISAIntrinsic::GenISA_WaveInterleave) ||
                GII->isGenIntrinsic(GenISAIntrinsic::GenISA_WaveClusteredInterleave) ||
                GII->isGenIntrinsic(GenISAIntrinsic::GenISA_WavePrefix) ||
+               GII->isGenIntrinsic(GenISAIntrinsic::GenISA_WavePartitioned) ||
                GII->isGenIntrinsic(GenISAIntrinsic::GenISA_QuadPrefix) ||
                GII->isGenIntrinsic(GenISAIntrinsic::GenISA_WaveClusteredPrefix)) {
       // Those are scan or reduce functions. If the operand type
@@ -1040,10 +1043,10 @@ void PromoteInt8Type::promoteIntrinsic() {
       GenISAIntrinsic::ID gid = GII->getIntrinsicID();
       if (gid == GenISAIntrinsic::GenISA_WaveAll || gid == GenISAIntrinsic::GenISA_WaveClustered ||
           gid == GenISAIntrinsic::GenISA_WaveInterleave || gid == GenISAIntrinsic::GenISA_WaveClusteredInterleave ||
-          gid == GenISAIntrinsic::GenISA_WavePrefix || gid == GenISAIntrinsic::GenISA_QuadPrefix ||
-          gid == GenISAIntrinsic::GenISA_WaveClusteredPrefix || gid == GenISAIntrinsic::GenISA_WaveShuffleIndex ||
-          gid == GenISAIntrinsic::GenISA_WaveBroadcast || gid == GenISAIntrinsic::GenISA_WaveClusteredBroadcast ||
-          gid == GenISAIntrinsic::GenISA_simdShuffleDown) {
+          gid == GenISAIntrinsic::GenISA_WavePrefix || gid == GenISAIntrinsic::GenISA_WavePartitioned ||
+          gid == GenISAIntrinsic::GenISA_QuadPrefix || gid == GenISAIntrinsic::GenISA_WaveClusteredPrefix ||
+          gid == GenISAIntrinsic::GenISA_WaveShuffleIndex || gid == GenISAIntrinsic::GenISA_WaveBroadcast ||
+          gid == GenISAIntrinsic::GenISA_WaveClusteredBroadcast || gid == GenISAIntrinsic::GenISA_simdShuffleDown) {
         //
         // All those intrinsic have prototype like
         //    Ty  <genIntrinsic> (Ty, ......)
@@ -1089,8 +1092,10 @@ void PromoteInt8Type::promoteIntrinsic() {
           iArgs.push_back(GII->getArgOperand(3));
           break;
         }
+        case GenISAIntrinsic::GenISA_WavePartitioned:
         case GenISAIntrinsic::GenISA_WavePrefix:
         case GenISAIntrinsic::GenISA_WaveClusteredInterleave: {
+          // prototype:  Ty <partitioned> (Ty, char, int, char, int)
           // prototype:  Ty <waveprefix> (Ty, char, bool, bool, int)
           // prototype:  Ty <clusteredInterleave> (Ty, char, int, int, int)
           iArgs.push_back(GII->getArgOperand(1));
@@ -1127,8 +1132,10 @@ void PromoteInt8Type::promoteIntrinsic() {
         // replace it with SCHAR version if it is.
         WavePrefixIntrinsic *WPI = dyn_cast<WavePrefixIntrinsic>(GII);
         QuadPrefixIntrinsic *QPI = dyn_cast<QuadPrefixIntrinsic>(GII);
-        if ((WPI && !WPI->isInclusiveScan()) || (QPI && !QPI->isInclusiveScan())) {
-          WaveOps WOps = WPI ? WPI->getOpKind() : QPI->getOpKind();
+        auto *Partitioned = dyn_cast<WavePartitionedIntrinsic>(GII);
+        if ((WPI && !WPI->isInclusiveScan()) || (QPI && !QPI->isInclusiveScan()) ||
+            (Partitioned && Partitioned->getPartitionOp() == WavePartitionOp::ExclusiveScan)) {
+          WaveOps WOps = WPI ? WPI->getOpKind() : QPI ? QPI->getOpKind() : Partitioned->getOpKind();
           switch (WOps) {
           case WaveOps::IMIN: {
             Value *eq = m_builder->CreateICmpEQ(nCall, ConstantInt::get(i16Ty, std::numeric_limits<int16_t>::max()));
