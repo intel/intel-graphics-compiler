@@ -23,7 +23,7 @@ else:
 
 config.name = 'spirv-extension-support-tblgen'
 
-config.test_format = VerboseUnsupportedShTest(False)
+config.test_format = VerboseUnsupportedShTest()
 
 config.suffixes = ['.td']
 

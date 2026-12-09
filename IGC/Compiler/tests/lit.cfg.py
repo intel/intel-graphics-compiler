@@ -29,7 +29,7 @@ else:
 config.name = 'IGC'
 
 # testFormat: The test format to use to interpret tests.
-config.test_format = VerboseUnsupportedShTest(False)
+config.test_format = VerboseUnsupportedShTest()
 
 # suffixes: A list of file extensions to treat as test files.
 config.suffixes = ['.ll']
