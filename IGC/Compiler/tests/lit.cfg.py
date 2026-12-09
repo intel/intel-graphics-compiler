@@ -61,8 +61,13 @@ for ver in range(1, llvm_version + 1):
 
 if not config.regkeys_disabled:
   config.available_features.add('regkeys')
+# TODO: Fix the tests gated on 'opaque-ptr-fix' (their passes crash with opaque pointers and their IR/CHECKs are still
+# typed-pointer style), then deprecate 'opaque-ptr-fix' and the IGC_LIT_OPAQUE_PTR_FIX env var.
 if config.opaque_pointers == '1':
   config.available_features.add('opaque-ptr-fix')
+# Reflects whether IGC itself was built with opaque pointers (IGC_OPTION__API_ENABLE_OPAQUE_POINTERS).
+if config.opaque_pointers_build:
+  config.available_features.add('opaque-pointers')
 
 config.available_features.add('rt_eff64_style')
 
