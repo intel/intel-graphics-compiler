@@ -4311,6 +4311,8 @@ void CEncoder::InitVISABuilderOptions(TARGET_PLATFORM VISAPlatform, bool canAbor
   //  2. Compiler heuristics
   //
   // getXe2SIMD16NumGRF in helper.cpp copies this chain and the vISA_MaxGRFNum cap of InitEncoder, keep them in sync.
+  // checkSIMDCompileCondsForMin16 in OpenCLKernelCodeGen.cpp copies the precedence of the GRF kernel options and the
+  // conditions of the vISA_MaxGRFNum cap.
   //
   if (context->type == ShaderType::OPENCL_SHADER) {
     auto ClContext = static_cast<OpenCLProgramContext *>(context);

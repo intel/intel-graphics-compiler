@@ -2799,8 +2799,31 @@ static bool isPastHighestVRTBudget(llvm::ArrayRef<VRT::ModeEntry> Table, uint32_
   return Pressure > Cutoff;
 }
 
+// Lane count at which the EarlySIMD16DropForXE3Threshold fallback reads the
+// published pressure pair of F: pressureThresholdSIMDLanes where a SIMD32 kernel
+// over the threshold can still use a larger auto GRF mode, otherwise SIMD32.
+// As in CEncoder::InitEncoder, reqd_work_group_size caps the SIMD32 auto GRF
+// selection unless the kernel requests automatic selection itself.
+// XE3 compares the SIMD32 pressure in its own check before the fallback.
+static unsigned getSIMD16DropThresholdLanes(CodeGenContext *pCtx, llvm::Function *F, GenXFunctionGroupAnalysis *FGA,
+                                            bool KernelRequestsAutoGRF) {
+  unsigned Lanes = IGC::pressureThresholdSIMDLanes(pCtx, F, FGA);
+  if (Lanes != numLanes(SIMDMode::SIMD16) || pCtx->platform.GetPlatformFamily() == IGFX_XE3_CORE)
+    return Lanes;
+  auto Modes = pCtx->getAutoGRFVRTTable();
+  if (Modes.empty())
+    return numLanes(SIMDMode::SIMD32);
+  uint32_t MaxNumGRF = static_cast<uint32_t>(Modes.back().first);
+  if (!KernelRequestsAutoGRF) {
+    if (uint32_t WGMaxNumGRF = IGC::getMaxGRFNumForReqdWorkGroupSize(pCtx, F, SIMDMode::SIMD32))
+      MaxNumGRF = std::min(MaxNumGRF, WGMaxNumGRF);
+  }
+  return MaxNumGRF > IGC_GET_FLAG_VALUE(EarlySIMD16DropForXE3Threshold) ? Lanes : numLanes(SIMDMode::SIMD32);
+}
+
 static bool shouldDropToSIMD16(uint32_t ThresholdPressure, uint32_t simd16Pressure, uint32_t simd32Pressure,
-                               SIMDMode simdMode, CodeGenContext *pCtx, MetaDataUtils *pMdUtils, llvm::Function *F) {
+                               SIMDMode simdMode, CodeGenContext *pCtx, MetaDataUtils *pMdUtils, llvm::Function *F,
+                               bool HasFixedGRFMode) {
   if (simdMode != SIMDMode::SIMD32 || !isEntryFunc(pMdUtils, F)) {
     return false;
   }
@@ -2814,7 +2837,9 @@ static bool shouldDropToSIMD16(uint32_t ThresholdPressure, uint32_t simd16Pressu
   if (pCtx->platform.isCoreXE2())
     return simd32Pressure > IGC::getXe2SIMD16DropBudget(pCtx, F);
 
-  if (!autoGRF || pCtx->getNumGRFPerThread(false, F) != 0) {
+  // The checks below rely on the auto GRF selection, which a fixed GRF number or
+  // a GRF mode requested by kernel name turns off.
+  if (!autoGRF || HasFixedGRFMode || pCtx->getNumGRFPerThread(false, F) != 0) {
     return false;
   }
 
@@ -2839,8 +2864,7 @@ static bool shouldDropToSIMD16(uint32_t ThresholdPressure, uint32_t simd16Pressu
       return true;
   }
 
-  // ThresholdPressure is the published pressure at the width the threshold was
-  // tuned at: SIMD16, unless the kernel has a fixed SIMD width.
+  // ThresholdPressure is the published pressure at getSIMD16DropThresholdLanes.
   return ThresholdPressure > threshold;
 }
 
@@ -2954,14 +2978,20 @@ SIMDStatus COpenCLKernel::checkSIMDCompileCondsForMin16(SIMDMode simdMode, EmitP
   }
 
   bool isSupportedCore = pCtx->platform.isCoreXE2() || pCtx->platform.isCoreXE3();
-  if (EP.m_canAbortOnSpill && isSupportedCore && IGC_IS_FLAG_ENABLED(AllowSIMD16DropForXE2Plus)) {
+  // Keep SIMD32 when SIMD16 is disabled, as no other width is left to compile.
+  if (EP.m_canAbortOnSpill && isSupportedCore && IGC_IS_FLAG_ENABLED(AllowSIMD16DropForXE2Plus) &&
+      IGC_IS_FLAG_ENABLED(EnableOCLSIMD16)) {
     uint32_t simd16Pressure = getMaxPressureForSIMD(F, numLanes(SIMDMode::SIMD16));
     uint32_t simd32Pressure = getMaxPressureForSIMD(F, numLanes(SIMDMode::SIMD32));
-    // The last check of shouldDropToSIMD16 compares EarlySIMD16DropForXE3Threshold
-    // with the published pressure pair at the width the threshold was tuned at.
-    uint32_t ThresholdPressure = getMaxPressure(F, IGC::pressureThresholdSIMDLanes(pCtx, &F, m_FGA));
-    bool shouldDrop =
-        shouldDropToSIMD16(ThresholdPressure, simd16Pressure, simd32Pressure, simdMode, pCtx, pMdUtils, &F);
+    // As in CEncoder::InitVISABuilderOptions, a GRF mode requested by kernel name
+    // wins over the num-thread-per-eu 0 annotation, but not over an auto GRF
+    // request through SPV_INTEL_maximum_registers.
+    bool RequestsAutoGRF = m_Context->getRequestedNumGRF(&F) == 0;
+    bool HasFixedGRFMode = !RequestsAutoGRF && (IsRegularGRFRequested() || IsLargeGRFRequested());
+    bool KernelRequestsAutoGRF = RequestsAutoGRF || getAnnotatedNumThreads() == 0;
+    uint32_t ThresholdPressure = getMaxPressure(F, getSIMD16DropThresholdLanes(pCtx, &F, m_FGA, KernelRequestsAutoGRF));
+    bool shouldDrop = shouldDropToSIMD16(ThresholdPressure, simd16Pressure, simd32Pressure, simdMode, pCtx, pMdUtils,
+                                         &F, HasFixedGRFMode);
     if (shouldDrop) {
       pCtx->SetSIMDInfo(SIMD_SKIP_PERF, simdMode, ShaderDispatchMode::NOT_APPLICABLE);
       return SIMDStatus::SIMD_FUNC_FAIL;
