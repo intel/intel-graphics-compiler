@@ -36,6 +36,7 @@ char ResourceLoopAnalysis::ID = 0;
 IGC_INITIALIZE_PASS_BEGIN(ResourceLoopAnalysis, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
 IGC_INITIALIZE_PASS_DEPENDENCY(WIAnalysis)
 IGC_INITIALIZE_PASS_DEPENDENCY(CodeGenContextWrapper)
+IGC_INITIALIZE_PASS_DEPENDENCY(CodeGenPatternMatch)
 IGC_INITIALIZE_PASS_END(ResourceLoopAnalysis, PASS_FLAG, PASS_DESCRIPTION, PASS_CFG_ONLY, PASS_ANALYSIS)
 #undef PASS_FLAG
 #undef PASS_DESCRIPTION
@@ -84,7 +85,10 @@ static bool canReorderWithRead(const Instruction *Inst) {
 }
 
 // An instruction that is not part of a send ends the resource loop that is being built. Shared by
-// ResourceLoopAnalysis and ResourceLoopDecodeSink, so that the sink never builds a run the analysis would split.
+// ResourceLoopAnalysis and ResourceLoopDecodeSink, so that the sink never builds a run the analysis would split. The
+// subspan rule of ResourceLoopAnalysis is the exception: it needs CodeGenPatternMatch, which is not available when the
+// sink runs. The sink may therefore build a run that the analysis splits at a subspan send; that only costs the code
+// motion of the sink, it does not affect correctness.
 static bool endsResourceLoop(const Instruction *Inst, WIAnalysis *WI) {
   // avoid uniform in ballot loop, and avoid flag modification
   return isResourceLoopBarrier(Inst) || WI->isUniform(Inst) || Inst->getType()->getScalarType()->isIntegerTy(1);
@@ -222,6 +226,7 @@ static unsigned getMaxResourceLoopResultBytes() { return IGC_GET_FLAG_VALUE(MaxF
 bool ResourceLoopAnalysis::runOnFunction(Function &F) {
   auto WI = &(getAnalysis<WIAnalysis>());
   CTX = getAnalysis<CodeGenContextWrapper>().getCodeGenContext();
+  auto *Pattern = &getAnalysis<CodeGenPatternMatch>();
   LoopMap.clear();
   MergedInstsMap.clear();
 
@@ -366,6 +371,12 @@ bool ResourceLoopAnalysis::runOnFunction(Function &F) {
             if (prospectiveSendCount > 2 && ResultBytes > getMaxResourceLoopResultBytes())
               LoopEnd = true;
           }
+          // The flag of a loop is computed with the mask of its first send. A send of a subspan (NoMask, VMASK
+          // predicated) joining a loop that starts with a masked send would miss the lanes that VMASK enables and the
+          // execution mask does not. The other way round is fine: a loop that starts with a subspan send has a
+          // NoMask flag.
+          if (!LoopEnd && Pattern->IsSubspanDestination(I) && !Pattern->IsSubspanDestination(currentLoopStart))
+            LoopEnd = true;
           // the sink split a run here
           if (!LoopEnd && prevMemIter->getMetadata(ResourceLoopRunEndMD))
             LoopEnd = true;

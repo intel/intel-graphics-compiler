@@ -2033,6 +2033,26 @@ void CodeGenPatternMatch::MarkAsSource(llvm::Value *v, bool isSampleDerivative) 
   }
 }
 
+bool CodeGenPatternMatch::IsSubspanDestination(Instruction *Inst) {
+  if (!IsSubspanUse(Inst))
+    return false;
+  // NoMask is not allowed for some loads
+  if (auto *LI = dyn_cast<LoadInst>(Inst)) {
+    if (IGC_IS_FLAG_DISABLED(UseVMaskPredicateForLoads)) {
+      BufferType BufType = DecodeBufferType(LI->getPointerAddressSpace());
+      bool NoMaskAllowed =
+          LI->getPointerAddressSpace() != ADDRESS_SPACE_PRIVATE &&
+          LI->getPointerAddressSpace() != ADDRESS_SPACE_GLOBAL &&
+          LI->getPointerAddressSpace() != ADDRESS_SPACE_CONSTANT &&
+          !(BufType == CONSTANT_BUFFER && m_ctx->getModuleMetaData()->compOpt.WaDisableSubspanUseNoMaskForCB);
+      if (!NoMaskAllowed)
+        return false;
+    }
+  }
+  return !IsSourceOfSample(Inst) || m_ctx->getModule()->getNamedMetadata(NAMED_METADATA_COARSE_PHASE) != nullptr ||
+         !NeedVMask() || IsSourceOfSampleUnderCF(Inst);
+}
+
 bool CodeGenPatternMatch::IsSubspanUse(llvm::Value *v) { return m_subSpanUse.find(v) != m_subSpanUse.end(); }
 
 bool CodeGenPatternMatch::IsSourceOfSample(llvm::Value *v) { return m_sampleSource.find(v) != m_sampleSource.end(); }

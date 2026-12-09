@@ -256,31 +256,6 @@ static bool DefReachUseWithinLevel(llvm::Value *def, const llvm::Instruction *us
   return false;
 }
 
-bool EmitPass::IsNoMaskAllowed(Instruction *inst) {
-  if (auto *I = dyn_cast<LoadInst>(inst)) {
-    if (IGC_IS_FLAG_ENABLED(UseVMaskPredicateForLoads))
-      return true;
-
-    BufferType bufType = DecodeBufferType(I->getPointerAddressSpace());
-    return I->getPointerAddressSpace() != ADDRESS_SPACE_PRIVATE &&
-           I->getPointerAddressSpace() != ADDRESS_SPACE_GLOBAL &&
-           I->getPointerAddressSpace() != ADDRESS_SPACE_CONSTANT &&
-           !(bufType == CONSTANT_BUFFER &&
-             m_currShader->GetContext()->getModuleMetaData()->compOpt.WaDisableSubspanUseNoMaskForCB);
-  }
-
-  return true;
-}
-
-bool EmitPass::IsSubspanDestination(Instruction *inst) {
-  return m_pattern->IsSubspanUse(inst) && IsNoMaskAllowed(inst) &&
-         (!m_pattern->IsSourceOfSample(inst) ||
-          (m_pattern->IsSourceOfSample(inst) &&
-           m_pCtx->getModule()->getNamedMetadata(NAMED_METADATA_COARSE_PHASE) != nullptr) ||
-          (m_pattern->IsSourceOfSample(inst) && !m_pattern->NeedVMask()) ||
-          (m_pattern->IsSourceOfSample(inst) && m_pattern->NeedVMask() && m_pattern->IsSourceOfSampleUnderCF(inst)));
-}
-
 uint EmitPass::DecideInstanceAndSlice(const llvm::BasicBlock &blk, SDAG &sdag, bool &slicing) {
   m_encoder->SetSubSpanDestination(false);
   uint numInstance = m_currShader->m_numberInstance;
@@ -302,7 +277,7 @@ uint EmitPass::DecideInstanceAndSlice(const llvm::BasicBlock &blk, SDAG &sdag, b
     m_destination = GetSymbol(sdag.m_root);
     numInstance = m_destination->GetNumberInstance();
 
-    if (IsSubspanDestination(sdag.m_root)) {
+    if (m_pattern->IsSubspanDestination(sdag.m_root)) {
       m_encoder->SetSubSpanDestination(true);
     }
 
@@ -10833,7 +10808,7 @@ void EmitPass::EmitInitializePHI(llvm::PHINode *phi) {
       m_deSSA->getAllCoalescedValues(phi, coalescedValues);
       for (auto val : coalescedValues) {
         if (val != phi && (isa<PHINode>(val) && m_pattern->IsSourceOfSample(val)) ||
-            (isa<Instruction>(val) && IsSubspanDestination(cast<Instruction>(val)))) {
+            (isa<Instruction>(val) && m_pattern->IsSubspanDestination(cast<Instruction>(val)))) {
           return;
         }
       }

@@ -8,6 +8,7 @@ SPDX-License-Identifier: MIT
 
 #pragma once
 #include "Compiler/CISACodeGen/WIAnalysis.hpp"
+#include "Compiler/CISACodeGen/PatternMatchPass.hpp"
 #include "Compiler/CISACodeGen/CVariable.hpp"
 #include "Compiler/CodeGenContextWrapper.hpp"
 
@@ -46,6 +47,7 @@ public:
     AU.setPreservesAll();
     AU.addRequired<WIAnalysis>();
     AU.addRequired<CodeGenContextWrapper>();
+    AU.addRequired<CodeGenPatternMatch>();
   }
 
   void SaveStateLoopStart(ResourceDescriptor res, SamplerDescriptor samp, CVariable *f, unsigned l) {

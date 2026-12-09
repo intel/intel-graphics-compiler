@@ -270,6 +270,11 @@ public:
   void HandleSubspanUse(llvm::Value *v, bool isSampleSource);
   void HandleSampleDerivative(llvm::GenIntrinsicInst &I);
   bool IsSubspanUse(llvm::Value *v);
+  // Whether the value of Inst is computed for the whole subspan (quad), which makes the emitted send NoMask and
+  // predicated with VMASK. ResourceLoopAnalysis needs it too: the flag of a resource loop is computed with the mask of
+  // the first send of the loop, so a subspan send that joins a loop of masked sends would miss the lanes that VMASK
+  // enables but the execution mask does not.
+  bool IsSubspanDestination(llvm::Instruction *Inst);
   bool IsSourceOfSample(llvm::Value *v);
   bool IsSourceOfSampleUnderCF(llvm::Value *v);
   bool IsPHISourceOfSampleUnderCF(llvm::Value *v);
