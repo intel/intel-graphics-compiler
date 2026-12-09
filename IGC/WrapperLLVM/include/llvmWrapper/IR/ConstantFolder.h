@@ -296,10 +296,17 @@ public:
     return m_baseConstantFolder.CreateCast(Op, C, DestTy);
   }
 #else
+#if LLVM_VERSION_MAJOR >= 24
+  inline llvm::Value *FoldGEP(const llvm::DataLayout &DL, llvm::Type *Ty, llvm::Value *Ptr,
+                              llvm::ArrayRef<llvm::Value *> IdxList, llvm::GEPNoWrapFlags NW) const override {
+    return m_baseConstantFolder.FoldGEP(DL, Ty, Ptr, IdxList, NW);
+  }
+#else
   inline llvm::Value *FoldGEP(llvm::Type *Ty, llvm::Value *Ptr, llvm::ArrayRef<llvm::Value *> IdxList,
                               llvm::GEPNoWrapFlags NW) const override {
     return m_baseConstantFolder.FoldGEP(Ty, Ptr, IdxList, NW);
   }
+#endif
   inline llvm::Value *FoldCast(llvm::Instruction::CastOps Op, llvm::Value *V, llvm::Type *DestTy) const override {
     return m_baseConstantFolder.FoldCast(Op, V, DestTy);
   }
@@ -314,6 +321,16 @@ public:
   inline llvm::Value *FoldBinaryIntrinsic(llvm::Intrinsic::ID ID, llvm::Value *LHS, llvm::Value *RHS, llvm::Type *Ty,
                                           llvm::Instruction *FMFSource = nullptr) const override {
     return m_baseConstantFolder.FoldBinaryIntrinsic(ID, LHS, RHS, Ty, FMFSource);
+  }
+#endif
+
+#if LLVM_VERSION_MAJOR >= 24
+  inline llvm::Value *FoldBitInsert(llvm::Value *Base, llvm::Value *Val, llvm::Value *Offset) const override {
+    return m_baseConstantFolder.FoldBitInsert(Base, Val, Offset);
+  }
+
+  inline llvm::Value *FoldBitExtract(llvm::Type *Ty, llvm::Value *Src, llvm::Value *Offset) const override {
+    return m_baseConstantFolder.FoldBitExtract(Ty, Src, Offset);
   }
 #endif
 

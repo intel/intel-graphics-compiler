@@ -13,6 +13,7 @@ SPDX-License-Identifier: MIT
 #include "llvm/Analysis/GlobalsModRef.h"
 #include "llvm/Analysis/MemorySSAUpdater.h"
 #include "llvm/Analysis/PostDominators.h"
+#include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/Transforms/Scalar.h"
 
 #include "common/LLVMWarningsPop.hpp"

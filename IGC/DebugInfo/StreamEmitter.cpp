@@ -61,11 +61,14 @@ namespace IGC {
 
 class VISAMCAsmInfo : public MCAsmInfoELF {
 public:
-  VISAMCAsmInfo(unsigned int pointerSize, const MCTargetOptions *Options = nullptr)
-#if LLVM_VERSION_MAJOR >= 23
-      : MCAsmInfoELF(*Options){
+#if LLVM_VERSION_MAJOR >= 24
+  VISAMCAsmInfo(unsigned int pointerSize, const Triple &TT, const MCTargetOptions &Options)
+      : MCAsmInfoELF(TT, Options) {
+#elif LLVM_VERSION_MAJOR >= 23
+  VISAMCAsmInfo(unsigned int pointerSize, const MCTargetOptions &Options)
+      : MCAsmInfoELF(Options){
 #else
-      : MCAsmInfoELF() {
+  VISAMCAsmInfo(unsigned int pointerSize) : MCAsmInfoELF() {
 #endif
     DwarfUsesRelocationsAcrossSections = true;
     CodePointerSize = pointerSize;
@@ -240,12 +243,24 @@ StreamEmitter::StreamEmitter(raw_pwrite_stream &outStream, const std::string &da
 #if LLVM_VERSION_MAJOR >= 23
   m_pTargetOptions = new MCTargetOptions();
   m_pRegInfo = new MCRegisterInfo();
+#if LLVM_VERSION_MAJOR >= 24
+  m_pSubtargetInfo = new MCSubtargetInfo(triple, "", "", "", "", ArrayRef<SubtargetFeatureKV>(),
+                                         ArrayRef<SubtargetSubTypeKV>(), ArrayRef<SubtargetSubTypeAliasKV>(), nullptr,
+                                         nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+#else
   m_pSubtargetInfo =
       new MCSubtargetInfo(triple, "", "", "", "", ArrayRef<SubtargetFeatureKV>(), ArrayRef<SubtargetSubTypeKV>(),
                           nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
 #endif
+#endif
 
-  m_pAsmInfo = new VISAMCAsmInfo(GetPointerSize(), m_pTargetOptions);
+#if LLVM_VERSION_MAJOR >= 24
+  m_pAsmInfo = new VISAMCAsmInfo(GetPointerSize(), triple, *m_pTargetOptions);
+#elif LLVM_VERSION_MAJOR >= 23
+  m_pAsmInfo = new VISAMCAsmInfo(GetPointerSize(), *m_pTargetOptions);
+#else
+  m_pAsmInfo = new VISAMCAsmInfo(GetPointerSize());
+#endif
 
   // Create new MC context
   m_pContext = IGCLLVM::CreateMCContext(triple, (const llvm::MCAsmInfo *)m_pAsmInfo, m_pRegInfo, m_pSubtargetInfo,

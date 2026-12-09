@@ -285,7 +285,13 @@ inline bool isInsertSubvectorMask(llvm::ShuffleVectorInst *SVI, int &NumSubElts,
 
 inline bool isFreezeInst(llvm::Instruction *I) { return llvm::isa<llvm::FreezeInst>(I); }
 
-inline bool isDebugOrPseudoInst(const llvm::Instruction &I) { return I.isDebugOrPseudoInst(); }
+inline bool isDebugOrPseudoInst(const llvm::Instruction &I) {
+#if LLVM_VERSION_MAJOR >= 24
+  return llvm::isa<llvm::PseudoProbeInst>(&I);
+#else
+  return I.isDebugOrPseudoInst();
+#endif
+}
 
 inline bool comesBefore(llvm::Instruction *A, llvm::Instruction *B) { return A->comesBefore(B); }
 

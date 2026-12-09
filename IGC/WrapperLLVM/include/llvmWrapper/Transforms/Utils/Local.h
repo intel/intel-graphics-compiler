@@ -12,6 +12,9 @@ SPDX-License-Identifier: MIT
 #include "common/LLVMWarningsPush.hpp"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/Transforms/Utils/Local.h"
+#if LLVM_VERSION_MAJOR >= 24
+#include "llvm/Transforms/Utils/MetadataUtils.h"
+#endif
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/ValueHandle.h"
 #include "common/LLVMWarningsPop.hpp"

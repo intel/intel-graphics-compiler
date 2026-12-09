@@ -29,6 +29,14 @@ inline auto findDbgDeclareUses(llvm::Value *V) {
   return llvm::FindDbgDeclareUses(V);
 #endif
 }
+
+template <typename T> T dynCastIfPresent(llvm::DISubrange::BoundType Bound) {
+#if LLVM_VERSION_MAJOR >= 16
+  return llvm::dyn_cast_if_present<T>(Bound);
+#else
+  return Bound.dyn_cast<T>();
+#endif
+}
 } // namespace IGCLLVM
 
 #endif

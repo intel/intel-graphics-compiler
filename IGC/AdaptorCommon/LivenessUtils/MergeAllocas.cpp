@@ -36,6 +36,7 @@ SPDX-License-Identifier: MIT
 #include "llvmWrapper/IR/IRBuilder.h"
 #include "llvmWrapper/IR/Instructions.h"
 
+#include <list>
 #include <optional>
 
 using namespace llvm;

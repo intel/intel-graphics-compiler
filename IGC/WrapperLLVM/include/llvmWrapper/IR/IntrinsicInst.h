@@ -139,8 +139,11 @@ inline void setKillLocation(llvm::DbgVariableIntrinsic *DbgInst) {
 
 #if LLVM_VERSION_MAJOR <= 15
   DbgInst->setUndef();
-#else // LLVM_VERSION_MAJOR >= 16
+#elif LLVM_VERSION_MAJOR <= 23
   DbgInst->setKillLocation();
+#else
+  (void)DbgInst;
+  IGC_ASSERT_UNREACHABLE();
 #endif
 }
 

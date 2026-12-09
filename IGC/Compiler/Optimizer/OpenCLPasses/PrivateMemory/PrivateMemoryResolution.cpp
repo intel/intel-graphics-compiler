@@ -1709,7 +1709,7 @@ bool PrivateMemoryResolution::resolveAllocaInstructions(bool privateOnStack, boo
   // Save the insert point to ensure appropriate sequence of instructions after getImplicitArgValue(),
   // because getImplicitArgValue() can move instructions, and it means that the insert point will be moved too.
   Instruction *pointInstr = &*entryBuilder.GetInsertPoint();
-  if (pointInstr->isDebugOrPseudoInst())
+  if (IGCLLVM::isDebugOrPseudoInst(*pointInstr))
     pointInstr = IGCLLVM::getNextNonDebugInstruction(pointInstr);
   if (GenIntrinsicInst *inst = dyn_cast_or_null<GenIntrinsicInst>(pointInstr)) {
     if (inst->getIntrinsicID() == GenISAIntrinsic::GenISA_getR0 ||

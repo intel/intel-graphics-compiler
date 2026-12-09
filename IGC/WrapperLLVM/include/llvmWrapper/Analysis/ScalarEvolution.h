@@ -19,7 +19,12 @@ SPDX-License-Identifier: MIT
 namespace IGCLLVM {
 
 inline const llvm::SCEV *getAddExpr(llvm::ScalarEvolution &SE, llvm::SmallVectorImpl<const llvm::SCEV *> &Ops,
-                                    llvm::SCEV::NoWrapFlags Flags = llvm::SCEV::FlagAnyWrap, unsigned Depth = 0) {
+#if LLVM_VERSION_MAJOR >= 24
+                                    llvm::SCEVFlags Flags = llvm::SCEVFlags::FlagNone,
+#else
+                                    llvm::SCEV::NoWrapFlags Flags = llvm::SCEV::FlagAnyWrap,
+#endif
+                                    unsigned Depth = 0) {
 #if LLVM_VERSION_MAJOR >= 23
   llvm::SmallVector<llvm::SCEVUse> UseOps(Ops.begin(), Ops.end());
   return SE.getAddExpr(UseOps, Flags, Depth);
@@ -29,7 +34,12 @@ inline const llvm::SCEV *getAddExpr(llvm::ScalarEvolution &SE, llvm::SmallVector
 }
 
 inline const llvm::SCEV *getMulExpr(llvm::ScalarEvolution &SE, llvm::SmallVectorImpl<const llvm::SCEV *> &Ops,
-                                    llvm::SCEV::NoWrapFlags Flags = llvm::SCEV::FlagAnyWrap, unsigned Depth = 0) {
+#if LLVM_VERSION_MAJOR >= 24
+                                    llvm::SCEVFlags Flags = llvm::SCEVFlags::FlagNone,
+#else
+                                    llvm::SCEV::NoWrapFlags Flags = llvm::SCEV::FlagAnyWrap,
+#endif
+                                    unsigned Depth = 0) {
 #if LLVM_VERSION_MAJOR >= 23
   llvm::SmallVector<llvm::SCEVUse> UseOps(Ops.begin(), Ops.end());
   return SE.getMulExpr(UseOps, Flags, Depth);

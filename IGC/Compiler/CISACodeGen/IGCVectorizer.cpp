@@ -15,6 +15,7 @@ SPDX-License-Identifier: MIT
 #include <algorithm>
 #include "llvmWrapper/IR/Instructions.h"
 #include "llvmWrapper/IR/Intrinsics.h"
+#include "llvmWrapper/Transforms/Utils/Local.h"
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/Support/Regex.h>
 #include <llvm/Transforms/Utils/Local.h>

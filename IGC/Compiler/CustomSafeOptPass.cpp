@@ -7790,7 +7790,7 @@ void InsertBranchOpt::atomicSplitOpt(Function &F, int mode) {
 // This function is used to determine if an instruction can be safely cloned
 // and re-inserted elsewhere without changing program semantics.
 static bool isRematerializable(const Instruction *I) {
-  if (isa<PHINode, AllocaInst, StoreInst>(I) || I->isTerminator() || I->isEHPad() || I->isDebugOrPseudoInst())
+  if (isa<PHINode, AllocaInst, StoreInst>(I) || I->isTerminator() || I->isEHPad() || IGCLLVM::isDebugOrPseudoInst(*I))
     return false;
 
   if (isa<LoadInst>(I)) {

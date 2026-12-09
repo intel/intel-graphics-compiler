@@ -101,7 +101,7 @@ PressurePair IGCLivenessAnalysisBase::addOperandsToSet(llvm::Instruction *Inst, 
     return {};
 
   // do not process debug instructions and lifetimehints in any way
-  if (Inst->isDebugOrPseudoInst() || Inst->isLifetimeStartOrEnd())
+  if (IGCLLVM::isDebugOrPseudoInst(*Inst) || Inst->isLifetimeStartOrEnd())
     return {};
 
   PressurePair ResultSizeInBytes = {};
@@ -130,7 +130,7 @@ PressurePair IGCLivenessAnalysisBase::addOperandsToSet(llvm::Instruction *Inst, 
 void IGCLivenessAnalysisBase::addNonLocalOperandsToSet(llvm::Instruction *Inst, ValueSet &Set) {
 
   // do not process debug instructions and lifetimehints in any way
-  if (Inst->isDebugOrPseudoInst() || Inst->isLifetimeStartOrEnd())
+  if (IGCLLVM::isDebugOrPseudoInst(*Inst) || Inst->isLifetimeStartOrEnd())
     return;
 
   for (auto &Op : Inst->operands()) {

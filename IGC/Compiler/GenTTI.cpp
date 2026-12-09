@@ -716,7 +716,7 @@ void GenIntrinsicsTTIImpl::getUnrollingPreferences(Loop *L, ScalarEvolution &SE,
 
   auto hasCall = [](BasicBlock *BB) {
     for (auto BI = BB->begin(), BE = BB->end(); BI != BE; ++BI)
-      if (isa<CallInst>(&*BI) && !BI->isDebugOrPseudoInst())
+      if (isa<CallInst>(&*BI) && !IGCLLVM::isDebugOrPseudoInst(*BI))
         return true;
     return false;
   };

@@ -11,6 +11,7 @@ SPDX-License-Identifier: MIT
 #include "llvm/Transforms/Scalar/SCCP.h"
 #include "llvm/Analysis/DomTreeUpdater.h"
 #include "llvm/Analysis/GlobalsModRef.h"
+#include "llvm/Analysis/TargetLibraryInfo.h"
 
 #include "common/LLVMWarningsPop.hpp"
 

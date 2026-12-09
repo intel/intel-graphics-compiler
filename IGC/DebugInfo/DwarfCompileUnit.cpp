@@ -1708,15 +1708,15 @@ void CompileUnit::constructSubrangeDIE(DIE &Buffer, DISubrange *SR, DIE *IndexTy
   int64_t DefaultLowerBound = getDefaultLowerBound();
 
   auto AddBoundTypeEntry = [&](dwarf::Attribute Attr, DISubrange::BoundType Bound) {
-    if (auto *BV = Bound.dyn_cast<DIVariable *>()) {
+    if (auto *BV = IGCLLVM::dynCastIfPresent<DIVariable *>(Bound)) {
       if (auto *VarDIE = getDIE(BV))
         addDIEEntry(DW_Subrange, Attr, VarDIE);
-    } else if (auto *BE = Bound.dyn_cast<DIExpression *>()) {
+    } else if (auto *BE = IGCLLVM::dynCastIfPresent<DIExpression *>(Bound)) {
       DIEBlock *Loc = new (DIEValueAllocator) DIEBlock;
       IGC::DIEDwarfExpression DwarfExpr(*Asm, getCU(), *Loc);
       DwarfExpr.addExpression(BE);
       addBlock(DW_Subrange, Attr, DwarfExpr.finalize());
-    } else if (auto *BI = Bound.dyn_cast<ConstantInt *>()) {
+    } else if (auto *BI = IGCLLVM::dynCastIfPresent<ConstantInt *>(Bound)) {
       if (Attr == dwarf::DW_AT_count) {
         if (BI->getSExtValue() != -1)
           addUInt(DW_Subrange, Attr, std::nullopt, BI->getSExtValue());

@@ -12,6 +12,7 @@ SPDX-License-Identifier: MIT
 #include "llvm/Transforms/Scalar/CallSiteSplitting.h"
 #include "llvm/Analysis/GlobalsModRef.h"
 #include "llvm/Analysis/PostDominators.h"
+#include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/Analysis/TargetTransformInfo.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/PassManager.h"
