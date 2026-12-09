@@ -14,7 +14,7 @@ INLINE float __attribute__((overloadable)) __spirv_ocl_mad(float a, float b, flo
   if (BIF_FLAG_CTRL_GET(MadEnable)) {
     return a * b + c;
   } else {
-    return __spirv_ocl_fma(a, b, c);
+    return __builtin_fmaf(a, b, c);
   }
 }
 
@@ -35,7 +35,7 @@ INLINE double __attribute__((overloadable)) __spirv_ocl_mad(double a, double b, 
   if (BIF_FLAG_CTRL_GET(MadEnable)) {
     return a * b + c;
   } else {
-    return __spirv_ocl_fma(a, b, c);
+    return __builtin_fma(a, b, c);
   }
 }
 
