@@ -14788,6 +14788,105 @@ void EmitPass::ReductionClusteredExpandHelper(e_opcode op, VISA_Type type, SIMDM
   }
 }
 
+// Returns true for the Xe3P integer cases handled by emitReductionClusteredInPlace().
+bool EmitPass::canEmitReductionClusteredInPlace(e_opcode op, VISA_Type type, uint clusterSize) {
+  if (!m_currShader->m_Platform->isCoreChildOf(IGFX_XE3P_CORE) || m_currShader->m_numberInstance != 1 ||
+      getGRFSize() != 64) {
+    return false;
+  }
+  if (!CEncoder::IsIntegerType(type) || ScanReduceIsInt64EmulationNeeded(op, type)) {
+    return false;
+  }
+  const uint typeSize = CEncoder::GetCISADataTypeSize(type);
+  return typeSize >= 2 && clusterSize >= 2 && clusterSize <= 16;
+}
+
+// Clustered reduction specialized for Xe3P, see canEmitReductionClusteredInPlace().
+// src must be prepared by ScanReducePrepareSrc() and is modified.
+void EmitPass::emitReductionClusteredInPlace(e_opcode op, VISA_Type type, uint clusterSize, CVariable *src,
+                                             CVariable *dst) {
+  IGC_ASSERT(isPowerOf2_32(clusterSize));
+  const uint lanes = numLanes(m_currShader->m_SIMDSize);
+  IGC_ASSERT(clusterSize < lanes);
+  const uint typeSize = CEncoder::GetCISADataTypeSize(type);
+  // An operand must not span more than 2 GRFs, so a step that covers 4 GRFs (64-bit types in SIMD32) is emitted
+  // as 2 instructions, see emitParts.
+  const uint grfSize = m_currShader->getGRFSize();
+  IGC_ASSERT(lanes * typeSize <= 4 * grfSize);
+  const bool splitStep = lanes * typeSize > 2 * grfSize;
+  const uint instsPerStep = splitStep ? 2 : 1;
+  IGC_ASSERT(lanes / instsPerStep >= clusterSize);
+
+  // Emits one reduction step:  d<dstStride> = src.src0SubReg<src0Region> op src.src1SubReg<src1Region>
+  // execLanes is the total number of lanes of the step.
+  // An operand must not span more than 2 GRFs. If it would, the step is emitted as 2 instructions: the first one
+  // works on lanes 0-15 (first 2 GRFs of src and d), the second one on lanes 16-31 (next 2 GRFs). Both use the
+  // same subregisters, counted from the start of their own GRFs.
+  // Example, i64 SIMD32, layer 1:
+  //   add (M1_NM, 8) A(0,0)<2> A(0,1)<2;1,0> A(0,0)<2;1,0>
+  //   add (M5_NM, 8) A(2,0)<2> A(2,1)<2;1,0> A(2,0)<2;1,0>
+  auto emitParts = [&](CVariable *d, uint execLanes, uint dstStride, uint src0SubReg, const uint(&src0Region)[3],
+                       uint src1SubReg, const uint(&src1Region)[3]) {
+    for (uint i = 0; i < instsPerStep; ++i) {
+      m_encoder->SetSimdSize(lanesToSIMDMode(execLanes / instsPerStep));
+      m_encoder->SetNoMask();
+      m_encoder->SetMask(i == 1 ? EMASK_H2 : EMASK_H1);
+      m_encoder->SetSrcRegion(0, src0Region[0], src0Region[1], src0Region[2]);
+      m_encoder->SetSrcSubVar(0, i * 2);
+      m_encoder->SetSrcSubReg(0, src0SubReg);
+      m_encoder->SetSrcRegion(1, src1Region[0], src1Region[1], src1Region[2]);
+      m_encoder->SetSrcSubVar(1, i * 2);
+      m_encoder->SetSrcSubReg(1, src1SubReg);
+      m_encoder->SetDstSubVar(i * 2);
+      m_encoder->SetDstRegion(dstStride);
+      m_encoder->GenericAlu(op, d, src, src);
+      m_encoder->Push();
+    }
+  };
+
+  // Xe3P region rules for integer ops (otherwise needs a mov):
+  //  - src1 must be aligned with dst (same subregister and stride) or be scalar.
+  //  - src0 may be misaligned. Exception: for mul, src0 must also be aligned with dst, or be in the same qword
+  //    as a qword-aligned dst.
+  // So each step writes its result to the first lane of each group and reads src1 from the same lanes. src0
+  // reads the first lane of the second half of each group:
+  //   add (N/2) A.0<2> = A.1<2;1,0> + A.0<2;1,0>     // groups of 2: lanes 0, 2, 4, ...
+  //   add (N/4) A.0<4> = A.2<4;1,0> + A.0<4;1,0>     // groups of 4: lanes 0, 4, 8, ...
+  // Dst stride is at most 4, so at most two layers are in place.
+  // For mul, only the first layer on 32-bit types meets the src0 rule (dst stride is one qword and src0 is in the
+  // same qword as dst). In the second layer src0 is in the next qword, and in the last step dst is packed, so it is
+  // not qword-aligned. In both cases the finalizer adds a mov for src0. This still needs fewer instructions than the
+  // generic sequence.
+  const uint numLayers = std::min(Log2_32(clusterSize) - 1, 2u);
+  for (uint k = 1; k <= numLayers; ++k) {
+    const uint stride = 1u << k;
+    const uint region[3] = {stride, 1, 0};
+    emitParts(src, lanes / stride, stride, stride / 2, region, 0, region);
+  }
+
+  if (clusterSize <= 8) {
+    // Last step - reduce two values (lanes 0 and c/2) and broadcast the result in one instruction:
+    //   add (N) B.0<1> = A.(c/2)<c;c,0> + A.0<c;c,0>
+    const uint region[3] = {clusterSize, clusterSize, 0};
+    emitParts(dst, lanes, 1, clusterSize / 2, region, 0, region);
+    return;
+  }
+
+  IGC_ASSERT(clusterSize == 16);
+  // Cluster size 16: there are four values per cluster, at lanes 0, 4, 8 and 12. Dst stride 8 is not allowed, so
+  // reduce them to two values per cluster and write each pair next to each other at the start of src.
+  // 16-bit values are written with stride 2 (dword aligned). A packed word dst needs more movs.
+  //   add (N/8) A.0<1> = A.4<8;1,0> + A.0<8;1,0>
+  const uint packedStride = typeSize == 2 ? 2 : 1;
+  const uint region[3] = {8, 1, 0};
+  emitParts(src, lanes / 8, packedStride, 4, region, 0, region);
+
+  // Last step - reduce the two values of each pair and broadcast the result in one instruction:
+  //   add (N)   B.0<1> = A.1<2;16,0> + A.0<2;16,0>
+  const uint packedRegion[3] = {2 * packedStride, clusterSize, 0};
+  emitParts(dst, lanes, 1, packedStride, packedRegion, 0, packedRegion);
+}
+
 void EmitPass::emitReductionTree(e_opcode op, VISA_Type type, CVariable *src, CVariable *dst) {
   const bool isInt64Mul = ScanReduceIsInt64Mul(op, type);
   const bool int64EmulationNeeded = ScanReduceIsInt64EmulationNeeded(op, type);
@@ -15014,16 +15113,21 @@ void EmitPass::emitReductionClustered(const e_opcode op, const uint64_t identity
 
         CVariable *temp = ScanReducePrepareSrc(tmpType, tmpIdentityValue, negate, secondHalf, tmpSrc, nullptr);
 
-        SIMDMode simd = secondHalf ? SIMDMode::SIMD16 : m_currShader->m_SIMDSize;
+        if (canEmitReductionClusteredInPlace(op, tmpType, clusterSize)) {
+          IGC_ASSERT(!secondHalf);
+          emitReductionClusteredInPlace(op, tmpType, clusterSize, temp, tmpDst);
+        } else {
+          SIMDMode simd = secondHalf ? SIMDMode::SIMD16 : m_currShader->m_SIMDSize;
 
-        // Reduce with op: SIMDN -> SIMD2; that is, N/2 value pairs -> 1 value
-        // pair
-        for (uint32_t reducedClusterSize = clusterSize; reducedClusterSize > 2; reducedClusterSize /= 2) {
-          simd = lanesToSIMDMode(numLanes(simd) / 2);
-          ReductionClusteredReduceHelper(op, tmpType, simd, secondHalf, temp, temp);
+          // Reduce with op: SIMDN -> SIMD2; that is, N/2 value pairs -> 1 value
+          // pair
+          for (uint32_t reducedClusterSize = clusterSize; reducedClusterSize > 2; reducedClusterSize /= 2) {
+            simd = lanesToSIMDMode(numLanes(simd) / 2);
+            ReductionClusteredReduceHelper(op, tmpType, simd, secondHalf, temp, temp);
+          }
+
+          ReductionClusteredExpandHelper(op, tmpType, m_currShader->m_SIMDSize, clusterSize, secondHalf, temp, tmpDst);
         }
-
-        ReductionClusteredExpandHelper(op, tmpType, m_currShader->m_SIMDSize, clusterSize, secondHalf, temp, tmpDst);
 
         if (type == VISA_Type::ISA_TYPE_B || type == VISA_Type::ISA_TYPE_UB) {
           m_encoder->SetSecondHalf(secondHalf);

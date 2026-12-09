@@ -354,6 +354,8 @@ public:
                                             CVariable *dst);
   void ReductionClusteredExpandHelper(e_opcode op, VISA_Type type, SIMDMode simd, const uint clusterSize,
                                       bool secondHalf, CVariable *src, CVariable *dst);
+  bool canEmitReductionClusteredInPlace(e_opcode op, VISA_Type type, uint clusterSize);
+  void emitReductionClusteredInPlace(e_opcode op, VISA_Type type, uint clusterSize, CVariable *src, CVariable *dst);
   /// reduction and prefix/postfix emitters
   void emitReductionAll(e_opcode op, uint64_t identityValue, VISA_Type type, bool negate, CVariable *src,
                         CVariable *dst);
