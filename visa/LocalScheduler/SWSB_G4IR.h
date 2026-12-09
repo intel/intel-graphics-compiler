@@ -884,7 +884,7 @@ public:
                                              SBNode *curNode);
 
   // check if current dpas can be added into dpas group for src1 read
-  // suppression on RLT for the case dpas8xN where N!=8
+  // suppression for the case dpas8xN where N!=8
   bool isCandidateOfDpasGroupForSrc1RsWA(SBNode *curNode, SBNode *nextNode,
                                          unsigned *lastGroupSizeInBlock);
 

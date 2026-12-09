@@ -25799,10 +25799,9 @@ void EmitPass::emitWideMulSequence(CVariable *dst, CVariable *L0, CVariable *L1,
   dstWideTmp1 = m_currShader->GetNewVariable(dst->GetNumberElement(), hiType, m_destination->GetAlign(),
                                              dst->IsUniform(), CName(m_destination->getName(), "wideTmp1"));
 
-  // RLT supports mad and mul with qw dst operand type
+  // With wide mul/mad, mad and mul support qw dst operand type
   // this results in shorter sequence of mul and mad instructions for
   // carrying out 64b x 64b multiply
-  // Algorithm described in HSD-14014417654
 
   // each 64b operand is decomposed into 2 32b operands as shown below
   // X = AB -- (hi[0], lo[0])
