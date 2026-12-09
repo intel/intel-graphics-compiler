@@ -2034,7 +2034,7 @@ DECLARE_IGC_REGKEY_UMD(
 DECLARE_IGC_REGKEY(bool, DisableDynamicPolyPackingPolicies, true,
                    "Disable dynamic poly packing policies for Xe3+ platforms", DEBUG_ONLY)
 DECLARE_IGC_REGKEY(bool, EnableUnifiedCoarseAndPixelDispatchRates, false,
-                   "Enable unification of coarse and pixel dispatch rates on Xe3+ (HSD-14015289391): "
+                   "Enable unification of coarse and pixel dispatch rates on Xe3+: "
                    "consume the HW source-depth (PosZPixel) payload instead of the legacy manual "
                    "source-depth interpolation.",
                    DEBUG_ONLY)
@@ -2625,11 +2625,11 @@ DECLARE_IGC_REGKEY(bool, DisableRayTracingSyncExtendedCacheControlFence, false,
 DECLARE_IGC_REGKEY(bool, DisableNewRTStackLayoutOptimization, false,
                    "Ray Tracing New Stack Layout sync/async trace ray message optimization", DEBUG_ONLY)
 DECLARE_IGC_REGKEY(bool, EnableNewBTDIndirect0DescriptorProgramming, true,
-                   "Due to Bspec error globals pointer is always shifted by 6 bits in BTDIndirect0Descriptor.\
-                                                                                 This flag enables BTDIndirect0Descriptor programming without this shift.",
+                   "Globals pointer is always shifted by 6 bits in BTDIndirect0Descriptor. "
+                   "This flag enables BTDIndirect0Descriptor programming without this shift.",
                    DEBUG_ONLY)
 DECLARE_IGC_REGKEY(bool, EnableDoNotSendPayloadForCheckReleaseInEff64, true,
-                   "According to Bspec payload should not be send for RayQuery Check/Release messages.", DEBUG_ONLY)
+                   "Payload should not be sent for RayQuery Check/Release messages.", DEBUG_ONLY)
 DECLARE_IGC_REGKEY(bool, DisableWideTraceRay, false, "Disable SIMD16 style message payloads for send.rta", ALWAYS)
 DECLARE_IGC_REGKEY(bool, ForceRTCheckInstanceLeafPtr, true,
                    "Check MemHit::valid before loading GeometryIndex, PrimitiveIndex, etc.", ALWAYS)

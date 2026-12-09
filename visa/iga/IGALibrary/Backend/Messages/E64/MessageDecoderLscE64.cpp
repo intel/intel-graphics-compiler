@@ -143,8 +143,6 @@ static constexpr LscOpDesc LSC_DP_OPCODE[]{
     LscOpDesc{0x32, SendOp::STORE_QUAD_MSRT, "store_quad_msrt",
               "store quad to multi-sample render target",
               "DP_STORE_CMASK_MSRT", "73420"},
-    // TODO: BSPEC does not have a dedicated page for extended cache control at
-    // the moment
     LscOpDesc{0x33, SendOp::EXTENDED_CACHE_CTRL, "extended_cache_control",
               "extended cache control",
               "DP_CCTRL", ""},

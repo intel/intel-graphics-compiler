@@ -1603,7 +1603,6 @@ void SWSBAnalyzer::run() {
         // The fence's dst is null, so its own dst dependency must be
         // synced right after it. On some platforms, its src0 registers
         // additionally can't be reused before its src dependency clears,
-        // per BSpec.
         if (inst->getOpSpec().isSendgFormat() && m_DB->needSyncAfterFence() &&
             m_DB->isSendgFence(*inst)) {
           if (needsFenceSrcSync()) {

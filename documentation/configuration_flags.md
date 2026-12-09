@@ -822,7 +822,7 @@ $ export IGC_ShaderDumpEnable=1
 | `EnableSkipUnusedColorPayload` | Enables skipping unused color phases of render target write. | Available |
 | `EnableStackCallFuncCall` | If enabled, the default function call mode will be set to stack call. Otherwise, subroutine call is used. | Available |
 | `EnableTCSHWBarriers` | Enable TCS pass with HW barriers support. Default TCS pass is TCS pass with multiple continuation functions. | - |
-| `EnableUnifiedCoarseAndPixelDispatchRates` | Enable unification of coarse and pixel dispatch rates on Xe3+ (HSD-14015289391):                   consume the HW source-depth (PosZPixel) payload instead of the legacy manual                   source-depth interpolation. | - |
+| `EnableUnifiedCoarseAndPixelDispatchRates` | Enable unification of coarse and pixel dispatch rates on Xe3+:                   consume the HW source-depth (PosZPixel) payload instead of the legacy manual                   source-depth interpolation. | - |
 | `EnableVariableAlias` | Enable variable aliases (part of VariableReuse Pass, but separate functionality) | - |
 | `EnableVariableReuse` | Enable local variable reuse | - |
 | `EnableVector8LoadStore` | Enable Vectorizer to generate 8x32i and 4x64i loads and stores | Available |
@@ -1038,9 +1038,9 @@ $ export IGC_ShaderDumpEnable=1
 | `DisableStatefulSWStackAccess` | do stateless rather than stateful accesses to the SW Stack | Available |
 | `DisableWideTraceRay` | Disable SIMD16 style message payloads for send.rta | Available |
 | `EnableCompressedRayIndices` | Use an alternate form with bit twiddling to pack stack pointer and indices into two DWORDs | Available |
-| `EnableDoNotSendPayloadForCheckReleaseInEff64` | According to Bspec payload should not be send for RayQuery Check/Release messages. | - |
+| `EnableDoNotSendPayloadForCheckReleaseInEff64` | Payload should not be sent for RayQuery Check/Release messages. | - |
 | `EnableLSCCacheOptimization` | Optimize store instructions for utilizing the LSC-L1 cache | - |
-| `EnableNewBTDIndirect0DescriptorProgramming` | Due to Bspec error globals pointer is always shifted by 6 bits in BTDIndirect0Descriptor.<br/>                                                                                 This flag enables BTDIndirect0Descriptor programming without this shift. | - |
+| `EnableNewBTDIndirect0DescriptorProgramming` | Globals pointer is always shifted by 6 bits in BTDIndirect0Descriptor. This flag enables BTDIndirect0Descriptor programming without this shift. | - |
 | `EnableOuterLoopHoistingForRayQueryDynamicRayManagementMechanism` | Disable dynamic ray management mechanism for shaders with barriers | Available |
 | `EnableRQHideLatency` | Hide RayQuery Proceed latency. | - |
 | `EnableRayTracingTGMFence` | Enable tgm fence in RT workloads for debugging | - |

@@ -2560,7 +2560,8 @@ unsigned GRFMode::getSpillThreshold(unsigned mode) const {
   if (platform <= Xe2 && numGRF < 128)
     return 0;
 
-  // Xe3 floors at 128 because of the regression in HSD-18043576923, even though
+  // Xe3 floors at 128 because of the regression
+  // even though
   // 96 is still a full-occupancy config there.
   // Two opt-in heuristics may lower that floor to 96 for perf experiments:
   //   spillThresholdBonusInGRFs -- adjusted RPE bonus (-blockLevelSpillAllowed)
