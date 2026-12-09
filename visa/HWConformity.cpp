@@ -4155,6 +4155,10 @@ bool HWConformity::isGoodAlign1TernarySrc(G4_INST *inst, int srcPos,
       inst->setSrc(builder.createImm(value, immType), srcPos);
       return true;
     }
+    // HW reads a bfe src2 imm16 as (imm16 << 16 | imm16); 0 is safe.
+    if (inst->opcode() == G4_bfe && isSrc2 && src->asImm()->getImm() != 0) {
+      return false;
+    }
     // either src0 or src2 can be 16b imm, but not both
     // permanent WA: simd16 inst can't have src0 imm.
     // Instead of splitting, we just add a move
