@@ -6492,6 +6492,21 @@ static bool hasAnyDivergentBB(G4_Kernel &kernel) {
   for (G4_BB *bb : kernel.fg) {
     if (bb->isDivergent())
       return true;
+    // A rare case:
+    //   (p) goto (M1, 8) L_end
+    // L_fall:      // empty
+    // L_end:
+    // In this case, L_fall is empty so it is merged with L_end. Even
+    // though (p) is divergent, all the targets are the same. Thus,
+    // bb is not divergent, but a pair of goto/join isn't optimized
+    // away. This is a rare case and visa expects its input not to
+    // have this kind of goto as upstream components should optimize
+    // this fairly straightforword.
+    // Not worth fixing it in visa and just return true to avoid assertion.
+    if (std::any_of(bb->begin(), bb->end(), [](G4_INST *inst) {
+          return inst->opcode() == G4_join;
+        }))
+      return true;
   }
   return false;
 }
