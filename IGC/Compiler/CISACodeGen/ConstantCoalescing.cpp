@@ -1776,14 +1776,19 @@ Value *ConstantCoalescing::SimpleBaseOffset(Value *elt_idxv, uint64_t &offset, E
     ExtensionKind extension2 = EK_NotExtended;
     Value *base0 = SimpleBaseOffset(src0, offset0, extension1);
     Value *base1 = SimpleBaseOffset(src1, offset1, extension2);
-    // Bail if no constant offset was found or extension kinds don't match.
-    if ((offset0 == 0 && offset1 == 0) || extension1 != extension2) {
+    // Bail if no constant offset was found, the extension kinds of the operands don't match
+    // or they conflict with add's extension, e.g. `zext (add (sext %a), (sext %b))`.
+    if ((offset0 == 0 && offset1 == 0) || extension1 != extension2 ||
+        (extension1 != EK_NotExtended && Extension != EK_NotExtended && extension1 != Extension)) {
       // Check for previously created add instruction with these operands.
       auto [it, inserted] = m_BaseOffsets.insert({MakeSortedPair(src0, src1), expr});
       return it->second;
     }
     IGC_ASSERT(base0 != src0 || base1 != src1);
-    Extension = extension1;
+    // If the operands are not extended, keep the add's value extension, e.g. the sext of
+    // `sext (add (add %a, C), %b)`.
+    if (extension1 != EK_NotExtended)
+      Extension = extension1;
     offset = offset0 + offset1;
     // Find or create an `add` instruction with both bases.
     auto it1 = m_BaseOffsets.find(MakeSortedPair(base0, base1));
