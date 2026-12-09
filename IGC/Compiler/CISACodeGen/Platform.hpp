@@ -345,10 +345,6 @@ public:
     return false;
   }
 
-  bool isDG1() const { return m_platformInfo.eProductFamily == IGFX_DG1; }
-
-  bool simplePushIsFasterThanGather() const { return m_platformInfo.eRenderCoreFamily >= IGFX_GEN12_CORE; }
-
   bool singleThreadBasedInstScheduling() const { return m_platformInfo.eRenderCoreFamily < IGFX_GEN12_CORE; }
 
   // Platforms that need int64 emulation because they lack native 64-bit integer
