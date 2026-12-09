@@ -1525,8 +1525,7 @@ DECLARE_IGC_REGKEY_ENUM(EnablePSSIMD16, -1,
                         TRIBOOL_OPTIONS, ALWAYS)
 DECLARE_IGC_REGKEY(bool, RemoveLegacyOCLStatelessPrivateMemoryCases, false,
                    "Remove cases where OCL uses stateless private memory. XeHP and above only! [OCL only]", ALWAYS)
-DECLARE_IGC_REGKEY(bool, EnablePostCullPatchFIFOLP, true, "Enable Post-Cull Patch Decoupling FIFO. GEN12LP.", ALWAYS)
-DECLARE_IGC_REGKEY(bool, EnablePostCullPatchFIFOHP, true, "Enable Post-Cull Patch Decoupling FIFO. XeHP.", ALWAYS)
+DECLARE_IGC_REGKEY(bool, EnablePostCullPatchFIFOHP, true, "Enable Post-Cull Patch Decoupling FIFO. XeHP+.", ALWAYS)
 DECLARE_IGC_REGKEY(bool, EnableAIParameterCombiningWithLODBias, true,
                    "Enable AI parameter combining With LOD Bias parameter. XeHP", ALWAYS)
 DECLARE_IGC_REGKEY(bool, DisableShrinkArrayAllocaPass, false, "Disables ShrinkArrayAllocaPass", ALWAYS)

@@ -617,8 +617,7 @@ $ export IGC_ShaderDumpEnable=1
 | `EnableOCLScratchPrivateMemory` | Enable the use of scratch space for private memory [OCL only] | Available |
 | `EnableOutOfBoundsBuiltinChecks` | Enable extra checks for OOB in builtins | Available |
 | `EnablePartialEmuI64` | Enable the partial I64 emulation for PVC-B, Xe2 | Available |
-| `EnablePostCullPatchFIFOHP` | Enable Post-Cull Patch Decoupling FIFO. XeHP. | Available |
-| `EnablePostCullPatchFIFOLP` | Enable Post-Cull Patch Decoupling FIFO. GEN12LP. | Available |
+| `EnablePostCullPatchFIFOHP` | Enable Post-Cull Patch Decoupling FIFO. XeHP+. | Available |
 | `EnablePreRARematFlag` | Enable PreRA Rematerialization of Flag | - |
 | `EnablePromotePhiToSourceWidth` | Promote a constant-guarded merge PHI to its narrowing cast's source (accumulator)                   width to avoid cross-width register interference | Available |
 | `EnablePromotionToSampleMlod` | Enables promotion of sample and sample_c to sample_mlod and sample_c_mlod instructions when min lod is present | - |
