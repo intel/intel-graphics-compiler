@@ -97,7 +97,20 @@ bool PromoteSubByte::run(Module &module) {
     changed |= getOrCreatePromotedValue(&globalVariable) != &globalVariable;
   }
 
-  visit(module);
+  // Save and iterate over original instructions. Instructions inserted by promotion will be skipped.
+  SmallVector<Instruction *> Instructions;
+  for (auto &F : module)
+    if (!wasPromoted(&F))
+      for (auto &I : llvm::instructions(F))
+        Instructions.push_back(&I);
+
+  for (auto *I : Instructions) {
+    if (isa<UIToFPInst, SIToFPInst, FPToUIInst, FPToSIInst>(I))
+      IGC_ASSERT_MESSAGE(!isIntegerTy(I, 4) && !isIntegerTy(I->getOperand(0), 4),
+                         "SPIR-V translator emits conversions between i4 and fp as __builtin_spirv_* calls");
+
+    changed |= getOrCreatePromotedValue(I) != I;
+  }
 
   while (!promotionQueue.empty()) {
     auto value = promotionQueue.front();
@@ -115,18 +128,6 @@ bool PromoteSubByte::run(Module &module) {
   cleanUp(module);
 
   return changed;
-}
-
-// Unlike i1, every i4 value is rewritten, even one that is never loaded, stored
-// or passed to a call, e.g. trunc i8 -> insertelement <2 x i4> -> bitcast to i8.
-void PromoteSubByte::visitInstruction(Instruction &Inst) {
-  auto IsInt4 = [](Value *V) { return isIntegerTy(V, 4); };
-  if (!IsInt4(&Inst) && llvm::none_of(Inst.operands(), IsInt4))
-    return;
-  IGC_ASSERT_MESSAGE((!isa<UIToFPInst, SIToFPInst, FPToUIInst, FPToSIInst>(&Inst)),
-                     "SPIR-V translator emits conversions between i4 and fp as __builtin_spirv_* calls");
-  if (!wasPromoted(Inst.getFunction()))
-    changed |= getOrCreatePromotedValue(&Inst) != &Inst;
 }
 
 Value *PromoteSubByte::convertI8ToI1(Value *value, Instruction *insertBefore) {
@@ -570,6 +571,7 @@ Value *PromoteSubByte::promoteGenericInstruction(Instruction *instruction) {
 
   if (isIntegerTy(instruction, 1)) {
     auto clone = instruction->clone();
+    clone->takeName(instruction);
     IGCLLVM::insertBefore(clone, instruction);
     instruction->replaceAllUsesWith(clone);
     return convertI1ToI8(clone, instruction);

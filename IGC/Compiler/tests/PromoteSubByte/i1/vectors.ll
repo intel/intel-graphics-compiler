@@ -27,6 +27,12 @@ exit:
   ret void
 }
 
+; The phi promotes %icmpval before b1 is reached, so the promoted icmp and zext
+; are inserted ahead of the instructions still to be processed.
 ; CHECK-LABEL:  define spir_func void @vectors()
-; CHECK-NOT:    phi <2 x i1>
-; CHECK:        phi <2 x i8>
+; CHECK:        phi <2 x i8> [ zeroinitializer, %entry ], [ [[ICMP_ZEXT:%.*]], %b1 ]
+; CHECK:        [[ICMP:%.*]] = icmp eq <2 x i8>
+; CHECK-NEXT:   [[ICMP_ZEXT]] = zext <2 x i1> [[ICMP]] to <2 x i8>
+; CHECK:        [[COND:%.*]] = extractelement <2 x i8> [[ICMP_ZEXT]], i32 0
+; CHECK-NEXT:   [[COND_TRUNC:%.*]] = trunc i8 [[COND]] to i1
+; CHECK-NEXT:   br i1 [[COND_TRUNC]], label %exit, label %b0

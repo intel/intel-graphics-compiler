@@ -10,7 +10,6 @@ SPDX-License-Identifier: MIT
 
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/Pass.h>
-#include <llvm/IR/InstVisitor.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
@@ -19,15 +18,10 @@ SPDX-License-Identifier: MIT
 #include <string>
 #include <queue>
 
-#define VISIT_FUNCTION_IMPL(InstructionType)                                                                           \
-  void visit##InstructionType(llvm::InstructionType &instruction) {                                                    \
-    changed |= !wasPromoted(instruction.getFunction()) && getOrCreatePromotedValue(&instruction) != &instruction;      \
-  }
-
 namespace IGC {
 // Shared implementation. Holds the logic and is used by both the legacy and the
 // new-pass-manager wrappers below; it is not itself an llvm::Pass.
-class PromoteSubByte : public llvm::InstVisitor<PromoteSubByte> {
+class PromoteSubByte {
 public:
   PromoteSubByte() {}
   ~PromoteSubByte() {}
@@ -35,16 +29,6 @@ public:
   static llvm::StringRef getPassName() { return "PromoteSubByte"; }
 
   bool run(llvm::Module &module);
-
-  VISIT_FUNCTION_IMPL(AllocaInst)
-  VISIT_FUNCTION_IMPL(CallInst)
-  VISIT_FUNCTION_IMPL(GetElementPtrInst)
-  VISIT_FUNCTION_IMPL(LoadInst)
-  VISIT_FUNCTION_IMPL(StoreInst)
-  VISIT_FUNCTION_IMPL(ICmpInst)
-  VISIT_FUNCTION_IMPL(SExtInst)
-  VISIT_FUNCTION_IMPL(ZExtInst)
-  void visitInstruction(llvm::Instruction &Inst);
 
 private:
   bool changed;
