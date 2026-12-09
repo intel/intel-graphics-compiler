@@ -1483,6 +1483,11 @@ public:
   unsigned priorSpillSize = 0;
   bool fastCompileRA = false;
 
+  // GRF count at which a coloring of iteration 0 failed, 0 if none did.
+  // Iteration 0 is re-run after remat or splitting; at this GRF count RA is
+  // then known to spill.
+  unsigned iter0FailedNumGRF = 0;
+
   // [-2^16...2^16) in bytes
   //   (frame pointer is biased 2^16 so that -2^16 references scratch[0x0])
   static constexpr unsigned SPILL_FILL_IMMOFF_MAX = 0x10000; // 64k

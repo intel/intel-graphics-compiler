@@ -6999,12 +6999,16 @@ void GraphColor::computeSpillCosts(bool useSplitLLRHeuristic, const RPE *rpe) {
   //
   // The spill cost also orders the coloring worklist (see compareSpillCost), so
   // below this threshold - where RA is not expected to spill - the new cost
-  // would only perturb an allocation that was already succeeding.
+  // would only perturb an allocation that was already succeeding. Once a
+  // coloring of iteration 0 failed at this GRF count, RA is known to spill, so
+  // the re-run after remat or splitting keeps the new cost even if they lowered
+  // the pressure below the threshold.
+  bool iter0Retry = gra.iter0FailedNumGRF == kernel.getNumRegTotal();
   bool useNewSpillCost =
       (builder.getOption(vISA_NewSpillCostFunctionISPC) ||
        builder.getOption(vISA_NewSpillCostFunction)) &&
       rpe && !forceLegacySpillCost &&
-      !(gra.getIterNo() == 0 &&
+      !(gra.getIterNo() == 0 && !iter0Retry &&
         (float)rpe->getMaxRP() < (float)kernel.getNumRegTotal() * 0.90f);
   usedNewSpillCost = useNewSpillCost;
 
@@ -13573,6 +13577,8 @@ int GlobalRA::coloringRegAlloc() {
     bool isColoringGood =
         coloring.regAlloc(doBankConflictReduction, highInternalConflict, &rpe);
     if (!isColoringGood) {
+      if (getIterNo() == 0)
+        iter0FailedNumGRF = kernel.getNumRegTotal();
       // The occupancy hold was granted on a pressure estimate within the
       // widened step-up budget. If the first coloring spills past that budget,
       // the estimate was off by more than remat can recover, so give the hold
