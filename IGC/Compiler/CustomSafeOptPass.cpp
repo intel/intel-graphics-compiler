@@ -4198,7 +4198,47 @@ void GenSpecificPattern::visitIntToPtr(llvm::IntToPtrInst &I) {
     Value *newV = builder.CreateIntToPtr(zext->getOperand(0), I.getType());
     I.replaceAllUsesWith(newV);
     I.eraseFromParent();
+    return;
   }
+  narrowIntToPtrSource(I);
+}
+
+// EarlyCSE merges the base truncations so CodeLoopSinking can group the addresses.
+void GenSpecificPattern::narrowIntToPtrSource(IntToPtrInst &I) {
+  auto *BO = dyn_cast<BinaryOperator>(I.getOperand(0));
+  if (!BO || !BO->hasOneUse() || !BO->getType()->isIntegerTy(64))
+    return;
+  CodeGenContext *Ctx = getAnalysis<CodeGenContextWrapper>().getCodeGenContext();
+  // Codegen keeps only the low 32 bits of a 32-bit pointer, so the high source bits don't matter.
+  if (Ctx->getRegisterPointerSizeInBits(I.getAddressSpace()) != 32)
+    return;
+  // The low 32 bits of these results depend only on the low 32 bits of the operands.
+  switch (BO->getOpcode()) {
+  case Instruction::Add:
+  case Instruction::Sub:
+  case Instruction::Mul:
+  case Instruction::And:
+  case Instruction::Or:
+  case Instruction::Xor:
+    break;
+  case Instruction::Shl:
+    // An i32 shl by 32 or more is poison, while the i64 result's low 32 bits are zero.
+    if (computeKnownBits(BO->getOperand(1), I.getModule()->getDataLayout()).getMaxValue().uge(32))
+      return;
+    break;
+  default:
+    return;
+  }
+
+  IRBuilder<> Builder(&I);
+  Builder.SetCurrentDebugLocation(BO->getDebugLoc());
+  Value *LHS = Builder.CreateTrunc(BO->getOperand(0), Builder.getInt32Ty());
+  Value *RHS = Builder.CreateTrunc(BO->getOperand(1), Builder.getInt32Ty());
+  // Poison-generating flags of the i64 operation may not hold on the narrowed operands.
+  Value *Narrowed = Builder.CreateBinOp(BO->getOpcode(), LHS, RHS);
+  Narrowed->takeName(BO);
+  I.setOperand(0, Narrowed);
+  BO->eraseFromParent();
 }
 
 void GenSpecificPattern::visitPtrToIntInst(llvm::PtrToIntInst &I) {
