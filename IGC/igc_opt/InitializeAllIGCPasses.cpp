@@ -200,6 +200,7 @@ void initializeAllIGCPasses(llvm::PassRegistry &Registry) {
   initializeMoveStaticAllocasLPMPass(Registry);
   initializeCodeAssumptionLPMPass(Registry);
   initializeNamedBarriersResolutionLPMPass(Registry);
+  initializeManageableBarriersResolutionLPMPass(Registry);
   initializeUndefinedReferencesPassLPMPass(Registry);
   initializePurgeMetaDataUtilsLPMPass(Registry);
   initializeLegalizeFunctionSignaturesLPMPass(Registry);

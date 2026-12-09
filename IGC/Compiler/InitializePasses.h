@@ -302,6 +302,7 @@ void initializeGenRotatePass(llvm::PassRegistry &);
 void initializeSynchronizationObjectCoalescingPass(llvm::PassRegistry &);
 void initializeMoveStaticAllocasLPMPass(llvm::PassRegistry &);
 void initializeNamedBarriersResolutionLPMPass(llvm::PassRegistry &);
+void initializeManageableBarriersResolutionLPMPass(llvm::PassRegistry &);
 void initializeUndefinedReferencesPassLPMPass(llvm::PassRegistry &);
 void initializeUnreachableHandlingPass(llvm::PassRegistry &);
 void initializeBreakdownIntrinsicPassLPMPass(llvm::PassRegistry &);

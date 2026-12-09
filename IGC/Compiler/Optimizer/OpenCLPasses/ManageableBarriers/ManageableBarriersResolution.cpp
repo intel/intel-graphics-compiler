@@ -72,9 +72,9 @@ Value *ManageableBarriersResolution::allocBarriersDataPool(Function *pFunc) {
                       + 1)                                                          // Data for the IDPool
                          * sizeof(int));
 
-  Value *SLMPool =
-      new GlobalVariable(*(pFunc->getParent()), manageBarrierDataPoolType, false, GlobalVariable::InternalLinkage,
-                         nullptr, "", nullptr, GlobalVariable::NotThreadLocal, ADDRESS_SPACE_LOCAL, false);
+  Value *SLMPool = new GlobalVariable(*(pFunc->getParent()), manageBarrierDataPoolType, false,
+                                      GlobalVariable::InternalLinkage, PoisonValue::get(manageBarrierDataPoolType), "",
+                                      nullptr, GlobalVariable::NotThreadLocal, ADDRESS_SPACE_LOCAL, false);
 
   Value *cast = BitCastInst::CreateBitOrPointerCast(SLMPool, IGCLLVM::getInt8PtrTy(builder, ADDRESS_SPACE_LOCAL), "",
                                                     IGCLLVM::insertPosition(pFirstInst));
