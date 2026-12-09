@@ -481,7 +481,7 @@ bool VectorPreProcess::isValueUsedOnlyByEEI(Value *V, ExtractElementInst **EEIns
 void VectorPreProcess::replaceAllVectorUsesWithScalars(Instruction *VI, ValVector &SVals) {
   SmallVector<Instruction *, 8> ToBeDeleted;
   bool genVec = false;
-  for (Value::user_iterator UI = VI->user_begin(), UE = VI->user_end(); UI != UE; ++UI) {
+  for (auto UI = VI->user_begin(), UE = VI->user_end(); UI != UE; ++UI) {
     ExtractElementInst *EEI = dyn_cast<ExtractElementInst>(*UI);
     if (!EEI) {
       genVec = true;

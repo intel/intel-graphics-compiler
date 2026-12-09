@@ -486,7 +486,7 @@ bool VectorProcess::optimizeBitCast(BitCastInst *BC) {
     return false;
   }
 
-  for (Value::user_iterator UI = BC->user_begin(), UE = BC->user_end(); UI != UE; ++UI) {
+  for (auto UI = BC->user_begin(), UE = BC->user_end(); UI != UE; ++UI) {
     if (BitCastInst *Inst = dyn_cast<BitCastInst>(*UI)) {
       IRBuilder<> Builder(Inst);
       Type *Ty1 = Inst->getType();

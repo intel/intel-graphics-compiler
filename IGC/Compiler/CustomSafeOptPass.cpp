@@ -962,13 +962,13 @@ void CustomSafeOptPass::visitAllocaInst(AllocaInst &I) {
   int index_ub = 0;
 
   // Find all uses of this alloca
-  for (Value::user_iterator it = I.user_begin(), e = I.user_end(); it != e; ++it) {
+  for (auto it = I.user_begin(), e = I.user_end(); it != e; ++it) {
     if (GetElementPtrInst *pGEP = llvm::dyn_cast<GetElementPtrInst>(*it)) {
       ConstantInt *C0 = dyn_cast<ConstantInt>(pGEP->getOperand(1));
       if (!C0 || !C0->isZero() || pGEP->getNumOperands() != 3) {
         return;
       }
-      for (Value::user_iterator use_it = pGEP->user_begin(), use_e = pGEP->user_end(); use_it != use_e; ++use_it) {
+      for (auto use_it = pGEP->user_begin(), use_e = pGEP->user_end(); use_it != use_e; ++use_it) {
         if (llvm::dyn_cast<llvm::LoadInst>(*use_it)) {
         } else if (llvm::StoreInst *pStore = llvm::dyn_cast<llvm::StoreInst>(*use_it)) {
           llvm::Value *pValueOp = pStore->getValueOperand();
@@ -1030,7 +1030,7 @@ void CustomSafeOptPass::visitAllocaInst(AllocaInst &I) {
     }
   }
 
-  for (Value::user_iterator it = I.user_begin(), e = I.user_end(); it != e; ++it) {
+  for (auto it = I.user_begin(), e = I.user_end(); it != e; ++it) {
     if (GetElementPtrInst *pGEP = llvm::dyn_cast<GetElementPtrInst>(*it)) {
       if (dyn_cast<ConstantInt>(pGEP->getOperand(2))) {
         // pGEP->getOperand(2) is constant. Reduce the constant value directly
@@ -4673,7 +4673,7 @@ bool IGCConstProp::runOnFunction(Function &F) {
       if (C) {
         // Add all of the users of this instruction to the worklist, they might
         // be constant propagatable now...
-        for (Value::user_iterator UI = I->user_begin(), UE = I->user_end(); UI != UE; ++UI) {
+        for (auto UI = I->user_begin(), UE = I->user_end(); UI != UE; ++UI) {
           WorkList.insert(cast<Instruction>(*UI));
         }
 

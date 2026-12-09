@@ -118,7 +118,7 @@ bool AddressArithmeticSinking::ProcessBB(BasicBlock *BB) {
 
 BasicBlock *AddressArithmeticSinking::FindSinkTarget(Instruction *I) {
   BasicBlock *tgtBB = nullptr;
-  for (Value::user_iterator UI = I->user_begin(), UE = I->user_end(); UI != UE; ++UI) {
+  for (auto UI = I->user_begin(), UE = I->user_end(); UI != UE; ++UI) {
     Instruction *useInst = cast<Instruction>(*UI);
     BasicBlock *useBlock = useInst->getParent();
     if (PHINode *PN = dyn_cast<PHINode>(useInst)) {
@@ -157,7 +157,7 @@ bool AddressArithmeticSinking::sink(Instruction *I) {
     return false;
 
   SmallPtrSet<Instruction *, 8> usesInBB;
-  for (Value::user_iterator UI = I->user_begin(), UE = I->user_end(); UI != UE; ++UI) {
+  for (auto UI = I->user_begin(), UE = I->user_end(); UI != UE; ++UI) {
     Instruction *useInst = cast<Instruction>(*UI);
     BasicBlock *useBlock = useInst->getParent();
     if (useBlock == tgtBB)

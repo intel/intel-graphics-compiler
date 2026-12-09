@@ -1299,8 +1299,8 @@ void WIAnalysisRunner::updateDepMap(const Instruction *inst, WIAnalysis::WIDepen
   m_depMap.SetAttribute(inst, dep);
   // Register for update all of the dependent values of this updated
   // instruction.
-  Value::const_user_iterator it = inst->user_begin();
-  Value::const_user_iterator e = inst->user_end();
+  auto it = inst->user_begin();
+  auto e = inst->user_end();
   for (; it != e; ++it) {
     m_changedNew.push_back(*it);
   }
@@ -1334,8 +1334,8 @@ void WIAnalysisRunner::updateInsertElements(const InsertElementInst *inst) {
   }
   if (curInst != inst) {
     m_depMap.SetAttribute(curInst, WIAnalysis::RANDOM);
-    Value::user_iterator it = curInst->user_begin();
-    Value::user_iterator e = curInst->user_end();
+    auto it = curInst->user_begin();
+    auto e = curInst->user_end();
     for (; it != e; ++it) {
       m_changedNew.push_back(*it);
     }

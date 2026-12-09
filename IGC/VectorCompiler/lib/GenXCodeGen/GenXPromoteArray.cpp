@@ -960,8 +960,8 @@ bool GenXPromoteArray::checkTypes(Type *CurBaseTy, Type *NewTy) const {
 
 bool GenXPromoteArray::checkAllocaUsesInternal(Instruction *I, Type *CurBaseTy,
                                                bool NeedCheckTypes) const {
-  for (Value::user_iterator UseIt = I->user_begin(), UseE = I->user_end();
-       UseIt != UseE; ++UseIt) {
+  for (auto UseIt = I->user_begin(), UseE = I->user_end(); UseIt != UseE;
+       ++UseIt) {
     if (auto *GEP = dyn_cast<GetElementPtrInst>(*UseIt)) {
       if (NeedCheckTypes && !checkTypes(CurBaseTy, GEP->getSourceElementType()))
         return false;

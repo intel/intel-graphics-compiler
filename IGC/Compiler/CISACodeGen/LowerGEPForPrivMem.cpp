@@ -239,7 +239,7 @@ static void GetAllocaLiverange(Instruction *I, unsigned int &liverangeStart, uns
                                SmallVector<LowerGEPForPrivMem::PromotedLiverange, 16> &GEPliveranges) {
   IGC_ASSERT(nullptr != I);
 
-  for (Value::user_iterator use_it = I->user_begin(), use_e = I->user_end(); use_it != use_e; ++use_it) {
+  for (auto use_it = I->user_begin(), use_e = I->user_end(); use_it != use_e; ++use_it) {
     if (isa<GetElementPtrInst, BitCastInst>(*use_it)) {
       // collect liveranges for GEP operations related to alloca
       Instruction *Inst = cast<Instruction>(*use_it);

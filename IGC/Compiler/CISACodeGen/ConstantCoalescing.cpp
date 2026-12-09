@@ -2149,8 +2149,8 @@ Instruction *ConstantCoalescing::AddChunkExtract(Instruction *load, uint eltid) 
 Instruction *ConstantCoalescing::FindOrAddChunkExtract(BufChunk *cov_chunk, uint64_t eltid) {
   Instruction *splitter = nullptr;
   // look for the splitter in existing uses
-  Value::user_iterator use_it = cov_chunk->chunkIO->user_begin();
-  Value::user_iterator use_e = cov_chunk->chunkIO->user_end();
+  auto use_it = cov_chunk->chunkIO->user_begin();
+  auto use_e = cov_chunk->chunkIO->user_end();
   for (; use_it != use_e; ++use_it) {
     Instruction *const usei = dyn_cast<Instruction>(*use_it);
     IGC_ASSERT(nullptr != usei);
@@ -2298,8 +2298,8 @@ void ConstantCoalescing::AdjustChunk(BufChunk *cov_chunk, uint start_adj, uint s
 
   SmallVector<Instruction *, 4> use_set;
   // adjust all the splitters
-  Value::user_iterator use_it = cov_chunk->chunkIO->user_begin();
-  Value::user_iterator use_e = cov_chunk->chunkIO->user_end();
+  auto use_it = cov_chunk->chunkIO->user_begin();
+  auto use_e = cov_chunk->chunkIO->user_end();
   for (; use_it != use_e; ++use_it) {
     if (ExtractElementInst *usei = dyn_cast<ExtractElementInst>(*use_it)) {
       if (llvm::ConstantInt *e_idx = llvm::dyn_cast<llvm::ConstantInt>(usei->getOperand(1))) {
@@ -2338,8 +2338,8 @@ Instruction *ConstantCoalescing::AdjustChunkAddExtract(BufChunk *cov_chunk, uint
 void ConstantCoalescing::MoveExtracts(BufChunk *cov_chunk, Instruction *load, uint start_adj) {
   // modify the extract-elements / shufflevectors from the load, and move
   // them to the chunk
-  Value::user_iterator use_it = load->user_begin();
-  Value::user_iterator use_e = load->user_end();
+  auto use_it = load->user_begin();
+  auto use_e = load->user_end();
   bool noneDirectExtract = false;
   std::vector<Instruction *> use_set;
   for (; use_it != use_e; ++use_it) {
@@ -2445,8 +2445,8 @@ void ConstantCoalescing::EnlargeChunk(BufChunk *cov_chunk, uint size_adj) {
     ldRaw->setCalledFunction(ldRawFn);
   }
   // for none extract uses correct the use
-  Value::user_iterator use_it = cov_chunk->chunkIO->user_begin();
-  Value::user_iterator use_e = cov_chunk->chunkIO->user_end();
+  auto use_it = cov_chunk->chunkIO->user_begin();
+  auto use_e = cov_chunk->chunkIO->user_end();
   SmallVector<Instruction *, 4> use_set;
   for (; use_it != use_e; ++use_it) {
     if (!isa<ExtractElementInst>(*use_it)) {

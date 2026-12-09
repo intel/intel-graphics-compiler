@@ -89,7 +89,7 @@ Argument *FindArrayBaseArg(AllocaInst *alloca) {
   // First, find GEP taking first element of an array. It is assumed to be immediate user of alloca.
   Argument *arg = nullptr;
   GetElementPtrInst *baseGep = nullptr;
-  for (Value::user_iterator use_it = alloca->user_begin(), use_e = alloca->user_end(); use_it != use_e; ++use_it) {
+  for (auto use_it = alloca->user_begin(), use_e = alloca->user_end(); use_it != use_e; ++use_it) {
     if (auto gep = dyn_cast<GetElementPtrInst>(*use_it)) {
       if (gep->getNumIndices() == 2) {
         if (auto gepIndexValue = dyn_cast<llvm::ConstantInt>(gep->getOperand(2))) {

@@ -174,7 +174,7 @@ static BasicBlock *findLowestSinkTarget(Instruction *inst, SmallPtrSetImpl<Instr
   usesInBlk.clear();
   BasicBlock *tgtBlk = nullptr;
   outerLoop = false;
-  for (Value::user_iterator I = inst->user_begin(), E = inst->user_end(); I != E; ++I) {
+  for (auto I = inst->user_begin(), E = inst->user_end(); I != E; ++I) {
     // Determine the block of the use.
     Instruction *useInst = cast<Instruction>(*I);
     BasicBlock *useBlock = useInst->getParent();
@@ -229,7 +229,7 @@ static BasicBlock *findLowestSinkTarget(Instruction *inst, SmallPtrSetImpl<Instr
     // Sink instruction outside of loop into the loop if doLoopSink is true.
     if (intrinsic_name == llvm_input || (!tgtLoop || tgtLoop->contains(curLoop)) ||
         (doLoopSink && tgtLoop && (!curLoop || curLoop->contains(tgtLoop)))) {
-      for (Value::user_iterator I = inst->user_begin(), E = inst->user_end(); I != E; ++I) {
+      for (auto I = inst->user_begin(), E = inst->user_end(); I != E; ++I) {
         // Determine the block of the use.
         Instruction *useInst = cast<Instruction>(*I);
         BasicBlock *useBlock = useInst->getParent();
@@ -759,7 +759,7 @@ bool CodeSinking::allUsesDominatedByBlock(Instruction *inst, BasicBlock *blk,
   // This may leave a referencing dbg_value in the original block, before
   // the definition of the vreg.  Dwarf generator handles this although the
   // user might not get the right info at runtime.
-  for (Value::user_iterator I = inst->user_begin(), E = inst->user_end(); I != E; ++I) {
+  for (auto I = inst->user_begin(), E = inst->user_end(); I != E; ++I) {
     // Determine the block of the use.
     Instruction *useInst = cast<Instruction>(*I);
     BasicBlock *useBlock = useInst->getParent();
@@ -801,7 +801,7 @@ uint CodeSinking::estimateLiveOutPressure(BasicBlock *blk, const DataLayout *DL)
       continue;
 
     bool useOutside = false;
-    for (Value::user_iterator useI = inst->user_begin(), useE = inst->user_end(); !useOutside && useI != useE; ++useI) {
+    for (auto useI = inst->user_begin(), useE = inst->user_end(); !useOutside && useI != useE; ++useI) {
       // Determine the block of the use.
       Instruction *useInst = cast<Instruction>(*useI);
       BasicBlock *useBlock = useInst->getParent();
