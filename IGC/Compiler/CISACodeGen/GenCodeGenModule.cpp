@@ -33,7 +33,6 @@ SPDX-License-Identifier: MIT
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/Instructions.h"
-#include "llvm/IR/InstVisitor.h"
 #include "llvm/Transforms/IPO.h"
 #include "llvm/Transforms/IPO/Inliner.h"
 #include "llvm/IR/DebugInfo.h"
@@ -1189,7 +1188,7 @@ public:
 
 /// \brief Custom inliner for subroutines.
 #if LLVM_VERSION_MAJOR >= 16
-class SubroutineInliner : public llvm::CallGraphSCCPass, public llvm::InstVisitor<SubroutineInliner> {
+class SubroutineInliner : public llvm::CallGraphSCCPass {
 
 protected:
   llvm::AssumptionCacheTracker *ACT = nullptr;
@@ -1198,7 +1197,7 @@ protected:
   bool InsertLifetime = true;
   llvm::ImportedFunctionsInliningStatistics ImportedFunctionsStats{};
 #else
-class SubroutineInliner : public LegacyInlinerBase, public llvm::InstVisitor<SubroutineInliner> {
+class SubroutineInliner : public LegacyInlinerBase {
 #endif
   EstimateFunctionSize *FSA = nullptr;
   MetaDataUtilsWrapper *MDUW = nullptr;
@@ -1218,9 +1217,6 @@ public:
 #endif
   void getAnalysisUsage(AnalysisUsage &AU) const override;
   bool runOnSCC(CallGraphSCC &SCC) override;
-  void verifyAddrSpaceMismatch(CallGraphSCC &SCC);
-  void visitGetElementPtrInst(GetElementPtrInst &I);
-  void visitMemCpyInst(MemCpyInst &I);
 
   using llvm::Pass::doFinalization;
   bool doFinalization(CallGraph &CG) override {
@@ -1279,76 +1275,6 @@ bool SubroutineInliner::inlineCalls(CallGraphSCC &SCC) {
 }
 #endif
 
-void SubroutineInliner::visitGetElementPtrInst(GetElementPtrInst &GEPI) {
-  for (auto *useOfGEPI : GEPI.users()) {
-    if (LoadInst *loadInst = dyn_cast<LoadInst>(useOfGEPI)) {
-      auto GepReturnValueAS = GEPI.getPointerAddressSpace();
-      auto LoadOperandAS = loadInst->getPointerAddressSpace();
-      if (GepReturnValueAS != LoadOperandAS) {
-        auto *GEPIPointerOperand = GEPI.getPointerOperand();
-        SmallVector<llvm::Value *, 8> Idx(GEPI.idx_begin(), GEPI.idx_end());
-        // we need to create a new GEPI because the old one has coded old AS,
-        // and we can not create new load instruction with the old GEPI with the correct AS
-        // This is WA for a bug in LLVM 11.
-        GetElementPtrInst *newGEPI = GetElementPtrInst::Create(GEPI.getSourceElementType(), GEPIPointerOperand, Idx, "",
-                                                               IGCLLVM::insertPosition(&GEPI));
-        newGEPI->setIsInBounds(GEPI.isInBounds());
-        newGEPI->setDebugLoc(GEPI.getDebugLoc());
-
-        auto *newLoad = new LoadInst(loadInst->getType(), newGEPI, "", IGCLLVM::insertPosition(loadInst));
-        newLoad->setAlignment(IGCLLVM::getAlign(*loadInst));
-        loadInst->replaceAllUsesWith(newLoad);
-        newLoad->setDebugLoc(loadInst->getDebugLoc());
-      }
-    }
-  }
-}
-
-void SubroutineInliner::visitMemCpyInst(MemCpyInst &I) {
-  Value *Src = I.getRawSource();
-  Value *Dst = I.getRawDest();
-  Value *origSrc = I.getSource();
-  Value *origDst = I.getDest();
-  // Copying from alloca to alloca, but has addrspace mismatch due to incorrect bitcast
-  if (isa<AllocaInst>(origSrc) && isa<AllocaInst>(origDst)) {
-    if (origSrc->getType()->getPointerAddressSpace() != Src->getType()->getPointerAddressSpace()) {
-      Value *SrcCast = BitCastInst::Create(Instruction::BitCast, origSrc,
-                                           IGCLLVM::PointerType::get(dyn_cast<PointerType>(Src->getType()),
-                                                                     origSrc->getType()->getPointerAddressSpace()),
-                                           "", IGCLLVM::insertPosition(&I));
-      I.replaceUsesOfWith(Src, SrcCast);
-    }
-    if (origDst->getType()->getPointerAddressSpace() != Dst->getType()->getPointerAddressSpace()) {
-      Value *DstCast = BitCastInst::Create(Instruction::BitCast, origDst,
-                                           IGCLLVM::PointerType::get(dyn_cast<PointerType>(Dst->getType()),
-                                                                     origDst->getType()->getPointerAddressSpace()),
-                                           "", IGCLLVM::insertPosition(&I));
-      I.replaceUsesOfWith(Dst, DstCast);
-    }
-  }
-}
-
-// When this pass encounters a byVal argument, it creates an alloca to then copy the data from global memory to local
-// memory. When creating a new alloca, it replaces all occurrences of the argument in the function with that alloca.
-// Problems arises when the pointer operant (or more precisely its address space) is replaced:
-// 1. In GetElementPtrInst, the resulting pointer of this instruction is in a different address space.
-//    On the other hand, a load instruction that uses the returned GetElementPtrInst pointer still operates on the old
-//    address space. By which we are referring to the wrong area of memory. The resolution for this problem is to
-//    create new load instruction.
-// 2. In MemCpyInst, specifically generated for structs used in loops, where two allocas of the same struct type are
-// created used
-//    to save and restore struct values. When one is copied to another, this pass incorrectly uses the addrspace of the
-//    ByVal argument instead of the local addrspace of the alloca. We fix this by casting the src and dst of the memcpy
-//    to the correct addrspace.
-// This is WA for a bug in LLVM 11.
-void SubroutineInliner::verifyAddrSpaceMismatch(CallGraphSCC &SCC) {
-  for (CallGraphNode *Node : SCC) {
-    Function *F = Node->getFunction();
-    if (F)
-      visit(F);
-  }
-}
-
 bool SubroutineInliner::runOnSCC(CallGraphSCC &SCC) {
   FSA = &getAnalysis<EstimateFunctionSize>();
   MDUW = &getAnalysis<MetaDataUtilsWrapper>();
@@ -1361,9 +1287,6 @@ bool SubroutineInliner::runOnSCC(CallGraphSCC &SCC) {
 #else
   bool changed = LegacyInlinerBase::runOnSCC(SCC);
 #endif
-  if (changed)
-    verifyAddrSpaceMismatch(SCC);
-
   return changed;
 }
 
