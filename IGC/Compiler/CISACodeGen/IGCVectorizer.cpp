@@ -877,6 +877,13 @@ bool IGCVectorizer::handleCMPInstruction(VecArr &Slice) {
     return true;
   }
 
+  // vector cmp produces a predicate, individual bits of which can't be addressed,
+  // so emitter can't split it into power of 2 chunks like other instructions
+  if (!isPowerOf2_32(Slice.size())) {
+    PRINT_LOG_NL("non power of 2 compares are not supported by vector emitter");
+    return true;
+  }
+
   Value *PrevVectorization = nullptr;
   if (checkPrevVectorization(Slice, PrevVectorization))
     return true;
