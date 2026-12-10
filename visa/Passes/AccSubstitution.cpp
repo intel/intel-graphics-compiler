@@ -29,7 +29,12 @@ struct AccInterval {
       : inst(inst_), lastUse(lastUse_), isPreAssigned(preAssigned) {
     if (isPreAssigned) {
       mustBeAcc0 = true;
-      assignedAcc = 0;
+      // addc/subb with mask offset >= 16 write their carry/borrow to acc1.
+      bool isAcc1 =
+          inst->getImplAccDst() &&
+          inst->getImplAccDst()->getBase()->asAreg()->getArchRegType() ==
+              AREG_ACC1;
+      assignedAcc = isAcc1 ? 1 : 0;
     }
   }
 
@@ -978,28 +983,37 @@ struct AccAssignment {
     }
   }
 
-  // spill interval that is assigned to accID and remove it from active list
+  // spill interval that is assigned to accID and remove it from active list.
+  // An interval that needs both accs (needBothAcc) records only the lower acc
+  // in assignedAcc. When a pre-assigned interval needs acc1 (addc/subb with
+  // mask offset >= 16), acc1 may be held by such a pair interval recorded as
+  // acc0, so matching assignedAcc == accID alone would find nothing and assert.
+  // Also match accID - 1 for pair intervals and free both accs they hold.
   void spillInterval(int accID) {
-    auto acc0Iter = std::find_if(activeIntervals.begin(), activeIntervals.end(),
-                                 [accID](AccInterval *interval) {
-                                   return interval->assignedAcc == accID;
-                                 });
-    vISA_ASSERT(acc0Iter != activeIntervals.end(),
-           "expect to find interval with acc0");
+    auto accIter =
+        std::find_if(activeIntervals.begin(), activeIntervals.end(),
+                     [this, accID](AccInterval *interval) {
+                       return interval->assignedAcc == accID ||
+                              (interval->assignedAcc == accID - 1 &&
+                               builder.needBothAcc(interval->inst->getDst()));
+                     });
+    vISA_ASSERT(accIter != activeIntervals.end(),
+                "expect to find interval with accID");
     // vISA_ASSERT compiles out under NDEBUG, so the not-found path stays live in
-    // release builds: *acc0Iter would dereference end() and erase(end()) would
+    // release builds: *accIter would dereference end() and erase(end()) would
     // hand list's in-object sentinel node to operator delete. GCC 16 proves that
     // path reachable and rejects it with -Werror=free-nonheap-object.
-    if (acc0Iter == activeIntervals.end())
+    if (accIter == activeIntervals.end())
       return;
-    auto spillInterval = *acc0Iter;
-    vISA_ASSERT(!spillInterval->isPreAssigned, "overlapping pre-assigned acc0");
+    auto spillInterval = *accIter;
+    vISA_ASSERT(!spillInterval->isPreAssigned, "overlapping pre-assigned acc");
+    int spillAcc = spillInterval->assignedAcc;
     spillInterval->assignedAcc = -1;
-    activeIntervals.erase(acc0Iter);
-    freeAccs[accID] = true;
+    activeIntervals.erase(accIter);
+    freeAccs[spillAcc] = true;
     if (builder.needBothAcc(spillInterval->inst->getDst())) {
-      vISA_ASSERT(accID % 2 == 0, "accID must be even-aligned in this case");
-      freeAccs[accID + 1] = true;
+      vISA_ASSERT(spillAcc % 2 == 0, "accID must be even-aligned in this case");
+      freeAccs[spillAcc + 1] = true;
     }
   }
 
