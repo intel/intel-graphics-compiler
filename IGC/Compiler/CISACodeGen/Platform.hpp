@@ -1787,7 +1787,7 @@ public:
   bool supportIntDivRemIncrementReduction() const { return isCoreChildOf(IGFX_XE_HP_CORE); }
 
 
-  bool supportsBranchToSelect() const { return isCoreChildOf(IGFX_XE2_HPG_CORE); }
+  bool supportBranchToSelect() const { return isCoreChildOf(IGFX_XE2_HPG_CORE); }
 };
 
 } // namespace IGC

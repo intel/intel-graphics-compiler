@@ -1913,8 +1913,7 @@ void OptimizeIR(CodeGenContext *const pContext) {
 
       // Flatten small memory-free branch regions (e.g. short-circuit || chains) into selects so the backend gets
       // straight-line code.
-      if (pContext->platform.supportsBranchToSelect() && pContext->m_DriverInfo.supportsBranchToSelect() &&
-          IGC_IS_FLAG_ENABLED(EnableBranchToSelect)) {
+      if (pContext->platform.supportBranchToSelect() && IGC_IS_FLAG_ENABLED(EnableBranchToSelect)) {
         mpm.add(createBranchToSelectPass());
       }
 

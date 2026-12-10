@@ -455,8 +455,6 @@ public:
 
   virtual bool UsesUnsafeFpMathAttribute() const { return false; }
 
-  virtual bool supportsBranchToSelect() const { return false; }
-
 protected:
   bool autoGRFSelection = false;
   uint8_t surfaceStateSize = 64;
