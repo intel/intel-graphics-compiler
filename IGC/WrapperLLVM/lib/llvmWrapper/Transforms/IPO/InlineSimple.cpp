@@ -32,7 +32,11 @@ using namespace llvm;
 namespace IGCLLVM {
 
 SimpleInlinerLegacyPassWrapper::SimpleInlinerLegacyPassWrapper()
+#if LLVM_VERSION_MAJOR >= 24
+    : CallGraphSCCPass(ID), UseDefaultParams(true) {
+#else
     : CallGraphSCCPass(ID), Params(llvm::getInlineParams()) {
+#endif
   initializeSimpleInlinerLegacyPassWrapperPass(*PassRegistry::getPassRegistry());
   PB.registerLoopAnalyses(LAM);
   PB.registerFunctionAnalyses(FAM);
@@ -50,6 +54,14 @@ SimpleInlinerLegacyPassWrapper::SimpleInlinerLegacyPassWrapper(InlineParams Para
   PB.registerModuleAnalyses(MAM);
   PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
 }
+
+#if LLVM_VERSION_MAJOR >= 24
+bool SimpleInlinerLegacyPassWrapper::doInitialization(CallGraph &CG) {
+  if (UseDefaultParams)
+    Params = llvm::getInlineParams(CG.getModule().getContext());
+  return CallGraphSCCPass::doInitialization(CG);
+}
+#endif
 
 bool SimpleInlinerLegacyPassWrapper::runOnSCC(CallGraphSCC &SCC) {
   TTIWP = &getAnalysis<TargetTransformInfoWrapperPass>();
@@ -115,25 +127,12 @@ Pass *createLegacyWrappedSimpleInlinerPass() {
   return llvm::createFunctionInliningPass();
 #endif
 }
-Pass *createLegacyWrappedSimpleInlinerPass(int Threshold) {
+Pass *createLegacyWrappedSimpleInlinerPass(const LLVMContext &C, int Threshold) {
 #if LLVM_VERSION_MAJOR >= 16
-  return new SimpleInlinerLegacyPassWrapper(llvm::getInlineParams(Threshold));
+  return new SimpleInlinerLegacyPassWrapper(IGCLLVM::getInlineParams(C, Threshold));
 #else
+  (void)C;
   return llvm::createFunctionInliningPass(Threshold);
-#endif
-}
-Pass *createLegacyWrappedSimpleInlinerPass(unsigned OptLevel, unsigned SizeOptLevel, bool DisableInlineHotCallSite) {
-#if LLVM_VERSION_MAJOR >= 23
-  auto Param = llvm::getInlineParamsFromOptLevel(OptLevel);
-#elif LLVM_VERSION_MAJOR >= 16
-  auto Param = llvm::getInlineParams(OptLevel, SizeOptLevel);
-#endif
-#if LLVM_VERSION_MAJOR >= 16
-  if (DisableInlineHotCallSite)
-    Param.HotCallSiteThreshold = 0;
-  return new SimpleInlinerLegacyPassWrapper(Param);
-#else
-  return llvm::createFunctionInliningPass(OptLevel, SizeOptLevel, DisableInlineHotCallSite);
 #endif
 }
 

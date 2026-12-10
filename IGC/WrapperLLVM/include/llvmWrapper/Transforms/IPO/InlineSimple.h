@@ -29,6 +29,15 @@ using namespace llvm;
 
 namespace IGCLLVM {
 
+inline InlineParams getInlineParams(const LLVMContext &C, int Threshold) {
+#if LLVM_VERSION_MAJOR >= 24
+  return llvm::getInlineParams(C, Threshold);
+#else
+  (void)C;
+  return llvm::getInlineParams(Threshold);
+#endif
+}
+
 struct SimpleInlinerLegacyPassWrapper : public CallGraphSCCPass {
   InlineParams Params;
 
@@ -36,6 +45,9 @@ struct SimpleInlinerLegacyPassWrapper : public CallGraphSCCPass {
   SimpleInlinerLegacyPassWrapper(InlineParams Params);
 
   static char ID;
+#if LLVM_VERSION_MAJOR >= 24
+  bool doInitialization(CallGraph &CG) override;
+#endif
   bool runOnSCC(CallGraphSCC &SCC) override;
   void getAnalysisUsage(AnalysisUsage &AU) const override;
   InlineCost getInlineCost(CallBase &CB);
@@ -53,12 +65,14 @@ private:
   AssumptionCacheTracker *ACT = nullptr;
   ProfileSummaryInfo *PSI = nullptr;
   bool InsertLifetime = true;
+#if LLVM_VERSION_MAJOR >= 24
+  bool UseDefaultParams = false;
+#endif
   llvm::ImportedFunctionsInliningStatistics ImportedFunctionsStats{};
 };
 
 Pass *createLegacyWrappedSimpleInlinerPass();
-Pass *createLegacyWrappedSimpleInlinerPass(int Threshold);
-Pass *createLegacyWrappedSimpleInlinerPass(unsigned OptLevel, unsigned SizeOptLevel, bool DisableInlineHotCallSite);
+Pass *createLegacyWrappedSimpleInlinerPass(const LLVMContext &C, int Threshold);
 
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrapper that preserves IGC's legacy SCC inlining algorithm by running the legacy

@@ -455,8 +455,9 @@ static void CommonOCLBasedPasses(OpenCLProgramContext *pContext) {
 
     if (!IGC::ForceAlwaysInline(pContext)) {
       int Threshold = IGC_GET_FLAG_VALUE(OCLInlineThreshold);
-      IGC_ADD_PASS(npm, lpm, IGCLLVM::SimpleInlinerNPMWrapper(llvm::getInlineParams(Threshold), &TLI),
-                   IGCLLVM::createLegacyWrappedSimpleInlinerPass(Threshold));
+      llvm::LLVMContext &C = pContext->getModule()->getContext();
+      IGC_ADD_PASS(npm, lpm, IGCLLVM::SimpleInlinerNPMWrapper(IGCLLVM::getInlineParams(C, Threshold), &TLI),
+                   IGCLLVM::createLegacyWrappedSimpleInlinerPass(C, Threshold));
     } else {
       IGC_ADD_PASS(npm, lpm, AlwaysInlinerPass(), IGCLLVM::createAlwaysInlinerLegacyPass());
     }
