@@ -1068,7 +1068,14 @@ void InlineRaytracing::LowerSlotAssignments(Function &F) {
 
   for (auto *I : createRQInstructions) {
     IRB.SetInsertPoint(I);
-    auto *rqObject = IRB.CreateAlloca(m_RQObjectType);
+    AllocaInst *rqObject = nullptr;
+    // Put fixed RQ storage in entry for SROA; keep initialization at the
+    // original allocation point.
+    {
+      RTBuilder::InsertPointGuard Guard(IRB);
+      IRB.SetInsertPoint(&*F.getEntryBlock().getFirstInsertionPt());
+      rqObject = IRB.CreateAlloca(m_RQObjectType);
+    }
     auto *slotPtr = getAtIndexFromRayQueryObject(IRB, rqObject, 0);
     IRB.CreateStore(I->getOperand(0), slotPtr);
 
