@@ -394,7 +394,7 @@ public:
   void emitExtract(llvm::Instruction *inst);
   void emitExtractBool(llvm::ExtractElementInst *Extract, CVariable *Vector);
   bool isVectorIndexInBounds(llvm::Instruction *Inst, llvm::Value *Index, unsigned NumElts) const;
-  CVariable *clampVectorIndex(CVariable *IndexVar, bool IsIndexUnpacked, unsigned NumElts);
+  CVariable *clampVectorIndex(CVariable *IndexVar, unsigned IndexStride, unsigned NumElts);
   void emitBitCast(llvm::BitCastInst *btCst);
   void emitBitcastfromstruct(llvm::GenIntrinsicInst *BCFromStruct);
   void emitBitcasttostruct(llvm::GenIntrinsicInst *BCToStruct);
