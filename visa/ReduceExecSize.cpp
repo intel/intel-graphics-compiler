@@ -206,9 +206,12 @@ bool HWConformity::checkSrcCrossGRF(INST_LIST_ITER &iter, G4_BB *bb) {
       }
 
       auto doSplit = [&](bool canCrossGRF) -> void {
-        if (inst->usesFlag() ||
+        if (inst->usesFlag() || inst->useAcc() ||
             (!bb->isAllLaneActive() && !inst->isWriteEnableInst())) {
-          // splitting may be unsafe, insert a move then split the move
+          // splitting may be unsafe, insert a move then split the move.
+          // An inst with implicit acc (e.g., addc/subb) must not be split here:
+          // each half would write its result starting at acc0.0, but the
+          // consumer of acc is not split along with it.
           G4_Operand *newSrc =
               insertMovBefore(iter, i, inst->getSrc(i)->getType(), bb);
           inst->setSrc(newSrc, i);
