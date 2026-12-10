@@ -466,13 +466,20 @@ bool ConstantCoalescing::safeToMoveInstUp(Instruction *inst, Instruction *newLoc
   return true;
 }
 
-// 32 dwords, meaning 8 owords; This would allow us to use 4 GRFs.
-// Hardware limit is 8 GRFs but could build pressure on RA. Hence keeping it to 4 for now.
-#define MAX_OWLOAD_SIZE (32 * 4)
-
-// Maximum size of vector in elements. This is currently limited by the the size
-// of the extract mask (see emitVectorBitcast).
+// Maximum size of vector in elements for sub-DWORD loads and loads without LSC. This is limited by the size of the
+// extract mask (see emitVectorBitcast). Uniform LSC loads of D32/D64 elements use MAX_LSC_UNIFORM_NUM_ELEMENTS instead;
+// ExtractMaskWrapper turns the extract mask off for their vectors longer than 32 elements.
 #define MAX_VECTOR_NUM_ELEMENTS 32
+
+// Maximum number of elements of a uniform LSC load.
+#define MAX_LSC_UNIFORM_NUM_ELEMENTS 64
+
+// Maximum size of a uniform load in bytes when the scalar pipe is enabled: one GRF, due to a scalar-RA limitation.
+#define SCALAR_PIPE_MAX_LOAD_BYTES 64
+
+// Default and largest values of ConstantCoalescingMaxLoadSize, the maximum size of a merged uniform load in bytes.
+#define DEFAULT_UNIFORM_MAX_LOAD_BYTES 128
+#define LARGEST_UNIFORM_MAX_LOAD_BYTES 512
 
 bool ConstantCoalescing::isProfitableLoad(const Instruction *I, uint32_t &MaxEltPlus) const {
   auto *LoadTy = I->getType();
@@ -919,16 +926,29 @@ void ConstantCoalescing::ProcessBlock(BasicBlock *blk, std::vector<BufChunk *> &
   } // loop over inst in block
 }
 
-bool ConstantCoalescing::profitableChunkSize(uint32_t ub, uint32_t lb, uint32_t eltSizeInBytes) {
-  IGC_ASSERT(ub >= lb);
-  return profitableChunkSize(ub - lb, eltSizeInBytes);
+// A uniform chunk may grow up to ConstantCoalescingMaxLoadSize bytes (128 by default), capped at what one load message
+// reads on the platform: up to MAX_LSC_UNIFORM_NUM_ELEMENTS elements in getMaxLSCBlockMsgSize() bytes with LSC, or
+// getMaxBlockMsgSize() bytes with an OWORD block load. Loads limited by the extract mask (sub-DWORD, or without LSC)
+// keep MAX_VECTOR_NUM_ELEMENTS.
+bool ConstantCoalescing::profitableChunkSize(uint32_t ChunkSize, uint32_t EltSizeInBytes, Instruction *Load) const {
+  const bool IsLSC = EmitPass::shouldGenerateLSCQuery(*m_ctx, Load) == Tristate::True;
+  uint32_t MaxBytes = SCALAR_PIPE_MAX_LOAD_BYTES;
+  if (!IGC_GET_FLAG_VALUE(EnableScalarPipe)) {
+    MaxBytes = getUniformMaxLoadBytes();
+    MaxBytes = std::min(MaxBytes, IsLSC ? m_ctx->platform.getMaxLSCBlockMsgSize()
+                                        : m_ctx->platform.getMaxBlockMsgSize(/*isSLM*/ false));
+  }
+  const uint32_t MaxElts = (IsLSC && EltSizeInBytes >= 4) ? MAX_LSC_UNIFORM_NUM_ELEMENTS : MAX_VECTOR_NUM_ELEMENTS;
+  return ChunkSize <= std::min(MaxBytes / EltSizeInBytes, MaxElts);
 }
 
-bool ConstantCoalescing::profitableChunkSize(uint32_t chunkSize, uint32_t eltSizeInBytes) {
-  // limit the size to one GRF due to scalar-RA limitation
-  if (IGC_GET_FLAG_VALUE(EnableScalarPipe))
-    return chunkSize * eltSizeInBytes <= 64 && chunkSize <= MAX_VECTOR_NUM_ELEMENTS;
-  return chunkSize * eltSizeInBytes <= MAX_OWLOAD_SIZE && chunkSize <= MAX_VECTOR_NUM_ELEMENTS;
+// ConstantCoalescingMaxLoadSize, if it is a power of two from DEFAULT_UNIFORM_MAX_LOAD_BYTES to
+// LARGEST_UNIFORM_MAX_LOAD_BYTES (128, 256 or 512); DEFAULT_UNIFORM_MAX_LOAD_BYTES otherwise.
+uint32_t ConstantCoalescing::getUniformMaxLoadBytes() {
+  const uint32_t Bytes = IGC_GET_FLAG_VALUE(ConstantCoalescingMaxLoadSize);
+  if (isPowerOf2_32(Bytes) && Bytes >= DEFAULT_UNIFORM_MAX_LOAD_BYTES && Bytes <= LARGEST_UNIFORM_MAX_LOAD_BYTES)
+    return Bytes;
+  return DEFAULT_UNIFORM_MAX_LOAD_BYTES;
 }
 
 /// check if two access have the same buffer-base
@@ -1422,7 +1442,7 @@ bool ConstantCoalescing::MergeUniformLoad(Instruction *load, Value *bufIdxV, uin
     const uint64_t lb = std::min(eltid, cur_chunk->chunkStart);
     const uint64_t ub = std::max(eltid + (uint64_t)maxEltPlus, cur_chunk->chunkStart + (uint64_t)cur_chunk->chunkSize);
     const uint64_t chunkRange = ub - lb;
-    if (chunkRange > UINT32_MAX || !profitableChunkSize(static_cast<uint32_t>(chunkRange), scalarSizeInBytes) ||
+    if (chunkRange > UINT32_MAX || !profitableChunkSize(static_cast<uint32_t>(chunkRange), scalarSizeInBytes, load) ||
         !(isDwordAligned || eltid >= cur_chunk->chunkStart) ||
         !CanMergeWithoutOOB(cur_chunk, lb, RoundChunkSize(static_cast<uint32_t>(chunkRange)), addrSpace,
                             access ? &*access : nullptr))

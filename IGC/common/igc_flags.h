@@ -534,6 +534,11 @@ DECLARE_IGC_REGKEY(bool, EnableWideLSCConstantCoalescing, false,
                    "Let a non-uniform stateful D32/D64 constant coalescing chunk grow to the full LSC message width, "
                    "32 bytes per lane at SIMD16 on a 64-byte GRF platform, instead of one OWORD.",
                    ALWAYS)
+DECLARE_IGC_REGKEY(DWORD, ConstantCoalescingMaxLoadSize, 128,
+                   "Largest load, in bytes, that constant coalescing may merge uniform loads into: 128, 256 or 512. "
+                   "Other values mean 128. It is capped at the maximum load size of the platform, e.g. 256 bytes of "
+                   "DWORDs with LSC.",
+                   ALWAYS)
 DECLARE_IGC_REGKEY(bool, EnableTextureLoadCoalescing, false, "Enable merging non-uniform loads from bindless textures",
                    DEBUG_ONLY)
 DECLARE_IGC_REGKEY_UMD(bool, UseHDCTypedReadForAllTextures, false,

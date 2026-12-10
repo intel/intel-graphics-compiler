@@ -270,9 +270,10 @@ private:
                              const LoopExitAccess &exitAccess);
   llvm::Value *GetOrCreateExitPhi(llvm::PHINode *basePhi, llvm::Instruction *inLoopBase, llvm::Instruction *inLoopValue,
                                   WIAnalysis::WIDependancy dep, llvm::Instruction *replaced);
-  /// Is this a chunk we should be creating?
-  static bool profitableChunkSize(uint32_t ub, uint32_t lb, uint32_t eltSizeInBytes);
-  static bool profitableChunkSize(uint32_t chunkSize, uint32_t eltSizeInBytes);
+  /// Does a chunk of ChunkSize elements fit in the maximum load size?
+  bool profitableChunkSize(uint32_t ChunkSize, uint32_t EltSizeInBytes, llvm::Instruction *Load) const;
+  /// Maximum size of a merged uniform load in bytes, from the ConstantCoalescingMaxLoadSize regkey
+  static uint32_t getUniformMaxLoadBytes();
   /// check if two access have the same buffer-base
   static bool CompareBufferBase(const llvm::Value *bufIdxV1, uint bufid1, const llvm::Value *bufIdxV2, uint bufid2);
   /// find element base and element imm-offset
