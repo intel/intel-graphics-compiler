@@ -31,6 +31,7 @@ SPDX-License-Identifier: MIT
 #include "Compiler/CISACodeGen/GenCodeGenModule.h"
 #include "Compiler/ModuleAllocaAnalysis.hpp"
 #include "common/igc_regkeys.hpp"
+#include "llvmWrapper/Analysis/Loads.h"
 #include "llvmWrapper/Analysis/ValueTracking.h"
 
 #include "Probe/Assertion.h"
@@ -161,9 +162,9 @@ bool canSplitLoadOfSelectPtr(LoadInst *LI, SelectInst *SI, bool UseScratchSpaceP
   NeedPredicatedLoads =
       !UseScratchSpacePrivateMemory ||
       (!isa<AllocaInst>(IGCLLVM::getUnderlyingObject(PtrTrue, DL)) &&
-       !isSafeToLoadUnconditionally(PtrTrue, LI->getType(), LI->getAlign(), DL, /*ScanFrom=*/nullptr)) ||
+       !IGCLLVM::isSafeToLoadUnconditionally(PtrTrue, LI->getType(), LI->getAlign(), DL, /*ScanFrom=*/nullptr)) ||
       (!isa<AllocaInst>(IGCLLVM::getUnderlyingObject(PtrFalse, DL)) &&
-       !isSafeToLoadUnconditionally(PtrFalse, LI->getType(), LI->getAlign(), DL, /*ScanFrom=*/nullptr));
+       !IGCLLVM::isSafeToLoadUnconditionally(PtrFalse, LI->getType(), LI->getAlign(), DL, /*ScanFrom=*/nullptr));
   if (NeedPredicatedLoads && IGC_IS_FLAG_ENABLED(DisablePredicatedLoadForAllocaPtrSelectSplit)) {
     NeedPredicatedLoads = false;
   }

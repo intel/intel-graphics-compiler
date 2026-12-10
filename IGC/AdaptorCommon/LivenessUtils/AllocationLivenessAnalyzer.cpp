@@ -28,6 +28,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Instructions.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/Analysis/LoopInfo.h"
 
 using namespace llvm;
 using namespace IGC;
@@ -251,7 +252,7 @@ AllocationLivenessAnalyzer::LivenessData::LivenessData(Instruction *allocationIn
   const auto loopsInPreorder = LI.getLoopsInPreorder();
   for (const auto *loop : llvm::reverse(loopsInPreorder)) {
     SmallVector<std::pair<BasicBlock *, BasicBlock *>> exitEdges;
-    loop->getExitEdges(exitEdges);
+    IGCLLVM::getExitEdges(LI, *loop, exitEdges);
 
     if (llvm::any_of(exitEdges,
                      [&](auto edge) { return bbOutSet.contains(edge.first) && bbInSet.contains(edge.second); })) {

@@ -20,6 +20,7 @@ SPDX-License-Identifier: MIT
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/IR/Dominators.h"
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/Analysis/LoopInfo.h"
 #include "llvmWrapper/IR/Instructions.h"
 
 using namespace llvm;
@@ -67,7 +68,7 @@ bool CapLoopIterations::runOnFunction(Function &F) {
 
     llvm::SmallVector<std::pair<BasicBlock *, BasicBlock *>, 4> exitedges;
 
-    loop->getExitEdges(exitedges);
+    IGCLLVM::getExitEdges(loopInfo, *loop, exitedges);
 
     for (const auto &[exitingbb, exitbb] : exitedges) {
       if (auto br = dyn_cast<IGCLLVM::CondBrInst>(exitingbb->getTerminator())) {
