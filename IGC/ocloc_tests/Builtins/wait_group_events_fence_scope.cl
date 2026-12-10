@@ -41,7 +41,7 @@ __kernel void test_wait_group_events(const __global float *in, __global float *o
 // RUN: -igc_opts 'DumpVISAASMToConsole=1'" \
 // RUN: | FileCheck %s --check-prefix=CHECK-DEV
 
-// CHECK-DEV: lsc_fence.ugm.invalidate
+// CHECK-DEV: lsc_fence.ugm.evict.tile
 
 __kernel void test_device_fence(const __global float *in, __global float *out) {
   out[get_global_id(0)] = in[get_global_id(0)];

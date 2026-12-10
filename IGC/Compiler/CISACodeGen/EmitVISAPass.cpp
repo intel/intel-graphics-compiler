@@ -17513,6 +17513,33 @@ bool EmitPass::mayHaveStoreLeavingDirtyL1(const Function &F) {
   return HasStore;
 }
 
+bool EmitPass::needsL1Evict(const Function &F, bool GlobalMemFence, bool L1Invalidate, bool L1Evict, LSC_SCOPE Scope) {
+  // An acquire wider than the work-group evicts too. Invalidate keeps dirty lines, and a line cached
+  // on this Xe-core before another one released new data keeps its stale bytes when a work-item here
+  // writes other bytes of it.
+  bool IsWideAcquire = GlobalMemFence && L1Invalidate && Scope > LSC_SCOPE_GROUP;
+  if (!L1Evict && !IsWideAcquire)
+    return false;
+
+  // A system release on integrated parts: the GPU caches host memory past L1 there, and a fence with
+  // op none does not flush it at any scope. Evict and invalidate do, so a system acq_rel, which keeps
+  // invalidate, needs no evict.
+  if (Scope == LSC_SCOPE_SYSREL && m_currShader->m_Platform->isIntegratedGraphics())
+    return true;
+
+  // Skip the evict only when the default L1 store policy is known to leave no dirty data in L1,
+  // i.e. it is neither write-back nor write-streaming. Keep it when the default does not set the L1
+  // policy, e.g. leaves it to state.
+  int StoreCacheDefault = m_pCtx->getModuleMetaData()->compOpt.StoreCacheDefault;
+  auto L1 = getL1CacheControlFromDefault<StoreCacheControl>(StoreCacheDefault);
+  if (!L1 || leavesDirtyL1(*L1))
+    return true;
+
+  // The work-items of a work-group share one L1, so only a wider fence has to look for stores with
+  // their own write-back or write-streaming policy.
+  return Scope > LSC_SCOPE_GROUP && mayHaveStoreLeavingDirtyL1(F);
+}
+
 // Scope of a system release or acquire fence.
 LSC_SCOPE EmitPass::getSystemFenceScope(bool Acquire) const {
   const CPlatform *Platform = m_currShader->m_Platform;
@@ -17616,19 +17643,7 @@ void EmitPass::emitMemoryFence(llvm::Instruction *inst) {
       Scope = LSC_SCOPE_GROUP;
     }
     bool IsAcqRel = L1_Evict && L1_Invalidate;
-    // Skip L1 evict only when the default L1 store policy is known to leave no dirty data in L1,
-    // i.e. it is neither write-back nor write-streaming. Keep it when the default does not set
-    // the L1 policy, e.g. leaves it to state, and for fences wider than the work-group (its
-    // work-items share one L1) when a store may have its own write-back or write-streaming policy.
-    // Keep it for a system release on integrated parts: the GPU caches host memory past L1 there,
-    // and a fence with op none does not flush it at any scope. Evict and invalidate do, so a
-    // system acq_rel, which keeps invalidate, needs no evict.
-    bool IsIntegratedSystemRelease = Scope == LSC_SCOPE_SYSREL && m_currShader->m_Platform->isIntegratedGraphics();
-    if (L1_Evict && !IsIntegratedSystemRelease && m_pCtx->type == ShaderType::OPENCL_SHADER) {
-      int StoreCacheDefault = m_pCtx->getModuleMetaData()->compOpt.StoreCacheDefault;
-      if (auto L1 = getL1CacheControlFromDefault<StoreCacheControl>(StoreCacheDefault))
-        L1_Evict = leavesDirtyL1(*L1) || (Scope > LSC_SCOPE_GROUP && mayHaveStoreLeavingDirtyL1(*inst->getFunction()));
-    }
+    L1_Evict = needsL1Evict(*inst->getFunction(), Global_Mem_Fence, L1_Invalidate, L1_Evict, Scope);
     // On some products cache is not flushed for scope < tile.
     if (Global_Mem_Fence && (L1_Invalidate || L1_Evict) && (Scope < LSC_SCOPE_TILE) &&
         (m_currShader->m_Platform->getPlatformInfo().eProductFamily == IGFX_DG2 ||
