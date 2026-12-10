@@ -53,8 +53,9 @@ inline bool haveNoCommonBitsSet(const llvm::Value *V1, const llvm::Value *V2, co
 #endif
 }
 
-inline llvm::ConstantRange computeConstantRange(const llvm::Value *V, bool ForSigned, const llvm::DataLayout &DL,
-                                                bool UseInstrInfo = true, llvm::AssumptionCache *AC = nullptr,
+inline llvm::ConstantRange computeConstantRange(const llvm::Value *V, bool ForSigned,
+                                                [[maybe_unused]] const llvm::DataLayout &DL, bool UseInstrInfo = true,
+                                                llvm::AssumptionCache *AC = nullptr,
                                                 const llvm::Instruction *CtxI = nullptr,
                                                 const llvm::DominatorTree *DT = nullptr, unsigned Depth = 0) {
 #if LLVM_VERSION_MAJOR >= 23
