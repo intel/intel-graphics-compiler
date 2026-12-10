@@ -1425,6 +1425,10 @@ public:
 
   bool supportHeaderRTW() const { return (!isCoreChildOf(IGFX_XE2_HPG_CORE)); }
 
+  // Otherwise the blend state index is supplied in the RTW header or, with
+  // efficient 64-bit addressing, in the low bits of the surface state address.
+  bool isBlendStateIndexInRTWExtendedDescriptor() const { return !supportHeaderRTW() && !hasEfficient64bEnabled(); }
+
   bool preemptionSupported() const {
     if (isCoreChildOf(IGFX_XE_HPC_CORE) && !isCoreChildOf(IGFX_XE2_HPG_CORE))
       return false;
