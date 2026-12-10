@@ -15,6 +15,7 @@ SPDX-License-Identifier: MIT
 #include "llvm/Analysis/CallGraph.h"
 #include "llvm/IR/AbstractCallSite.h"
 #include "IGC/common/LLVMWarningsPop.hpp"
+#include <iterator>
 
 namespace IGCLLVM {
 // Compatibility for CallGraphNode::removeCallEdgeFor(CallBase&), removed in LLVM 22. Drops the call-graph
@@ -34,6 +35,15 @@ inline void removeCallEdgeFor(llvm::CallGraphNode *Node, llvm::CallGraph &CG, ll
     }
   }
   IGC_ASSERT_MESSAGE(false, "Cannot find callsite to remove!");
+#endif
+}
+
+inline void removeAllCalledFunctions(llvm::CallGraphNode *Node) {
+#if LLVM_VERSION_MAJOR >= 24
+  while (!Node->empty())
+    Node->removeCallEdge(std::prev(Node->end()));
+#else
+  Node->removeAllCalledFunctions();
 #endif
 }
 

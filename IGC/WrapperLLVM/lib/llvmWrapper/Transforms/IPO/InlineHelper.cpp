@@ -38,7 +38,7 @@ bool removeDeadFunctions(CallGraph &CG, bool AlwaysInlineOnly) {
 
   auto RemoveCGN = [&](CallGraphNode *CGN) {
     // Remove any call graph edges from the function to its callees.
-    CGN->removeAllCalledFunctions();
+    IGCLLVM::removeAllCalledFunctions(CGN);
 
     // Remove any edges from the external node to the function's call graph
     // node.  These edges might have been made irrelegant due to
@@ -486,7 +486,7 @@ bool inlineCallsImpl(CallGraphSCC &SCC, CallGraph &CG, std::function<AssumptionC
         CallGraphNode *CalleeNode = CG[Callee];
 
         // Remove any call graph edges from the callee to its callees.
-        CalleeNode->removeAllCalledFunctions();
+        IGCLLVM::removeAllCalledFunctions(CalleeNode);
 
         // Removing the node for callee from the call graph and delete it.
         delete CG.removeFunctionFromModule(CalleeNode);
