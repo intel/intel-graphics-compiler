@@ -1094,9 +1094,12 @@ CVariable *CoalescingEngine::PrepareExplicitPayloadShuffle(CShader *outProgram, 
   }
 
   if (allUniform) {
+    // The second-half (EMASK_H2) send reuses this payload, so lane L reads channel L - 16. Write all 16
+    // channels NoMask so that channel is valid even when lane L - 16 is inactive in divergent control flow.
     for (uint i = 0; i < numOperands; i++) {
       Value *val = m_PayloadMapping.GetPayloadElementToValueMapping(inst, i);
       CVariable *data = outProgram->GetSymbol(val);
+      encoder->SetNoMask();
       encoder->SetDstSubVar(i /* numSubVarsPerOperand*/);
       encoder->SetSimdSize(SIMDMode::SIMD16);
       encoder->SetSrcSubVar(0, 0);
