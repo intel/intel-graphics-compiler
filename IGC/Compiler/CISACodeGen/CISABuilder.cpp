@@ -7189,15 +7189,16 @@ void CEncoder::bdpas(CVariable *Dst, CVariable *Acc, CVariable *B, PrecisionType
   // to provide double the amount of scaling parameters.
   // New part of scaling parameters needs to be separated
   // by a stride of 32 elements.
-  auto insertStrideIntoScaling = [this](CVariable *Src, CVariable *&Dst, uint16_t OriginalStride, uint16_t DataSize,
-                                        e_alignment Align) {
+  auto insertStrideIntoScaling = [this](CVariable *Src, CVariable *&Dst, uint16_t OriginalStride, uint16_t DataSize) {
     IGC_ASSERT(DataSize <= OriginalStride);
     IGC_ASSERT(OriginalStride * 2 <= Src->GetNumberElement());
     VISA_Exec_Size moveExecSize = visaExecSize(lanesToSIMDMode((DataSize)));
     const VISA_EMask_Ctrl moveEMask = ConvertMaskToVisaType(m_encoderState.m_mask, true /*noMask*/);
 
     const uint16_t stride = 32;
-    Dst = this->m_program->GetNewVariable(DataSize + stride, Src->GetType(), Align, Src->IsUniform(),
+    // BDPAS requires the base variable of a scale operand to be GRF-aligned,
+    // whatever the alignment of Src.
+    Dst = this->m_program->GetNewVariable(DataSize + stride, Src->GetType(), EALIGN_GRF, Src->IsUniform(),
                                           CName(Src->getName(), "StridedScale"));
 
     VISA_GenVar *srcVisa = GetVISAVariable(Src);
@@ -7206,16 +7207,26 @@ void CEncoder::bdpas(CVariable *Dst, CVariable *Acc, CVariable *B, PrecisionType
     VISA_VectorOpnd *dstOpnd = nullptr;
     VISA_VectorOpnd *srcOpnd = nullptr;
 
+    // Src may be an alias at a nonzero offset of its root variable, such as a
+    // scale within a 2D block read payload. Its vISA variable starts at the root,
+    // so the alias offset is part of the source offset.
+    IGC_ASSERT(Src->GetElemSize() == 1);
+    const uint32_t FirstOffset = Src->GetAliasOffset();
+    const uint32_t SecondOffset = Src->GetAliasOffset() + OriginalStride;
+
     // first part (before stride)
     V(vKernel->CreateVISADstOperand(dstOpnd, dstVisa, 1, 0, 0));
-    V(vKernel->CreateVISASrcOperand(srcOpnd, srcVisa, MODIFIER_NONE, 1, 1, 0, 0, 0));
+    V(vKernel->CreateVISASrcOperand(srcOpnd, srcVisa, MODIFIER_NONE, 1, 1, 0,
+                                    int_cast<unsigned char>(FirstOffset / getGRFSize()),
+                                    int_cast<unsigned char>(FirstOffset % getGRFSize())));
 
     V(vKernel->AppendVISADataMovementInst(ISA_MOV, nullptr, false, moveEMask, moveExecSize, dstOpnd, srcOpnd));
 
     // second part (after stride)
     V(vKernel->CreateVISADstOperand(dstOpnd, dstVisa, 1, 0, stride));
-    V(vKernel->CreateVISASrcOperand(srcOpnd, srcVisa, MODIFIER_NONE, 1, 1, 0, OriginalStride / getGRFSize(),
-                                    OriginalStride % getGRFSize()));
+    V(vKernel->CreateVISASrcOperand(srcOpnd, srcVisa, MODIFIER_NONE, 1, 1, 0,
+                                    int_cast<unsigned char>(SecondOffset / getGRFSize()),
+                                    int_cast<unsigned char>(SecondOffset % getGRFSize())));
 
     V(vKernel->AppendVISADataMovementInst(ISA_MOV, nullptr, false, moveEMask, moveExecSize, dstOpnd, srcOpnd));
   };
@@ -7229,16 +7240,16 @@ void CEncoder::bdpas(CVariable *Dst, CVariable *Acc, CVariable *B, PrecisionType
       // into a GRF-aligned variable (src3/src4 sub-register rules).
       CVariable *scalingAlignedB = nullptr;
       CVariable *scalingAlignedA = nullptr;
-      insertStrideIntoScaling(BScaling, scalingAlignedB, 32, 32, EALIGN_GRF);
-      insertStrideIntoScaling(AScaling, scalingAlignedA, 32, 32, EALIGN_GRF);
+      insertStrideIntoScaling(BScaling, scalingAlignedB, 32, 32);
+      insertStrideIntoScaling(AScaling, scalingAlignedA, 32, 32);
       BScaling = scalingAlignedB;
       AScaling = scalingAlignedA;
     }
   } else if (scaleNeedsStriding) {
     CVariable *scalingStridedB = nullptr;
     CVariable *scalingStridedA = nullptr;
-    insertStrideIntoScaling(BScaling, scalingStridedB, 16, 16, BScaling->GetAlign());
-    insertStrideIntoScaling(AScaling, scalingStridedA, 16, 8, AScaling->GetAlign());
+    insertStrideIntoScaling(BScaling, scalingStridedB, 16, 16);
+    insertStrideIntoScaling(AScaling, scalingStridedA, 16, 8);
     BScaling = scalingStridedB;
     AScaling = scalingStridedA;
   }
