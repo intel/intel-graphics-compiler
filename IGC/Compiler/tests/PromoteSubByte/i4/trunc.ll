@@ -66,6 +66,15 @@ define spir_func void @test_trunc8to4_vector4(ptr %src, ptr %dst) {
   ret void
 }
 
+; Only the low 4 bits of each element are packed: <3, 10, 15, 2>.
+; CHECK-LABEL: define spir_func void @test_trunc8to4_const(ptr %dst)
+; CHECK-NEXT: store <2 x i8> <i8 -93, i8 47>, ptr %dst, align 2
+define spir_func void @test_trunc8to4_const(ptr %dst) {
+  %1 = trunc <4 x i8> <i8 83, i8 10, i8 -1, i8 18> to <4 x i4>
+  store <4 x i4> %1, ptr %dst, align 2
+  ret void
+}
+
 ;
 ; Tests for trunc i32 to i4
 ;

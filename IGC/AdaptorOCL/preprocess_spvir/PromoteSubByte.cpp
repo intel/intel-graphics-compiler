@@ -1458,7 +1458,7 @@ Constant *PromoteSubByte::packConstantInt4Vector(Value *input) {
 
   SmallVector<Constant *, 32> values;
   for (unsigned i = 0; i < data.size(); i += 2) {
-    uint8_t value = data[i] | (data[i + 1] << 4);
+    uint8_t value = (data[i] & 0b1111) | (data[i + 1] << 4);
     values.push_back(ConstantInt::get(Type::getInt8Ty(input->getContext()), value));
   }
 

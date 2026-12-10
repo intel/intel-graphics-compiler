@@ -54,7 +54,7 @@ define spir_func void @test_sext4to32_vector2(ptr %dst) {
 ;
 
 ; CHECK-LABEL: define spir_func void @test_sext1to4_scalar(ptr %dst)
-; CHECK-NEXT: store i8 -1, ptr %dst
+; CHECK-NEXT: store i8 15, ptr %dst
 define spir_func void @test_sext1to4_scalar(ptr %dst) {
   %1 = sext i1 true to i4
   store i4 %1, ptr %dst
