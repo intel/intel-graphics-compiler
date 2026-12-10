@@ -17,8 +17,10 @@ SPDX-License-Identifier: MIT
 #include "IGC/common/LLVMWarningsPop.hpp"
 
 namespace IGCLLVM {
-using GenericOptTable =
-#if LLVM_VERSION_MAJOR >= 16
+using OptTable =
+#if LLVM_VERSION_MAJOR >= 24
+    llvm::opt::OptTable;
+#elif LLVM_VERSION_MAJOR >= 16
     llvm::opt::GenericOptTable;
 #else  // LLVM_VERSION_MAJOR
     llvm::opt::OptTable;

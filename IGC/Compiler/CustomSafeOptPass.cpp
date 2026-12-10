@@ -98,6 +98,7 @@ cmp+sel to avoid expensive VxH mov.
 #include "llvmWrapper/IR/InstVisitor.h"
 #include "llvmWrapper/IR/DIBuilder.h"
 #include "llvmWrapper/IR/DebugInfo.h"
+#include "llvmWrapper/Transforms/Utils/Local.h"
 #include "llvmWrapper/IR/DerivedTypes.h"
 #include "llvmWrapper/IR/IRBuilder.h"
 #include <llvmWrapper/IR/CmpPredicate.h>
@@ -5993,7 +5994,7 @@ static Value *simplifySelectUnderCondition(Value *V, Value *Cond, bool CondIsTru
     return NewTrue;
 
   if (setSelectIncomingValues(SI, NewTrue, NewFalse, Orphans)) {
-    replaceDbgUsesWithUndef(SI);
+    IGCLLVM::replaceDbgUsesWithUndef(SI);
     Changed = true;
     enqueueSelectAndUsers(SI, Worklist);
   }

@@ -37,8 +37,8 @@ bool HasDebugInfo(llvm::Module &M) {
 /// @param pEntryPoint entry point instruction to add new instructions before.
 /// @isIndirect true iff pNewValue type is a pointer to source variable type.
 /// @return new call instruction to llvm.dbg.value intrinsic
-llvm::Instruction *UpdateGlobalVarDebugInfo(llvm::GlobalVariable *pGlobalVar, llvm::Value *pNewVal,
-                                            llvm::Instruction *pEntryPoint, bool isIndirect) {
+IGCLLVM::DbgInstPtr UpdateGlobalVarDebugInfo(llvm::GlobalVariable *pGlobalVar, llvm::Value *pNewVal,
+                                             llvm::Instruction *pEntryPoint, bool isIndirect) {
   llvm::Function *userFunc = pEntryPoint->getParent()->getParent();
   llvm::Module &M = *userFunc->getParent();
   llvm::NamedMDNode *CU_Nodes = M.getNamedMetadata("llvm.dbg.cu");
@@ -94,8 +94,8 @@ llvm::Instruction *UpdateGlobalVarDebugInfo(llvm::GlobalVariable *pGlobalVar, ll
       return Builder.insertDeclare(pNewVal, llvm::cast<llvm::DILocalVariable>(Var), Builder.createExpression(),
                                    locToUse, pEntryPoint);
 
-    return Builder.insertDbgValueIntrinsic(pNewVal, 0, llvm::cast<llvm::DILocalVariable>(Var),
-                                           Builder.createExpression(), locToUse, pEntryPoint);
+    return Builder.insertDbgValue(pNewVal, 0, llvm::cast<llvm::DILocalVariable>(Var), Builder.createExpression(),
+                                  locToUse, pEntryPoint);
   }
   return nullptr;
 }

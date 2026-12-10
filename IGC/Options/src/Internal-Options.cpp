@@ -34,7 +34,10 @@ using llvm::raw_ostream;
 #undef PREFIX
 #endif
 
-#if LLVM_VERSION_MAJOR >= 22
+#if LLVM_VERSION_MAJOR >= 24
+#define OPTTABLE_CODE
+#include "igc/Options/InternalOptions.inc"
+#elif LLVM_VERSION_MAJOR >= 22
 static const OptTable::Info InternalInfoTable[] = {
 #define OPTION(PREFIX, NAME, ID, KIND, GROUP, ALIAS, ALIASARGS, FLAGS, VISIBILITY, PARAM, HELPTEXT,                    \
                HELPTEXTSFORVARIANTS, METAVAR, VALUES, SUBCOMMANDIDS_OFFSET)                                            \
@@ -76,7 +79,7 @@ static const OptTable::Info InternalInfoTable[] = {
 };
 #endif
 
-#if LLVM_VERSION_MAJOR >= 22
+#if LLVM_VERSION_MAJOR >= 22 && LLVM_VERSION_MAJOR < 24
 #define OPTTABLE_STR_TABLE_CODE
 #include "igc/Options/InternalOptions.inc"
 #undef PREFIX
@@ -88,13 +91,15 @@ static const OptTable::Info InternalInfoTable[] = {
 #endif
 
 namespace {
-class IGCInternalOptTable : public IGCLLVM::GenericOptTable {
+class IGCInternalOptTable : public IGCLLVM::OptTable {
 public:
-#if LLVM_VERSION_MAJOR >= 22
+#if LLVM_VERSION_MAJOR >= 24
+  IGCInternalOptTable() : IGCLLVM::OptTable(optionTables()) {
+#elif LLVM_VERSION_MAJOR >= 22
   IGCInternalOptTable()
-      : IGCLLVM::GenericOptTable(OptionStrTable, OptionPrefixesTable, InternalInfoTable){
+      : IGCLLVM::OptTable(OptionStrTable, OptionPrefixesTable, InternalInfoTable){
 #else
-  IGCInternalOptTable() : IGCLLVM::GenericOptTable(InternalInfoTable) {
+  IGCInternalOptTable() : IGCLLVM::OptTable(InternalInfoTable) {
 #endif
             OptTable &Opt = *this;
   (void)Opt;

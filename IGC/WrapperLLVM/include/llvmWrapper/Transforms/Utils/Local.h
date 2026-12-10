@@ -17,6 +17,10 @@ SPDX-License-Identifier: MIT
 #endif
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/ValueHandle.h"
+#if LLVM_VERSION_MAJOR >= 24
+#include "llvm/IR/DebugInfo.h"
+#include "llvm/IR/DebugProgramInstruction.h"
+#endif
 #include "common/LLVMWarningsPop.hpp"
 
 namespace IGCLLVM {
@@ -29,6 +33,18 @@ inline void RecursivelyDeleteTriviallyDeadInstructions(llvm::SmallVectorImpl<llv
   using namespace llvm;
 
   llvm::RecursivelyDeleteTriviallyDeadInstructions(DeadInsts, TLI, MSSAU);
+}
+
+inline bool replaceDbgUsesWithUndef(llvm::Instruction *I) {
+#if LLVM_VERSION_MAJOR >= 24
+  llvm::SmallVector<llvm::DbgVariableRecord *> DPUsers;
+  llvm::findDbgUsers(I, DPUsers);
+  for (auto *DVR : DPUsers)
+    DVR->setKillLocation();
+  return !DPUsers.empty();
+#else
+  return llvm::replaceDbgUsesWithUndef(I);
+#endif
 }
 } // namespace IGCLLVM
 #endif

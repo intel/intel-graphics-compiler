@@ -34,7 +34,10 @@ using llvm::raw_ostream;
 #undef PREFIX
 #endif
 
-#if LLVM_VERSION_MAJOR >= 22
+#if LLVM_VERSION_MAJOR >= 24
+#define OPTTABLE_CODE
+#include "igc/Options/ApiOptions.inc"
+#elif LLVM_VERSION_MAJOR >= 22
 static const OptTable::Info ApiInfoTable[] = {
 #define OPTION(PREFIX, NAME, ID, KIND, GROUP, ALIAS, ALIASARGS, FLAGS, VISIBILITY, PARAM, HELPTEXT,                    \
                HELPTEXTSFORVARIANTS, METAVAR, VALUES, SUBCOMMANDIDS_OFFSET)                                            \
@@ -53,7 +56,7 @@ static const OptTable::Info ApiInfoTable[] = {
 };
 #endif
 
-#if LLVM_VERSION_MAJOR >= 22
+#if LLVM_VERSION_MAJOR >= 22 && LLVM_VERSION_MAJOR < 24
 #define OPTTABLE_STR_TABLE_CODE
 #include "igc/Options/ApiOptions.inc"
 #undef PREFIX
@@ -65,13 +68,15 @@ static const OptTable::Info ApiInfoTable[] = {
 #endif
 
 namespace {
-class IGCApiOptTable : public IGCLLVM::GenericOptTable {
+class IGCApiOptTable : public IGCLLVM::OptTable {
 public:
-#if LLVM_VERSION_MAJOR >= 22
+#if LLVM_VERSION_MAJOR >= 24
+  IGCApiOptTable() : IGCLLVM::OptTable(optionTables()) {
+#elif LLVM_VERSION_MAJOR >= 22
   IGCApiOptTable()
-      : IGCLLVM::GenericOptTable(OptionStrTable, OptionPrefixesTable, ApiInfoTable){
+      : IGCLLVM::OptTable(OptionStrTable, OptionPrefixesTable, ApiInfoTable){
 #else
-  IGCApiOptTable() : IGCLLVM::GenericOptTable(ApiInfoTable) {
+  IGCApiOptTable() : IGCLLVM::OptTable(ApiInfoTable) {
 #endif
             OptTable &Opt = *this;
   (void)Opt;

@@ -33,9 +33,9 @@ bool HasDebugInfo(llvm::Module &M);
 /// @param pNewVal new value to map to the source variable (in the debug info)
 /// @param pEntryPoint entry point instruction to add new instructions before.
 /// @isIndirect true iff pNewValue type is a pointer to source variable type.
-/// @return new call instruction to llvm.dbg.value intrinsic
-llvm::Instruction *UpdateGlobalVarDebugInfo(llvm::GlobalVariable *pGlobalVar, llvm::Value *pNewVal,
-                                            llvm::Instruction *pEntryPoint, bool isIndirect);
+/// @return the inserted debug intrinsic or debug record
+IGCLLVM::DbgInstPtr UpdateGlobalVarDebugInfo(llvm::GlobalVariable *pGlobalVar, llvm::Value *pNewVal,
+                                             llvm::Instruction *pEntryPoint, bool isIndirect);
 
 } // namespace Utils
 } // namespace IGC

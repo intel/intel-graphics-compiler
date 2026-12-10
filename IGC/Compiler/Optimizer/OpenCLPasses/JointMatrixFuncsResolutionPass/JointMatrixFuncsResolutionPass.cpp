@@ -3094,7 +3094,7 @@ void JointMatrixFuncsResolutionPass::visitAllocaInst(AllocaInst &I) {
 #else
       Instruction *insertBefore = const_cast<Instruction *>(ddi->getInstruction());
 #endif
-      builder.insertDbgValueIntrinsic(newInst, created, builder.createExpression(), loc, insertBefore);
+      builder.insertDbgValue(newInst, created, builder.createExpression(), loc, insertBefore);
       ddi->eraseFromParent();
     }
   }

@@ -16,6 +16,14 @@ SPDX-License-Identifier: MIT
 #include "IGC/common/LLVMWarningsPop.hpp"
 
 namespace IGCLLVM {
+#if LLVM_VERSION_MAJOR >= 24
+using DbgInstPtr = llvm::DbgRecord *;
+#elif LLVM_VERSION_MAJOR >= 19
+using DbgInstPtr = llvm::DbgInstPtr;
+#else
+using DbgInstPtr = llvm::Instruction *;
+#endif
+
 class DIBuilder : public llvm::DIBuilder {
 public:
   DIBuilder(llvm::Module &M, bool AllowUnresolved = true, llvm::DICompileUnit *CU = nullptr)
@@ -25,43 +33,36 @@ public:
                                                 llvm::DINode::DIFlags Flags) {
     return llvm::DIBuilder::createInheritance(Ty, BaseTy, BaseOffset, 0, Flags);
   }
-  inline llvm::Instruction *insertDbgValueIntrinsic(llvm::Value *V, uint64_t Offset, llvm::DILocalVariable *VarInfo,
-                                                    llvm::DIExpression *Expr, const llvm::DILocation *DL,
-                                                    llvm::BasicBlock *InsertAtEnd) {
-#if LLVM_VERSION_MAJOR < 22
+  inline DbgInstPtr insertDbgValue(llvm::Value *V, uint64_t Offset, llvm::DILocalVariable *VarInfo,
+                                   llvm::DIExpression *Expr, const llvm::DILocation *DL,
+                                   llvm::BasicBlock *InsertAtEnd) {
+#if LLVM_VERSION_MAJOR >= 24
+    return llvm::DIBuilder::insertDbgValue(V, VarInfo, Expr, DL, InsertAtEnd);
+#else
     return llvm::DIBuilder::insertDbgValueIntrinsic(V, VarInfo, Expr, DL, InsertAtEnd);
-#else
-    return llvm::DIBuilder::insertDbgValueIntrinsic(V, VarInfo, Expr, DL, InsertAtEnd).dyn_cast<llvm::Instruction *>();
 #endif
   }
-  inline llvm::Instruction *insertDbgValueIntrinsic(llvm::Value *V, uint64_t Offset, llvm::DILocalVariable *VarInfo,
-                                                    llvm::DIExpression *Expr, const llvm::DILocation *DL,
-                                                    llvm::Instruction *InsertBefore) {
-#if LLVM_VERSION_MAJOR < 22
+  inline DbgInstPtr insertDbgValue(llvm::Value *V, uint64_t Offset, llvm::DILocalVariable *VarInfo,
+                                   llvm::DIExpression *Expr, const llvm::DILocation *DL,
+                                   llvm::Instruction *InsertBefore) {
+    return insertDbgValue(V, VarInfo, Expr, DL, InsertBefore);
+  }
+  inline DbgInstPtr insertDbgValue(llvm::Value *V, llvm::DILocalVariable *VarInfo, llvm::DIExpression *Expr,
+                                   const llvm::DILocation *DL, llvm::Instruction *InsertBefore) {
+#if LLVM_VERSION_MAJOR >= 24
+    return llvm::DIBuilder::insertDbgValue(V, VarInfo, Expr, DL, InsertBefore->getIterator());
+#elif LLVM_VERSION_MAJOR >= 22
+    return llvm::DIBuilder::insertDbgValueIntrinsic(V, VarInfo, Expr, DL, InsertBefore->getIterator());
+#else
     return llvm::DIBuilder::insertDbgValueIntrinsic(V, VarInfo, Expr, DL, InsertBefore);
-#else
-    return llvm::DIBuilder::insertDbgValueIntrinsic(V, VarInfo, Expr, DL, InsertBefore->getIterator())
-        .dyn_cast<llvm::Instruction *>();
 #endif
   }
-  inline llvm::Instruction *insertDbgValueIntrinsic(llvm::Value *V, llvm::DILocalVariable *VarInfo,
-                                                    llvm::DIExpression *Expr, const llvm::DILocation *DL,
-                                                    llvm::Instruction *InsertBefore) {
-#if LLVM_VERSION_MAJOR < 22
-    return llvm::DIBuilder::insertDbgValueIntrinsic(V, VarInfo, Expr, DL, InsertBefore);
+  inline DbgInstPtr insertDeclare(llvm::Value *Storage, llvm::DILocalVariable *VarInfo, llvm::DIExpression *Expr,
+                                  const llvm::DILocation *DL, llvm::Instruction *InsertBefore) {
+#if LLVM_VERSION_MAJOR >= 22
+    return llvm::DIBuilder::insertDeclare(Storage, VarInfo, Expr, DL, InsertBefore->getIterator());
 #else
-    return llvm::DIBuilder::insertDbgValueIntrinsic(V, VarInfo, Expr, DL, InsertBefore->getIterator())
-        .dyn_cast<llvm::Instruction *>();
-#endif
-  }
-  inline llvm::Instruction *insertDeclare(llvm::Value *Storage, llvm::DILocalVariable *VarInfo,
-                                          llvm::DIExpression *Expr, const llvm::DILocation *DL,
-                                          llvm::Instruction *InsertBefore) {
-#if LLVM_VERSION_MAJOR < 22
     return llvm::DIBuilder::insertDeclare(Storage, VarInfo, Expr, DL, InsertBefore);
-#else
-    return llvm::DIBuilder::insertDeclare(Storage, VarInfo, Expr, DL, InsertBefore->getIterator())
-        .dyn_cast<llvm::Instruction *>();
 #endif
   }
   inline llvm::DINamespace *createNameSpace(llvm::DIScope *Scope, llvm::StringRef Name, llvm::DIFile *File,

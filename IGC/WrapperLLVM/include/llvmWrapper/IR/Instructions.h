@@ -227,7 +227,13 @@ inline llvm::Instruction *getFirstNonPHIOrDbg(llvm::BasicBlock *BB, bool SkipPse
 #if LLVM_VERSION_MAJOR < 20
   return BB->getFirstNonPHIOrDbg(SkipPseudoOp);
 #else
+#if LLVM_VERSION_MAJOR < 24
   auto It = BB->getFirstNonPHIOrDbg(SkipPseudoOp);
+#else
+  (void)SkipPseudoOp;
+  IGC_ASSERT_MESSAGE(SkipPseudoOp, "LLVM 24+ always skips pseudo ops");
+  auto It = BB->getFirstNonPHIOrPseudoProbe();
+#endif
   return It == BB->end() ? nullptr : &*It;
 #endif
 }
@@ -236,7 +242,13 @@ inline llvm::Instruction *getFirstNonPHIOrDbgOrLifetime(llvm::BasicBlock *BB, bo
 #if LLVM_VERSION_MAJOR < 20
   return BB->getFirstNonPHIOrDbgOrLifetime(SkipPseudoOp);
 #else
+#if LLVM_VERSION_MAJOR < 24
   auto It = BB->getFirstNonPHIOrDbgOrLifetime(SkipPseudoOp);
+#else
+  (void)SkipPseudoOp;
+  IGC_ASSERT_MESSAGE(SkipPseudoOp, "LLVM 24+ always skips pseudo ops");
+  auto It = BB->getFirstNonPHIOrLifetime();
+#endif
   return It == BB->end() ? nullptr : &*It;
 #endif
 }

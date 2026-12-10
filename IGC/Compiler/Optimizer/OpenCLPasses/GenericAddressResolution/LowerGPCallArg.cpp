@@ -260,7 +260,7 @@ void replaceValueInDbgInfoIntrinsic(llvm::Value *Old, llvm::Value *New, llvm::Mo
   for (auto *E : DbgUsers) {
     llvm::Instruction *InsertPt = IGC::dbgVarAnchorInstMutable(E);
     if (IGC::dbgVarIsValue(E))
-      DIB.insertDbgValueIntrinsic(New, E->getVariable(), E->getExpression(), E->getDebugLoc().get(), InsertPt);
+      DIB.insertDbgValue(New, E->getVariable(), E->getExpression(), E->getDebugLoc().get(), InsertPt);
     else if (IGC::dbgVarIsDecl(E))
       DIB.insertDeclare(New, E->getVariable(), E->getExpression(), E->getDebugLoc().get(), InsertPt);
   }
