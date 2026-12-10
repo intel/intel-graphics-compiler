@@ -14343,6 +14343,31 @@ bool EmitPass::ScanReduceIsInt64EmulationNeeded(e_opcode op, VISA_Type type) {
          (isInt64Type && m_currShader->m_Platform->hasNoFullI64Support() && !isAndHasInt64Add);
 }
 
+bool EmitPass::ScanReduceIsInt64Bitwise(e_opcode op, VISA_Type type) {
+  return ScanReduceIs64BitType(type) && CEncoder::IsIntegerType(type) &&
+         (op == EOPCODE_AND || op == EOPCODE_OR || op == EOPCODE_XOR);
+}
+
+// Emits dst = src0 OP src1 for numQwords packed 64-bit lanes of integer and/or/xor, on platforms that emulate these
+// ops with dword ops. They treat bits independently, so a qword op equals the same op on the low and on the high
+// dword. Run them as dword ops with twice the exec size. Operands must be non-uniform.
+void EmitPass::ScanReduceEmitInt64BitwiseAsDwords(e_opcode op, uint numQwords, CVariable *dst, CVariable *src0,
+                                                  CVariable *src1) {
+  IGC_ASSERT(!src0->IsUniform() && !src1->IsUniform());
+  const uint numDwords = 2 * numQwords;
+  const uint dwordsPerInst = std::min({numDwords, 32u, 2 * getGRFSize() / int_cast<uint>(sizeof(DWORD))});
+  for (uint offset = 0; offset < numDwords; offset += dwordsPerInst) {
+    const uint16_t byteOffset = int_cast<uint16_t>(offset * sizeof(DWORD));
+    auto getPart = [&](CVariable *var) {
+      return m_currShader->GetNewAlias(var, ISA_TYPE_UD, byteOffset, int_cast<uint16_t>(dwordsPerInst), false);
+    };
+    m_encoder->SetNoMask();
+    m_encoder->SetSimdSize(lanesToSIMDMode(dwordsPerInst));
+    m_encoder->GenericAlu(op, getPart(dst), getPart(src0), getPart(src1));
+    m_encoder->Push();
+  }
+}
+
 
 // Copy identity value to dst with NoMask, then src to dst with mask. Notes:
 // * dst may be nullptr - it will be created then
@@ -14445,6 +14470,11 @@ CVariable *EmitPass::ReductionReduceHelper(e_opcode op, VISA_Type type, SIMDMode
       m_encoder->Push();
       CVariable *pMulSrc[2] = {src, temp};
       Mul64(temp, pMulSrc, simd, true /*noMask*/);
+    } else if (ScanReduceIsInt64Bitwise(op, type) && !src->IsUniform()) {
+      // The shifted half is in src0, like in the non-emulated case.
+      ScanReduceEmitInt64BitwiseAsDwords(
+          op, numLanes(simd), temp,
+          m_currShader->GetNewAlias(src, type, sizeof(QWORD) * numLanes(simd), numLanes(simd)), src);
     } else {
       IGC_ASSERT_MESSAGE(0, "Unsupported");
     }
@@ -14471,6 +14501,18 @@ void EmitPass::ReductionExpandHelper(e_opcode op, VISA_Type type, CVariable *src
       tmpMulSrc[0] = m_currShader->GetNewAlias(src, type, 0, 1, true);
       tmpMulSrc[1] = m_currShader->GetNewAlias(src, type, sizeof(QWORD), 1, true);
       Mul64(dst, tmpMulSrc, m_currShader->m_SIMDSize, false /* noMask */);
+    } else if (ScanReduceIsInt64Bitwise(op, type) && !src->IsUniform()) {
+      CVariable *tmpDst = dst->IsUniform()
+                              ? dst
+                              : m_currShader->GetNewVariable(1, type, m_encoder->GetCISADataTypeAlignment(type),
+                                                             true /* uniform */, "expandTmp");
+      ScanReduceEmitInt64BitwiseAsDwords(op, 1, tmpDst, m_currShader->GetNewAlias(src, type, sizeof(QWORD), 1), src);
+      if (!dst->IsUniform()) {
+        m_encoder->SetSimdSize(m_currShader->m_SIMDSize);
+        m_encoder->SetSrcRegion(0, 0, 1, 0);
+        m_encoder->Copy(dst, tmpDst);
+        m_encoder->Push();
+      }
     } else {
       IGC_ASSERT_MESSAGE(0, "Unsupported");
     }
