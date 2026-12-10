@@ -2559,7 +2559,10 @@ const Instruction *genx::getAVLoadKillOrNull(
   const auto *VLoadBB = FromVLoad->getParent();
   const auto *PosBB = ToPosI->getParent();
 
-  if (VLoadBB == PosBB) {
+  // If ToPosI precedes FromVLoad (e.g. a phi in a single-block loop), the path
+  // wraps around the block, so use the CFG traversal below.
+  if (VLoadBB == PosBB &&
+      (FromVLoad == ToPosI || FromVLoad->comesBefore(ToPosI))) {
     if (auto KII = std::find_if(FromVLoad->getIterator(), ToPosI->getIterator(),
                                 isAKill);
         KII != ToPosI->getIterator())
@@ -2587,9 +2590,10 @@ const Instruction *genx::getAVLoadKillOrNull(
         if (BB == PosBB)
           PosProvedReachableFromVLoad = true;
         else
-          std::copy_if(
-              succ_begin(BB), succ_end(BB), std::back_inserter(BBs),
-              [&](const BasicBlock *BB) { return !Visited.count(BB); });
+          std::copy_if(succ_begin(BB), succ_end(BB), std::back_inserter(BBs),
+                       [&](const BasicBlock *Succ) {
+                         return Succ == PosBB || !Visited.count(Succ);
+                       });
       }
 
       if (!PosProvedReachableFromVLoad)
@@ -2609,12 +2613,28 @@ const Instruction *genx::getAVLoadKillOrNull(
       KII != VLoadBB->end())
     return &*KII;
 
+  // For a wrap-around path only blocks reachable from VLoadBB can be on it.
+  llvm::SmallPtrSet<const BasicBlock *, 16> ReachableFromVLoadBB;
+  if (VLoadBB == PosBB) {
+    llvm::SmallVector<const BasicBlock *, 16> Worklist(succ_begin(VLoadBB),
+                                                       succ_end(VLoadBB));
+    while (!Worklist.empty()) {
+      const auto *BB = Worklist.pop_back_val();
+      if (BB != VLoadBB && ReachableFromVLoadBB.insert(BB).second)
+        Worklist.append(succ_begin(BB), succ_end(BB));
+    }
+  }
+  auto ShouldVisit = [&](const BasicBlock *BB) {
+    return !Visited.count(BB) &&
+           (VLoadBB != PosBB || ReachableFromVLoadBB.count(BB));
+  };
+
   Visited = {VLoadBB};
   if (ExcludeBlocksOnCfgTraversal)
     Visited.insert(ExcludeBlocksOnCfgTraversal->begin(),
                    ExcludeBlocksOnCfgTraversal->end());
   std::copy_if(pred_begin(PosBB), pred_end(PosBB), std::back_inserter(BBs),
-               [&](const BasicBlock *BB) { return !Visited.count(BB); });
+               ShouldVisit);
 
   while (!BBs.empty()) {
     const auto *BB = BBs.pop_back_val();
@@ -2625,7 +2645,7 @@ const Instruction *genx::getAVLoadKillOrNull(
 
     Visited.insert(BB);
     std::copy_if(pred_begin(BB), pred_end(BB), std::back_inserter(BBs),
-                 [&](const BasicBlock *BB) { return !Visited.count(BB); });
+                 ShouldVisit);
   }
 
   return nullptr;
