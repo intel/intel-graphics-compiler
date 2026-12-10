@@ -63,6 +63,7 @@ else()
     message(STATUS "[LLVM_PATCHER] : LLVM_BUILD_TYPE   = ${CMAKE_BUILD_TYPE}")
 endif()
 
+
 # project() command sets global <project>_SOURCE_DIR and <project>_BINARY_DIR
 # and we can use it later.
 build_llvm_project(LLVM ${IGC_LLVM_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/src)
