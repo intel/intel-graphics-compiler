@@ -51,3 +51,29 @@ define spir_kernel void @test_zext(<2 x i4> addrspace(1)* %input, <2 x i32> addr
   store <2 x i32> %z, <2 x i32> addrspace(1)* %outputAddr, align 8
   ret void
 }
+
+; A constant input (here once SROA removes the alloca, or the bitcast is folded)
+; is an immediate, which is moved to a register before it is unpacked.
+
+; CHECK-LABEL: //.kernel test_sext_const
+; CHECK: mov (1|M0) [[SRC:r[0-9]+\.[0-9]+]]<2>:b 5:w
+; CHECK: shl (1|M0) {{r[0-9.]+<[0-9]+>}}:b [[SRC]]<0;1,0>:b 0x4:uw
+define spir_kernel void @test_sext_const(i8 addrspace(1)* %output) {
+  %slot = alloca i4, align 1
+  store i4 5, i4* %slot, align 1
+  %v = load i4, i4* %slot, align 1
+  %s = sext i4 %v to i8
+  store i8 %s, i8 addrspace(1)* %output, align 1
+  ret void
+}
+
+; CHECK-LABEL: //.kernel test_zext_const
+; CHECK: mov (1|M0) [[SRC:r[0-9]+\.[0-9]+]]<2>:b -23:w
+; CHECK: and (1|M0) {{r[0-9.]+<[0-9]+>}}:ub [[SRC]]<0;1,0>:ub 0xF:uw
+; CHECK: shr (1|M0) {{r[0-9.]+<[0-9]+>}}:ub [[SRC]]<0;1,0>:ub 0x4:uw
+define spir_kernel void @test_zext_const(<2 x i8> addrspace(1)* %output) {
+  %v = bitcast i8 -23 to <2 x i4>
+  %z = zext <2 x i4> %v to <2 x i8>
+  store <2 x i8> %z, <2 x i8> addrspace(1)* %output, align 1
+  ret void
+}

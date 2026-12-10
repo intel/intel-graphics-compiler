@@ -23840,7 +23840,7 @@ void EmitPass::emitDnscl(llvm::GenIntrinsicInst *GII) {
 void EmitPass::emitInt4VectorUnpack(llvm::GenIntrinsicInst *GII) {
   Value *input = GII->getOperand(0);
   bool signExtend = cast<ConstantInt>(GII->getOperand(1))->getZExtValue() != 0;
-  CVariable *cinput = GetSymbol(input);
+  CVariable *cinput = MaterializeImmToGRF(GetSymbol(input), "int4_src");
 
   uint16_t inputNum = cinput->GetNumberElement();
   uint16_t dstNum = m_destination->GetNumberElement();
