@@ -67,11 +67,6 @@ SPDX-License-Identifier: MIT
 using namespace llvm;
 #define DEBUG_TYPE "GenXCloneIndirectFunctions"
 
-static cl::opt<bool> EnableCloneIndirectFunctions(
-    "vc-enable-clone-indirect-functions",
-    llvm::cl::desc("Enable/disable GenXCloneIndirectFunctions"), cl::init(true),
-    cl::Hidden);
-
 namespace {
 
 class GenXCloneIndirectFunctions
@@ -149,12 +144,12 @@ static void cloneIndirectFunction(Function &F,
 }
 
 bool GenXCloneIndirectFunctions::runOnModule(Module &M) {
-  if (!EnableCloneIndirectFunctions)
-    return false;
-
 #if LLVM_VERSION_MAJOR < 16
   auto &&BECfg = getAnalysis<GenXBackendConfig>();
 #endif
+  if (!BECfg.enableCloneIndirectFunctions())
+    return false;
+
   IGC_ASSERT_MESSAGE(
       llvm::none_of(M.functions(),
                     [&](const Function &F) {

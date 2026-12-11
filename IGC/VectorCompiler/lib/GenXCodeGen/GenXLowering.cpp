@@ -92,6 +92,8 @@ SPDX-License-Identifier: MIT
 #include "GenXUtil.h"
 #include "GenXVisa.h"
 
+#include "vc/Support/BackendConfig.h"
+
 #include "IGC/common/debug/DebugMacros.hpp"
 #include "visa_igc_common_header.h"
 #include "llvm/ADT/PostOrderIterator.h"
@@ -142,9 +144,6 @@ SPDX-License-Identifier: MIT
 using namespace llvm;
 using namespace genx;
 
-static cl::opt<bool>
-    EnableGenXByteWidening("enable-genx-byte-widening", cl::init(true),
-                           cl::Hidden, cl::desc("Enable GenX byte widening."));
 namespace {
 
 // Diagnostic for lowering problems
@@ -200,6 +199,7 @@ void DiagnosticInfoLowering::print(DiagnosticPrinter &DP) const {
 class GenXLowering : public FunctionPass {
   DominatorTree *DT = nullptr;
   const GenXSubtarget *ST = nullptr;
+  const GenXBackendConfig *Config = nullptr;
   SmallVector<Instruction *, 8> ToErase;
   // Shared bases ("sub Cmin, X") created by lowerConstMinusRegionIndex, keyed
   // by X and basic block, and the set of such bases (they must not be rewritten
@@ -316,6 +316,7 @@ void initializeGenXLoweringPass(PassRegistry &);
 }
 INITIALIZE_PASS_BEGIN(GenXLowering, "GenXLowering", "GenXLowering", false,
                       false)
+INITIALIZE_PASS_DEPENDENCY(GenXBackendConfig)
 INITIALIZE_PASS_END(GenXLowering, "GenXLowering", "GenXLowering", false, false)
 
 FunctionPass *llvm::createGenXLoweringPass() {
@@ -325,6 +326,7 @@ FunctionPass *llvm::createGenXLoweringPass() {
 
 void GenXLowering::getAnalysisUsage(AnalysisUsage &AU) const {
   AU.addRequired<TargetPassConfig>();
+  AU.addRequired<GenXBackendConfig>();
   AU.addPreserved<DominatorTreeWrapperPass>();
   AU.addPreserved<LoopInfoWrapperPass>();
   AU.addPreserved<GenXModule>();
@@ -349,6 +351,7 @@ bool GenXLowering::runOnFunction(Function &F) {
   ST = &getAnalysis<TargetPassConfig>()
             .getTM<GenXTargetMachine>()
             .getGenXSubtarget();
+  Config = &getAnalysis<GenXBackendConfig>();
   DL = &F.getParent()->getDataLayout();
   // First split any phi nodes with struct type.
   splitStructPhis(&F);
@@ -5779,7 +5782,7 @@ bool GenXLowering::lowerCopySign(CallInst *CI) {
  * anyway, resulting in a byte operation in vISA.
  */
 bool GenXLowering::widenByteOp(Instruction *Inst) {
-  if (!EnableGenXByteWidening)
+  if (!Config->enableGenXByteWidening())
     return false;
   Type *Ty = Inst->getType();
   if (isa<CmpInst>(Inst))

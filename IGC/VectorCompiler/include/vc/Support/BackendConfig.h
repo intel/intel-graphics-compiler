@@ -1,6 +1,6 @@
 /*========================== begin_copyright_notice ============================
 
-Copyright (C) 2020-2025 Intel Corporation
+Copyright (C) 2020-2026 Intel Corporation
 
 SPDX-License-Identifier: MIT
 
@@ -39,6 +39,9 @@ SPDX-License-Identifier: MIT
 
 #include <limits>
 #include <memory>
+#include <optional>
+#include <string>
+#include <vector>
 
 enum class FunctionControl { Default, StackCall };
 
@@ -204,12 +207,126 @@ struct GenXBackendOptions {
   // Report LSC stores with non default L1 cache controls.
   bool ReportLSCStoresWithNonDefaultL1CacheControls = false;
 
+  //===--------------------------------------------------------------------===//
+  // Tuning/debug knobs previously exposed as scattered process-global
+  // cl::opt<> variables (one per pass file). Moved here so that
+  // applyLLVMOptions() can populate them from a per-compile options string
+  // without touching any global mutable state.
+  //===--------------------------------------------------------------------===//
+
+  // GenXAddressCommoning.cpp
+  bool ConvertAfterWholeRegion = true;
+  // GenXArgIndirection.cpp
+  unsigned LimitGenXArgIndirection = std::numeric_limits<unsigned>::max();
+  // GenXBaling.cpp: all knobs stay local; they are read in the GenXBaling
+  // helper class, which has no Pass context to query GenXBackendConfig.
+  // GenXBFloatLowering.cpp
+  bool EnableGenXBFloatLowering = true;
+  // GenXCisaBuilder.cpp
+  std::vector<std::string> FinalizerOpts;
+  std::string AsmNameOpt;
+  bool ReverseKernels = false;
+  bool PrintFinalizerOptions = false;
+  bool SkipNoWiden = false;
+  bool DisableNoMaskWA = false;
+  bool OptDisableVisaLOC = false;
+  // GenXCoalescing.cpp
+  unsigned GenXShowCoalesceFailThreshold = std::numeric_limits<unsigned>::max();
+  bool GenXCoalescingLessCopies = true;
+  // GenXDebugInfo.cpp
+  bool DbgOptValidationEnable = false;
+  bool DbgOptZeBinCompatible = false;
+  std::string DbgOptVisaTransformInfoPath;
+  // GenXDepressurizer.cpp
+  unsigned LimitGenXDepressurizer = std::numeric_limits<unsigned>::max();
+  // GenXEmulate.cpp: stays local (the 11 knobs are only read deep inside the
+  // nested Emu64Expander/LightEmu64Expander helper classes, which would
+  // need constructor threading across many call sites to reach BC).
+  // GenXGlobalUniform.cpp: stays local - GenXOCLRuntimeInfo requests this
+  // analysis on the fly, and that pass manager would create its own config.
+  // GenXGVClobberChecker.cpp: stays local - these flags gate conditional
+  // AU.addRequired<...>() calls inside getAnalysisUsage(), which runs before
+  // any other Pass's analysis result (including GenXBackendConfig) can be
+  // queried.
+  // GenXLoadStoreLowering.cpp
+  bool EnableLdStLowering = true;
+  // GenXLowerAggrCopies.cpp: stays local - the new-PM run() entry point
+  // constructs the legacy pass object directly (no PassManager/
+  // AnalysisResolver), so getAnalysis<GenXBackendConfig>() is unsafe there.
+  // GenXLowering.cpp
+  bool EnableGenXByteWidening = true;
+  // GenXLowerJmpTableSwitch.cpp
+  bool NoJumpTables = false;
+  // GenXPatternMatch.cpp
+  bool EnableMadMatcher = true;
+  bool EnableMinMaxMatcher = true;
+  bool EnableAdd3Matcher = true;
+  bool EnableBfnMatcher = true;
+  // GenXPredRegionLowering.cpp
+  bool EnablePredRegionLowering = true;
+  // GenXPrologEpilogInsertion.cpp: unset means use the pass's built-in default.
+  std::optional<unsigned> ArgRegSizeInGRFs;
+  std::optional<unsigned> RetRegSizeInGRFs;
+  // GenXPromoteArray.cpp: unset means use the pass's built-in default.
+  std::optional<std::size_t> PromoteArraySingleAllocaLimit;
+  std::optional<std::size_t> PromoteArrayTotalAllocaLimit;
+  // GenXPromotePredicate.cpp: stays local (read inside the free-standing
+  // PredicateWeb helper class, no Pass context reachable).
+  // GenXSimdCFRegion.cpp
+  bool SimdCFRMLoopMask = false;
+  bool SimdCFSkipSearchPreds = false;
+  // GenXStackUsage.cpp
+  bool PerformStackAnalysis = true;
+  // GenXStructSplitter.cpp
+  bool PerformStructSplitting = true;
+  // GenXSubtarget.cpp: stays local (read only from the constructor, before
+  // any Pass/analysis context exists).
+  // GenXTargetMachine.cpp
+  std::string FGDumpsPrefix;
+  bool SkipOCLRuntimeInfo = false;
+  bool EmitVLoadStore = true;
+  bool PeelLoopsDpasNullAcc = true;
+  unsigned PeelLoopDpasNullAccMaxBlocks = 16;
+  unsigned PeelLoopDpasNullAccMaxInstr = 192;
+  unsigned PeelLoopDpasNullAccMin = 4;
+  // GenXVectorCombiner.cpp
+  bool EnableGenXVectorCombiner = true;
+  // GenXVectorDecomposer.cpp: stays local (no Pass context at read sites).
+  // GenXVisaRegAlloc.cpp
+  unsigned LimitGenXExtraCoalescing = std::numeric_limits<unsigned>::max();
+  unsigned ArithChainLengthThreshold = 4;
+  // GenXOpts/CMAnalysis/InstructionSimplifyGenX.cpp and CMABI.cpp stay local
+  // (free functions/templates with no Pass context at their read sites).
+  // GenXOpts/CMTrans/CMImpParam.cpp and CMKernelArgOffset.cpp stay local:
+  // they read their cl::opts in pass constructors. CMImpParam reads them only
+  // in the constructor used by opt pipeline text parsing; CMKernelArgOffset
+  // ORs cmkernelargoffset-efficient64b into its Subtarget-derived argument
+  // whenever the pass is constructed.
+  // GenXOpts/CMTrans/GenXBTIAssignment.cpp
+  bool BTIAssignmentEfficient64b = false;
+  bool EnforceBTIZeroReservation = false;
+  // GenXOpts/CMTrans/GenXCloneIndirectFunctions.cpp
+  bool EnableCloneIndirectFunctions = true;
+  // GenXOpts/CMTrans/GenXTrampolineInsertion.cpp
+  bool EnableTrampolineInsertion = false;
+  // InternalIntrinsics.cpp, Support/PassManager.cpp, and KernelInfo.cpp stay
+  // local (free functions with no Pass context at their read sites).
+
   // Calling enforceLLVMOptions queries the state of LLVM options and
   // updates BackendOptions accordingly.
   // Note: current implementation allows backend options to be configured by
   // both driver and LLVM command line. LLVM options take presedence over
   // driver-derived values.
   void enforceLLVMOptions();
+
+  // Applies only the tuning/debug knobs above that were set on the command
+  // line; for tools that configure the other options themselves (vcb).
+  void enforceTuningLLVMOptions();
+
+  // Populate all of the tuning/debug knobs above (and the legacy ones
+  // handled by enforceLLVMOptions) from a per-compile "LLVM-style" options
+  // string, without touching any process-global state.
+  void applyLLVMOptions(llvm::StringRef Args);
 
   struct InitFromLLVMOpts {};
 
@@ -419,6 +536,103 @@ public:
 
   bool reportLSCStoresWithNonDefaultL1CacheControls() const {
     return Options.ReportLSCStoresWithNonDefaultL1CacheControls;
+  }
+
+  //===------------------------------------------------------------------===//
+  // Getters for the tuning/debug knobs migrated off global cl::opt<>
+  // variables.
+  //===------------------------------------------------------------------===//
+  bool convertAfterWholeRegion() const {
+    return Options.ConvertAfterWholeRegion;
+  }
+  unsigned getLimitGenXArgIndirection() const {
+    return Options.LimitGenXArgIndirection;
+  }
+  bool enableGenXBFloatLowering() const {
+    return Options.EnableGenXBFloatLowering;
+  }
+  const std::vector<std::string> &getFinalizerOpts() const {
+    return Options.FinalizerOpts;
+  }
+  const std::string &getAsmNameOpt() const { return Options.AsmNameOpt; }
+  bool reverseKernels() const { return Options.ReverseKernels; }
+  bool printFinalizerOptions() const { return Options.PrintFinalizerOptions; }
+  bool skipNoWiden() const { return Options.SkipNoWiden; }
+  bool disableNoMaskWA() const { return Options.DisableNoMaskWA; }
+  bool optDisableVisaLOC() const { return Options.OptDisableVisaLOC; }
+  unsigned getGenXShowCoalesceFailThreshold() const {
+    return Options.GenXShowCoalesceFailThreshold;
+  }
+  bool genXCoalescingLessCopies() const {
+    return Options.GenXCoalescingLessCopies;
+  }
+  bool dbgOptValidationEnable() const { return Options.DbgOptValidationEnable; }
+  bool dbgOptZeBinCompatible() const { return Options.DbgOptZeBinCompatible; }
+  const std::string &getDbgOptVisaTransformInfoPath() const {
+    return Options.DbgOptVisaTransformInfoPath;
+  }
+  unsigned getLimitGenXDepressurizer() const {
+    return Options.LimitGenXDepressurizer;
+  }
+  bool enableLdStLowering() const { return Options.EnableLdStLowering; }
+  bool enableGenXByteWidening() const { return Options.EnableGenXByteWidening; }
+  bool noJumpTables() const { return Options.NoJumpTables; }
+  bool enableMadMatcher() const { return Options.EnableMadMatcher; }
+  bool enableMinMaxMatcher() const { return Options.EnableMinMaxMatcher; }
+  bool enableAdd3Matcher() const { return Options.EnableAdd3Matcher; }
+  bool enableBfnMatcher() const { return Options.EnableBfnMatcher; }
+  bool enablePredRegionLowering() const {
+    return Options.EnablePredRegionLowering;
+  }
+  std::optional<unsigned> getArgRegSizeInGRFs() const {
+    return Options.ArgRegSizeInGRFs;
+  }
+  std::optional<unsigned> getRetRegSizeInGRFs() const {
+    return Options.RetRegSizeInGRFs;
+  }
+  std::optional<std::size_t> getPromoteArraySingleAllocaLimit() const {
+    return Options.PromoteArraySingleAllocaLimit;
+  }
+  std::optional<std::size_t> getPromoteArrayTotalAllocaLimit() const {
+    return Options.PromoteArrayTotalAllocaLimit;
+  }
+  bool simdCFRMLoopMask() const { return Options.SimdCFRMLoopMask; }
+  bool simdCFSkipSearchPreds() const { return Options.SimdCFSkipSearchPreds; }
+  bool performStackAnalysis() const { return Options.PerformStackAnalysis; }
+  bool performStructSplitting() const { return Options.PerformStructSplitting; }
+  const std::string &getFGDumpsPrefix() const { return Options.FGDumpsPrefix; }
+  bool skipOCLRuntimeInfo() const { return Options.SkipOCLRuntimeInfo; }
+  bool emitVLoadStore() const { return Options.EmitVLoadStore; }
+  bool peelLoopsDpasNullAcc() const { return Options.PeelLoopsDpasNullAcc; }
+  unsigned getPeelLoopDpasNullAccMaxBlocks() const {
+    return Options.PeelLoopDpasNullAccMaxBlocks;
+  }
+  unsigned getPeelLoopDpasNullAccMaxInstr() const {
+    return Options.PeelLoopDpasNullAccMaxInstr;
+  }
+  unsigned getPeelLoopDpasNullAccMin() const {
+    return Options.PeelLoopDpasNullAccMin;
+  }
+  bool enableGenXVectorCombiner() const {
+    return Options.EnableGenXVectorCombiner;
+  }
+  unsigned getLimitGenXExtraCoalescing() const {
+    return Options.LimitGenXExtraCoalescing;
+  }
+  unsigned getArithChainLengthThreshold() const {
+    return Options.ArithChainLengthThreshold;
+  }
+  bool btiAssignmentEfficient64b() const {
+    return Options.BTIAssignmentEfficient64b;
+  }
+  bool enforceBTIZeroReservation() const {
+    return Options.EnforceBTIZeroReservation;
+  }
+  bool enableCloneIndirectFunctions() const {
+    return Options.EnableCloneIndirectFunctions;
+  }
+  bool enableTrampolineInsertion() const {
+    return Options.EnableTrampolineInsertion;
   }
 };
 

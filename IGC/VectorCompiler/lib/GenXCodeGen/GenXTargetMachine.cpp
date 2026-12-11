@@ -112,35 +112,6 @@ SPDX-License-Identifier: MIT
 
 using namespace llvm;
 
-static cl::opt<std::string>
-    FGDumpsPrefix("vc-fg-dump-prefix", cl::init(""), cl::Hidden,
-                  cl::desc("prefix to use for FG dumps"));
-
-static cl::opt<bool> SkipOCLRuntimeInfo(
-    "vc-skip-ocl-runtime-info", cl::init(false), cl::Hidden,
-    cl::desc("skip GenXOCLRuntimeInfo in addPassesToEmitFile for llc tests"));
-
-static cl::opt<bool> EmitVLoadStore(
-    "genx-emit-vldst", cl::init(true), cl::Hidden,
-    cl::desc("Emit load/store intrinsic calls for pass-by-ref arguments"));
-
-static cl::opt<bool> PeelLoopsDpasNullAcc(
-    "vc-peel-loops-dpas-null-acc", cl::init(true), cl::Hidden,
-    cl::desc("Peel first iteration of a loop with dpas instructions, when dpas "
-             "accumulator operand is zero-initialized"));
-static cl::opt<unsigned> PeelLoopDpasNullAccMaxBlocks(
-    "vc-peel-loops-dpas-null-acc-max-blocks", cl::init(16), cl::Hidden,
-    cl::desc("Max number of a loop basic blocks to peel, when the loop has "
-             "dpas instructions with zero-initialized accumulator operand"));
-static cl::opt<unsigned> PeelLoopDpasNullAccMaxInstr(
-    "vc-peel-loops-dpas-null-acc-max-instr", cl::init(192), cl::Hidden,
-    cl::desc("Max number of a loop instructions to peel, when the loop has "
-             "dpas instructions with zero-initialized accumulator operand"));
-static cl::opt<unsigned> PeelLoopDpasNullAccMin(
-    "vc-peel-loops-dpas-null-acc-min-dpas-instr", cl::init(4), cl::Hidden,
-    cl::desc("Minimal number of dpas instructions with zero-initialized "
-             "accumulator operand to peel the loop with first iteration"));
-
 // There's another copy of DL string in clang/lib/Basic/Targets.cpp
 static std::string getDL(const Triple &TT, StringRef CPU, StringRef FS,
                          bool Is64Bit) {
@@ -308,7 +279,7 @@ void GenXTTIImpl::getUnrollingPreferences(
 void GenXTTIImpl::getPeelingPreferences(
     Loop *L, ScalarEvolution &SE,
     TargetTransformInfo::PeelingPreferences &PP) const {
-  if (!PeelLoopsDpasNullAcc || ST.hasFusedEU())
+  if (!BC.peelLoopsDpasNullAcc() || ST.hasFusedEU())
     return;
 
   // Don't peel the loop if user explicitly asked to unroll
@@ -323,7 +294,7 @@ void GenXTTIImpl::getPeelingPreferences(
     return;
 
   // Limit loop size to the specific number of basic blocks
-  if (L->getNumBlocks() > PeelLoopDpasNullAccMaxBlocks)
+  if (L->getNumBlocks() > BC.getPeelLoopDpasNullAccMaxBlocks())
     return;
 
   // Match the following two cases:
@@ -381,7 +352,7 @@ void GenXTTIImpl::getPeelingPreferences(
         return Acc + (PhiVTy->getNumElements() / DpasVTy->getNumElements());
       });
 
-  if (NumDpasZeroAcc < PeelLoopDpasNullAccMin)
+  if (NumDpasZeroAcc < BC.getPeelLoopDpasNullAccMin())
     return;
 
   // Don't peel too large loops
@@ -389,7 +360,7 @@ void GenXTTIImpl::getPeelingPreferences(
   const auto NumInstr = std::accumulate(
       std::begin(Blocks), std::end(Blocks), 0u,
       [](unsigned Acc, const auto *BB) { return Acc + BB->size(); });
-  if (NumInstr > PeelLoopDpasNullAccMaxInstr)
+  if (NumInstr > BC.getPeelLoopDpasNullAccMaxInstr())
     return;
 
   PP.PeelCount = 1;
@@ -906,8 +877,9 @@ bool GenXTargetMachine::addPassesToEmitFile(
   auto *RegAlloc = createGenXVisaRegAllocWrapperPass();
   vc::addPass(PM, RegAlloc);
   if (BackendConfig.enableRegAllocDump())
-    vc::addPass(PM, createGenXModuleAnalysisDumperPass(RegAlloc, FGDumpsPrefix,
-                                                       ".regalloc"));
+    vc::addPass(PM,
+                createGenXModuleAnalysisDumperPass(
+                    RegAlloc, BackendConfig.getFGDumpsPrefix(), ".regalloc"));
   if (!DisableVerify) {
     vc::addPass(PM, createVerifierPass());
     vc::addPass(PM,
@@ -925,7 +897,7 @@ bool GenXTargetMachine::addPassesToEmitFile(
   // Explicit construction can be omitted because adding of extractor
   // pass will create runtime info analysis. Leaving it exlicit for
   // clarity.
-  if (!SkipOCLRuntimeInfo)
+  if (!BackendConfig.skipOCLRuntimeInfo())
     vc::addPass(PM, new GenXOCLRuntimeInfo());
 
   return false;
@@ -991,7 +963,7 @@ void GenXTargetMachine::adjustPassManager(PassManagerBuilder &PMBuilder) {
                          AddPacketize);
 
   // vldst.
-  if (EmitVLoadStore) {
+  if (getBackendConfig()->emitVLoadStore()) {
     auto AddLowerLoadStore = [this](const PassManagerBuilder &Builder,
                                     PassManagerBase &PM) {
       GenXPassConfig *PassConfig = createGenXPassConfig(*this, PM);
@@ -1180,7 +1152,7 @@ void GenXTargetMachine::registerPassBuilderCallbacks(PassBuilder &PB) {
     PM.addPass(createModuleToFunctionPassAdaptor(DCEPass()));
 
     // vldst.
-    if (EmitVLoadStore) {
+    if (getBackendConfig()->emitVLoadStore()) {
       // this->OptLevel > 0
       // Inline
       PM.addPass(

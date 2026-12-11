@@ -50,6 +50,8 @@ SPDX-License-Identifier: MIT
 #include "GenXUtil.h"
 #include "GenXVectorDecomposer.h"
 
+#include "vc/Support/BackendConfig.h"
+
 #include "llvm/ADT/IntervalMap.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/Statistic.h"
@@ -112,20 +114,8 @@ using MatchCmpPredicate = IGCLLVM::ICmpInstPredicate;
 
 STATISTIC(NumOfMadMatched, "Number of mad instructions matched");
 STATISTIC(NumOfMinMaxMatched, "Number of min/max instructions matched");
-
-static cl::opt<bool> EnableMadMatcher("enable-mad", cl::init(true), cl::Hidden,
-                                      cl::desc("Enable mad matching."));
-
-static cl::opt<bool> EnableMinMaxMatcher("enable-minmax", cl::init(true),
-                                         cl::Hidden,
-                                         cl::desc("Enable min/max matching."));
 STATISTIC(NumOfAdd3Matched, "Number of add3 instructions matched");
-static cl::opt<bool> EnableAdd3Matcher(IGC_STRDEBUG("enable-add3"),
-                                       cl::init(true), cl::Hidden,
-                                       cl::desc("Enable add3 matching."));
 STATISTIC(NumOfBfnMatched, "Number of BFN instructions matched");
-static cl::opt<bool> EnableBfnMatcher("enable-bfn", cl::init(true), cl::Hidden,
-                                      cl::desc("Enable bfn matching."));
 
 namespace {
 class GenXPatternMatch : public FunctionPass,
@@ -133,6 +123,7 @@ class GenXPatternMatch : public FunctionPass,
   const DataLayout *DL = nullptr;
   const TargetOptions *Options = nullptr;
   const GenXSubtarget *ST = nullptr;
+  const GenXBackendConfig *Config = nullptr;
   DominatorTree *DT = nullptr;
   LoopInfo *LI = nullptr;
 
@@ -151,6 +142,7 @@ public:
     AU.addRequired<DominatorTreeWrapperPass>();
     AU.addRequired<LoopInfoWrapperPass>();
     AU.addRequired<TargetPassConfig>();
+    AU.addRequired<GenXBackendConfig>();
     AU.addPreserved<GenXModule>();
     AU.setPreservesCFG();
   }
@@ -178,7 +170,7 @@ public:
   bool runOnFunction(Function &F) override;
 
   bool isFpMadEnabled() const {
-    return EnableMadMatcher &&
+    return Config->enableMadMatcher() &&
            (!Options || Options->AllowFPOpFusion != FPOpFusion::Strict);
   }
 
@@ -237,6 +229,7 @@ void initializeGenXPatternMatchPass(PassRegistry &);
 }
 INITIALIZE_PASS_BEGIN(GenXPatternMatch, "GenXPatternMatch", "GenXPatternMatch",
                       false, false)
+INITIALIZE_PASS_DEPENDENCY(GenXBackendConfig)
 INITIALIZE_PASS_DEPENDENCY(DominatorTreeWrapperPass)
 INITIALIZE_PASS_END(GenXPatternMatch, "GenXPatternMatch", "GenXPatternMatch",
                     false, false)
@@ -247,6 +240,7 @@ FunctionPass *llvm::createGenXPatternMatchPass(PatternMatchKind Kind) {
 }
 
 bool GenXPatternMatch::runOnFunction(Function &F) {
+  Config = &getAnalysis<GenXBackendConfig>();
   DT = &getAnalysis<DominatorTreeWrapperPass>().getDomTree();
   LI = &getAnalysis<LoopInfoWrapperPass>().getLoopInfo();
   DL = &F.getParent()->getDataLayout();
@@ -267,7 +261,7 @@ bool GenXPatternMatch::runOnFunction(Function &F) {
 
   visit(F);
 
-  if (EnableBfnMatcher && ST->hasAdd3Bfn())
+  if (Config->enableBfnMatcher() && ST->hasAdd3Bfn())
     Changed |= matchBFN(F);
 
   if (Kind == PatternMatchKind::PreLegalization) {
@@ -731,8 +725,6 @@ public:
 
   bool valuesMatch(llvm::Value *Op1, llvm::Value *Op2);
 
-  static bool isEnabled() { return EnableMinMaxMatcher; }
-
 private:
   // Return true if changes are made.
   bool emit();
@@ -801,10 +793,12 @@ void GenXPatternMatch::visitBinaryOperator(BinaryOperator &I) {
         break;
       case Instruction::Add:
       case Instruction::Sub:
-        if (EnableMadMatcher && MadMatcher(&I, ST && ST->useMadDDQ()).match())
+        if (Config->enableMadMatcher() &&
+            MadMatcher(&I, ST && ST->useMadDDQ()).match())
           Changed = true;
         else if (ST && (ST->hasAdd3Bfn()))
-          Changed |= EnableAdd3Matcher && Add3Matcher(&I).matchIntegerAdd3();
+          Changed |=
+              Config->enableAdd3Matcher() && Add3Matcher(&I).matchIntegerAdd3();
         break;
       case Instruction::And:
         if (I.getType()->getScalarType()->isIntegerTy(1)) {
@@ -829,7 +823,8 @@ void GenXPatternMatch::visitBinaryOperator(BinaryOperator &I) {
       break;
     case Instruction::Add:
     case Instruction::Sub:
-      if (EnableMadMatcher && MadMatcher(&I, ST && ST->useMadDDQ()).match())
+      if (Config->enableMadMatcher() &&
+          MadMatcher(&I, ST && ST->useMadDDQ()).match())
         Changed = true;
       break;
     }
@@ -1558,7 +1553,7 @@ void GenXPatternMatch::visitSelectInst(SelectInst &I) {
     return;
   if (Kind != PatternMatchKind::PreLegalization)
     return;
-  if (MinMaxMatcher::isEnabled() && MinMaxMatcher(&I).matchMinMax()) {
+  if (Config->enableMinMaxMatcher() && MinMaxMatcher(&I).matchMinMax()) {
     Changed = true;
     return;
   }
@@ -3125,7 +3120,7 @@ bool GenXPatternMatch::simplifyWrRegion(CallInst *Inst) {
       Inst->replaceAllUsesWith(SelectInstruction);
       Inst->eraseFromParent();
 
-      if (MinMaxMatcher::isEnabled())
+      if (Config->enableMinMaxMatcher())
         MinMaxMatcher(SelectInstruction).matchMinMax();
 
       return true;

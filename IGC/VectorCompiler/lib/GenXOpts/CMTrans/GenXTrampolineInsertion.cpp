@@ -65,11 +65,6 @@ SPDX-License-Identifier: MIT
 
 using namespace llvm;
 
-static cl::opt<bool> EnableTrampolineInsertion(
-    "vc-enable-trampoline-insertion",
-    llvm::cl::desc("Enable/disable GenXTrampolineInsertion"), cl::init(false),
-    cl::Hidden);
-
 namespace {
 
 class GenXTrampolineInsertion : public ModulePass,
@@ -176,13 +171,13 @@ static void createTrampoline(Function &F,
 }
 
 bool GenXTrampolineInsertion::runOnModule(Module &M) {
-  if (!EnableTrampolineInsertion)
-    return false;
-
   bool Modified = false;
 #if LLVM_VERSION_MAJOR < 16
   auto &&BECfg = getAnalysis<GenXBackendConfig>();
 #endif
+  if (!BECfg.enableTrampolineInsertion())
+    return false;
+
   IGC_ASSERT_MESSAGE(
       llvm::none_of(M.functions(),
                     [&](const Function &F) {

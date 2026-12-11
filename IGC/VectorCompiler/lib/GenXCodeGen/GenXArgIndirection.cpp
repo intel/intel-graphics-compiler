@@ -164,16 +164,12 @@ SPDX-License-Identifier: MIT
 #include "llvmWrapper/IR/Instructions.h"
 #include "llvmWrapper/IR/DerivedTypes.h"
 #include "llvmWrapper/IR/Function.h"
+#include "vc/Support/BackendConfig.h"
 
 #define DEBUG_TYPE "GENX_ARGINDIRECTION"
 
 using namespace llvm;
 using namespace genx;
-
-static cl::opt<unsigned>
-    LimitGenXArgIndirection("limit-genx-arg-indirection", cl::init(UINT_MAX),
-                            cl::Hidden,
-                            cl::desc("Limit GenX argument indirection."));
 
 namespace {
 
@@ -389,6 +385,7 @@ public:
     AU.addRequired<GenXGroupBaling>();
     AU.addRequired<GenXGroupLiveElementsWrapper>();
     AU.addRequired<GenXModule>();
+    AU.addRequired<GenXBackendConfig>();
     AU.addPreserved<GenXGroupBaling>();
     AU.addPreserved<GenXLiveness>();
     AU.addPreserved<GenXNumbering>();
@@ -422,6 +419,7 @@ using GenXArgIndirectionWrapper = FunctionGroupWrapperPass<GenXArgIndirection>;
 } // namespace llvm
 INITIALIZE_PASS_BEGIN(GenXArgIndirectionWrapper, "GenXArgIndirectionWrapper",
                       "GenXArgIndirectionWrapper", false, false)
+INITIALIZE_PASS_DEPENDENCY(GenXBackendConfig)
 INITIALIZE_PASS_DEPENDENCY(GenXGroupBalingWrapper)
 INITIALIZE_PASS_DEPENDENCY(GenXGroupLiveElementsWrapper)
 INITIALIZE_PASS_DEPENDENCY(GenXNumberingWrapper)
@@ -454,6 +452,8 @@ bool GenXArgIndirection::runOnFunctionGroup(FunctionGroup &ArgFG) {
   // LR at a time.)
   gatherArgLRs();
   // Process them.
+  const unsigned LimitGenXArgIndirection =
+      getAnalysis<GenXBackendConfig>().getLimitGenXArgIndirection();
   for (auto i = ArgLRs.begin(), e = ArgLRs.end();
        i != e && Modified < LimitGenXArgIndirection; ++i) {
     if (processArgLR(*i)) {

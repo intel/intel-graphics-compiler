@@ -220,19 +220,6 @@ SPDX-License-Identifier: MIT
 
 using namespace llvm;
 
-static cl::opt<bool>
-    DbgOpt_ValidationEnable("vc-dbginfo-enable-validation", cl::init(false),
-                            cl::Hidden,
-                            cl::desc("same as IGC_DebugInfoValidation"));
-static cl::opt<bool>
-    DbgOpt_ZeBinCompatible("vc-experimental-dbg-info-zebin-compatible",
-                           cl::init(false), cl::Hidden,
-                           cl::desc("same as IGC_ZeBinCompatibleDebugging"));
-
-static cl::opt<std::string> DbgOpt_VisaTransformInfoPath(
-    "vc-dump-module-to-visa-transform-info-path", cl::init(""), cl::Hidden,
-    cl::desc("filename into which MVTI is dumped"));
-
 static cl::opt<bool> DbgOpt_VisaMappingPrintDbgIntrinsics(
     "vc-dump-visa-mapping-includes-dbgintrin", cl::init(false), cl::Hidden,
     cl::desc("include llvm.dbg intrinsics in visa mapping dump"));
@@ -1575,25 +1562,25 @@ static void fillDbgInfoOptions(const GenXBackendConfig &BC,
                                IGC::DebugEmitterOpts &DebugOpts) {
   DebugOpts.DebugEnabled = true;
 
-  if (BC.emitDWARFDebugInfoForZeBin() || DbgOpt_ZeBinCompatible) {
+  if (BC.emitDWARFDebugInfoForZeBin() || BC.dbgOptZeBinCompatible()) {
     DebugOpts.ZeBinCompatible = true;
     DebugOpts.EnableRelocation = true;
     DebugOpts.EnforceAMD64Machine = true;
   }
-  if (BC.enableDebugInfoValidation() || DbgOpt_ValidationEnable) {
+  if (BC.enableDebugInfoValidation() || BC.dbgOptValidationEnable()) {
     DebugOpts.EnableDebugInfoValidation = true;
   }
 }
 
 bool GenXDebugInfo::runOnModule(Module &M) {
   auto &GM = getAnalysis<GenXModule>();
+  const auto &BC = getAnalysis<GenXBackendConfig>();
   // Note: we check that MVTI dumps were not requested here,
   // since it is possible to request those without the presence of
   // debug information
-  if (!GM.emitDebugInformation() && DbgOpt_VisaTransformInfoPath.empty())
+  if (!GM.emitDebugInformation() && BC.getDbgOptVisaTransformInfoPath().empty())
     return false;
 
-  const auto &BC = getAnalysis<GenXBackendConfig>();
   const FunctionGroupAnalysis &FGA = getAnalysis<FunctionGroupAnalysis>();
 
   VISABuilder *VB = GM.GetCisaBuilder();
@@ -1603,11 +1590,11 @@ bool GenXDebugInfo::runOnModule(Module &M) {
 
   const auto &CG = getAnalysis<CallGraphWrapperPass>().getCallGraph();
   ModuleToVisaTransformInfo MVTI(*VB, FGA, CG);
-  if (!DbgOpt_VisaTransformInfoPath.empty()) {
+  if (!BC.getDbgOptVisaTransformInfoPath().empty()) {
     std::string SerializedMVTI;
     llvm::raw_string_ostream OS(SerializedMVTI);
     MVTI.print(OS);
-    vc::produceAuxiliaryShaderDumpFile(BC, DbgOpt_VisaTransformInfoPath,
+    vc::produceAuxiliaryShaderDumpFile(BC, BC.getDbgOptVisaTransformInfoPath(),
                                        OS.str());
   }
   LLVM_DEBUG(MVTI.print(dbgs()); dbgs() << "\n");

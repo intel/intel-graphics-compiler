@@ -18,6 +18,7 @@ SPDX-License-Identifier: MIT
 #include "GenX.h"
 #include "GenXIntrinsics.h"
 #include "GenXModule.h"
+#include "vc/Support/BackendConfig.h"
 #include "vc/Utils/GenX/IntrinsicsWrapper.h"
 #include "vc/Utils/GenX/Region.h"
 #include "vc/Utils/General/InstRebuilder.h"
@@ -39,11 +40,6 @@ using namespace genx;
 
 STATISTIC(NumOfWidenInsructions,
           "Number of combined to wider variant instructions");
-
-static cl::opt<bool>
-    EnableGenXVectorCombiner("enable-Vector-Combiner-pass", cl::init(true),
-                             cl::Hidden,
-                             cl::desc("Enable Vector Combiner pass"));
 
 namespace {
 
@@ -76,7 +72,9 @@ public:
   static char ID;
   explicit GenXVectorCombiner() : FunctionPass(ID) {}
   StringRef getPassName() const override { return "GenXVectorCombiner"; }
-  void getAnalysisUsage(AnalysisUsage &AU) const override {}
+  void getAnalysisUsage(AnalysisUsage &AU) const override {
+    AU.addRequired<GenXBackendConfig>();
+  }
   bool runOnFunction(Function &F) override;
 
 private:
@@ -104,6 +102,7 @@ void initializeGenXVectorCombinerPass(PassRegistry &);
 
 INITIALIZE_PASS_BEGIN(GenXVectorCombiner, "GenXVectorCombiner",
                       "GenXVectorCombiner", false, false)
+INITIALIZE_PASS_DEPENDENCY(GenXBackendConfig)
 
 INITIALIZE_PASS_END(GenXVectorCombiner, "GenXVectorCombiner",
                     "GenXVectorCombiner", false, false)
@@ -422,7 +421,7 @@ void GenXVectorCombiner::collectWorkList(Function &F) {
 // 3) Perform transformation
 bool GenXVectorCombiner::runOnFunction(Function &F) {
   LLVM_DEBUG(dbgs() << "GenXVectorCombiner started\n");
-  if (!EnableGenXVectorCombiner)
+  if (!getAnalysis<GenXBackendConfig>().enableGenXVectorCombiner())
     return false;
   collectWorkList(F);
   filterWorkList();

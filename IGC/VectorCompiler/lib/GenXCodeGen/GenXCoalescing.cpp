@@ -204,18 +204,12 @@ SPDX-License-Identifier: MIT
 #include <map>
 #include <vector>
 
+#include "vc/Support/BackendConfig.h"
+
 #define DEBUG_TYPE "GENX_COALESCING"
 
 using namespace llvm;
 using namespace genx;
-
-static cl::opt<unsigned> GenXShowCoalesceFailThreshold(
-    "genx-show-coalesce-fail-threshold", cl::init(UINT_MAX), cl::Hidden,
-    cl::desc("GenX size threshold (bytes) for showing coalesce fails."));
-static cl::opt<bool> GenXCoalescingLessCopies(
-    "genx-coalescing-less-copies", cl::init(true), cl::Hidden,
-    cl::desc(
-        "GenX Coalescing will try to emit less copies on coalescing failures"));
 
 STATISTIC(NumCoalescingCandidates, "Number of coalescing candidates");
 STATISTIC(NumInsertedCopies, "Number of inserted copies");
@@ -317,6 +311,7 @@ public:
     AU.addRequired<DominatorTreeGroupWrapperPassWrapper>();
     AU.addRequired<LoopInfoGroupWrapperPass>();
     AU.addRequired<TargetPassConfig>();
+    AU.addRequired<GenXBackendConfig>();
     AU.addPreserved<DominatorTreeGroupWrapperPass>();
     AU.addPreserved<LoopInfoGroupWrapperPass>();
     AU.addPreserved<GenXGroupBaling>();
@@ -423,6 +418,7 @@ using GenXCoalescingWrapper = FunctionGroupWrapperPass<GenXCoalescing>;
 } // namespace llvm
 INITIALIZE_PASS_BEGIN(GenXCoalescingWrapper, "GenXCoalescingWrapper",
                       "GenXCoalescingWrapper", false, false)
+INITIALIZE_PASS_DEPENDENCY(GenXBackendConfig)
 INITIALIZE_PASS_DEPENDENCY(GenXGroupBalingWrapper)
 INITIALIZE_PASS_DEPENDENCY(GenXGroupLiveElementsWrapper)
 INITIALIZE_PASS_DEPENDENCY(GenXLivenessWrapper)
@@ -1825,7 +1821,8 @@ void GenXCoalescing::showCoalesceFail(SimpleValue V, const DebugLoc &DL,
   if (isa<Constant>(V.getValue()))
     return;
   if (V.getType()->getPrimitiveSizeInBits() >=
-      GenXShowCoalesceFailThreshold * 8U) {
+      getAnalysis<GenXBackendConfig>().getGenXShowCoalesceFailThreshold() *
+          8U) {
     dbgs() << "GenX " << Intro << " coalesce failed on ";
     V.printName(dbgs());
     dbgs() << " size " << V.getType()->getPrimitiveSizeInBits() / 8U
@@ -1846,7 +1843,7 @@ void GenXCoalescing::showCoalesceFail(SimpleValue V, const DebugLoc &DL,
 void GenXCoalescing::applyCopies() {
   LLVM_DEBUG(dbgs() << "Applying copies\n");
 
-  if (GenXCoalescingLessCopies) {
+  if (getAnalysis<GenXBackendConfig>().genXCoalescingLessCopies()) {
     LLVM_DEBUG(dbgs() << "Emitting optimized copies\n");
 
     applyCopiesOptimized();

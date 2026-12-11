@@ -58,15 +58,8 @@ SPDX-License-Identifier: MIT
 using namespace llvm;
 using namespace genx;
 
-static cl::opt<std::size_t> SingleAllocaLimitOpt(
-    "vc-promote-array-single-alloca-limit",
-    cl::desc("max size of a sindle promoted alloca in bytes"),
-    cl::init(96 * defaultGRFByteSize), cl::Hidden);
-
-static cl::opt<std::size_t>
-    TotalAllocaLimitOpt("vc-promote-array-total-alloca-limit",
-                        cl::desc("max total size of promoted allocas in bytes"),
-                        cl::init(256 * defaultGRFByteSize), cl::Hidden);
+static constexpr std::size_t DefaultSingleAllocaLimit = 96 * defaultGRFByteSize;
+static constexpr std::size_t DefaultTotalAllocaLimit = 256 * defaultGRFByteSize;
 
 namespace {
 
@@ -121,6 +114,8 @@ private:
   std::vector<AllocaInst *> AllocasToPrivMem;
   bool ForcePromotion = false;
   bool LargeAllocasWereLeft = false;
+  std::size_t SingleAllocaLimit = DefaultSingleAllocaLimit;
+  std::size_t TotalAllocaLimit = DefaultTotalAllocaLimit;
 };
 } // namespace
 
@@ -749,9 +744,13 @@ bool GenXPromoteArray::runOnFunction(Function &F) {
   Ctx = &(Func->getContext());
 
   DL = &F.getParent()->getDataLayout();
-  ForcePromotion = getAnalysis<GenXBackendConfig>().isArrayPromotionForced() &&
-                   TotalAllocaLimitOpt.getNumOccurrences() == 0 &&
-                   SingleAllocaLimitOpt.getNumOccurrences() == 0;
+  const auto &BC = getAnalysis<GenXBackendConfig>();
+  auto ConfiguredSingleLimit = BC.getPromoteArraySingleAllocaLimit();
+  auto ConfiguredTotalLimit = BC.getPromoteArrayTotalAllocaLimit();
+  SingleAllocaLimit = ConfiguredSingleLimit.value_or(DefaultSingleAllocaLimit);
+  TotalAllocaLimit = ConfiguredTotalLimit.value_or(DefaultTotalAllocaLimit);
+  ForcePromotion = BC.isArrayPromotionForced() && !ConfiguredTotalLimit &&
+                   !ConfiguredSingleLimit;
   LargeAllocasWereLeft = false;
   AllocasToPrivMem.clear();
 
@@ -1057,7 +1056,7 @@ bool GenXPromoteArray::isAllocaPromotable(AllocaInst &Alloca) {
     return false;
 
   auto AllocaSize = MaybeSize.value() / genx::ByteBits;
-  if (!ForcePromotion && AllocaSize > SingleAllocaLimitOpt.getValue()) {
+  if (!ForcePromotion && AllocaSize > SingleAllocaLimit) {
     LargeAllocasWereLeft = true;
     return false;
   }
@@ -1119,8 +1118,7 @@ void GenXPromoteArray::selectAllocasToHandle() {
               return LHSSize.value() < RHSSize.value();
             });
   auto LastIt = vc::upper_partial_sum_bound(
-      AllocasToPrivMem.begin(), AllocasToPrivMem.end(),
-      TotalAllocaLimitOpt.getValue(),
+      AllocasToPrivMem.begin(), AllocasToPrivMem.end(), TotalAllocaLimit,
       [this](std::size_t PrevSum, const AllocaInst *CurAlloca) {
         auto CurAllocaSize =
             IGCLLVM::makeOptional(CurAlloca->getAllocationSizeInBits(*DL));

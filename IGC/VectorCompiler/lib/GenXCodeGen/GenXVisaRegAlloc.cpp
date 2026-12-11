@@ -49,15 +49,6 @@ using namespace llvm;
 using namespace genx;
 using namespace visa;
 
-static cl::opt<unsigned>
-    LimitGenXExtraCoalescing("limit-genx-extra-coalescing", cl::init(UINT_MAX),
-                             cl::Hidden,
-                             cl::desc("Limit GenX extra coalescing."));
-
-static cl::opt<unsigned> ArithChainLengthThreshold(
-    "acc-split-arith-length", cl::init(4), cl::Hidden,
-    cl::desc("Arithmetic chain length to localize for accumulator usage"));
-
 INITIALIZE_PASS_BEGIN(GenXVisaRegAllocWrapper, "GenXVisaRegAllocWrapper",
                       "GenXVisaRegAllocWrapper", false, false)
 INITIALIZE_PASS_DEPENDENCY(GenXLivenessWrapper)
@@ -271,8 +262,10 @@ namespace {
 // outside of a BB. Localize such live ranges if profitable.
 class AccumulatorUsageLocalizer {
 public:
-  AccumulatorUsageLocalizer(const GenXNumbering &N, GenXLiveness &L)
-      : Numbering(N), Liveness(L) {}
+  AccumulatorUsageLocalizer(const GenXNumbering &N, GenXLiveness &L,
+                            unsigned InArithChainLengthThreshold)
+      : Numbering(N), Liveness(L),
+        ArithChainLengthThreshold(InArithChainLengthThreshold) {}
 
   template <typename OutIter>
   void getSplitForLiveRange(genx::LiveRange *LR, OutIter Iter);
@@ -291,6 +284,7 @@ private:
 
   const GenXNumbering &Numbering;
   GenXLiveness &Liveness;
+  unsigned ArithChainLengthThreshold;
 };
 } // namespace
 
@@ -301,7 +295,8 @@ private:
 void GenXVisaRegAlloc::localizeLiveRangesForAccUsage(
     std::vector<genx::LiveRange *> &LRs) {
   std::vector<genx::LiveRange *> NewLRs;
-  AccumulatorUsageLocalizer Localizer(*Numbering, *Liveness);
+  AccumulatorUsageLocalizer Localizer(
+      *Numbering, *Liveness, BackendConfig->getArithChainLengthThreshold());
 
   for (auto *LR : LRs) {
     // Only general variable can be an accumulator
@@ -669,9 +664,9 @@ void GenXVisaRegAlloc::extraCoalescing() {
           if (Liveness->interfere(LR, OperandLR))
             continue;
           // The two live ranges do not interfere, so we can coalesce them.
-          if (++CoalescingCount > LimitGenXExtraCoalescing)
+          if (++CoalescingCount > BackendConfig->getLimitGenXExtraCoalescing())
             continue;
-          if (LimitGenXExtraCoalescing != UINT_MAX)
+          if (BackendConfig->getLimitGenXExtraCoalescing() != UINT_MAX)
             dbgs() << "genx extra coalescing " << CoalescingCount << "\n";
           Liveness->coalesce(LR, OperandLR, /*DisalowCASC=*/true);
           break;

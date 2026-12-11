@@ -49,13 +49,6 @@ SPDX-License-Identifier: MIT
 #include <vector>
 
 using namespace llvm;
-static cl::opt<bool> Efficient64bOpt(
-    "vc-bti-assignment-efficient64b", cl::init(false), cl::Hidden,
-    cl::desc("Should be used only in llvm opt to enable 64-bit addressing"));
-
-static cl::opt<bool> EnforceBTIZeroReservation(
-    "vc-reserve-bti-zero", cl::init(false), cl::Hidden,
-    cl::desc("do not assign BTI index to zero (for testing purposes)"));
 
 namespace {
 class BTIAssignment final {
@@ -64,15 +57,17 @@ class BTIAssignment final {
   const bool useBindlessBuffers;
   const bool useBindlessImages;
   const bool useBindlessSamplers;
+  const bool EnforceBTIZeroReservation;
 
 public:
   BTIAssignment(Module &InM, bool InEmitDebuggableKernels,
                 bool InUseBindlessBuffers, bool InUseBindlessImages,
-                bool InUseBindlessSamplers)
+                bool InUseBindlessSamplers, bool InEnforceBTIZeroReservation)
       : M(InM), emitDebuggableKernels(InEmitDebuggableKernels),
         useBindlessBuffers(InUseBindlessBuffers),
         useBindlessImages(InUseBindlessImages),
-        useBindlessSamplers(InUseBindlessSamplers) {}
+        useBindlessSamplers(InUseBindlessSamplers),
+        EnforceBTIZeroReservation(InEnforceBTIZeroReservation) {}
 
   bool run();
 
@@ -114,10 +109,10 @@ public:
 #if LLVM_VERSION_MAJOR >= 16
   GenXBTIAssignment(GenXBackendConfigPass::Result &BC,
                     bool Efficient64b = false)
-      : BC(BC), ModulePass(ID), Efficient64b(Efficient64b || Efficient64bOpt) {}
+      : BC(BC), ModulePass(ID), Efficient64b(Efficient64b) {}
 #else  // LLVM_VERSION_MAJOR >= 16
   GenXBTIAssignment(bool Efficient64b = false)
-      : ModulePass(ID), Efficient64b(Efficient64b || Efficient64bOpt) {}
+      : ModulePass(ID), Efficient64b(Efficient64b) {}
 #endif // LLVM_VERSION_MAJOR >= 16
 
   void getAnalysisUsage(AnalysisUsage &AU) const override {
@@ -165,12 +160,14 @@ bool GenXBTIAssignment::runOnModule(Module &M) {
   bool useBindlessImages = BC.useBindlessImages();
   bool useBindlessSamplers = BC.useBindlessImages();
 
-  useBindlessBuffers |= Efficient64b;
-  useBindlessImages |= Efficient64b;
-  useBindlessSamplers |= Efficient64b;
+  bool Efficient64bEffective = Efficient64b || BC.btiAssignmentEfficient64b();
+  useBindlessBuffers |= Efficient64bEffective;
+  useBindlessImages |= Efficient64bEffective;
+  useBindlessSamplers |= Efficient64bEffective;
 
   BTIAssignment BA(M, emitDebuggableKernels, useBindlessBuffers,
-                   useBindlessImages, useBindlessSamplers);
+                   useBindlessImages, useBindlessSamplers,
+                   BC.enforceBTIZeroReservation());
 
   return BA.run();
 }

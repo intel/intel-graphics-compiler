@@ -111,6 +111,8 @@ SPDX-License-Identifier: MIT
 #include "GenXModule.h"
 #include "GenXUtil.h"
 
+#include "vc/Support/BackendConfig.h"
+
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/Statistic.h"
 #include "llvm/Analysis/LoopInfo.h"
@@ -128,10 +130,6 @@ using namespace llvm;
 using namespace genx;
 
 #define DEBUG_TYPE "GENX_DEPRESSURIZER"
-
-static cl::opt<unsigned>
-    LimitGenXDepressurizer("limit-genx-depressurizer", cl::init(UINT_MAX),
-                           cl::Hidden, cl::desc("Limit GenX depressurizer."));
 
 STATISTIC(NumSunk, "Number of instructions sunk");
 STATISTIC(NumCloned, "Number of instructions cloned");
@@ -1105,6 +1103,7 @@ void GenXDepressurizer::fillTwoAddrValueMap(BasicBlock *BB) {
  */
 bool GenXDepressurizer::sink(Instruction *InsertBefore, Superbale *SB,
                              bool AllowClone) {
+  const unsigned LimitGenXDepressurizer = BC->getLimitGenXDepressurizer();
   if (++SunkCount > LimitGenXDepressurizer)
     return false;
   if (LimitGenXDepressurizer != UINT_MAX)

@@ -306,7 +306,7 @@ static GenXBackendOptions createBackendOptions(const vc::CompileOptions &Opts) {
   if (Opts.DirectCallsOnly)
     BackendOpts.DirectCallsOnly = true;
 
-  BackendOpts.enforceLLVMOptions();
+  BackendOpts.applyLLVMOptions(Opts.LLVMOptions);
   BackendOpts.EmitVisaOnly = Opts.EmitVisaOnly;
 
   BackendOpts.EnableHashMovs = Opts.EnableHashMovs;

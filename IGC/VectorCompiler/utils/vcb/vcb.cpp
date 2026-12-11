@@ -100,6 +100,7 @@ createTargetMachine(Triple &TheTriple, StringRef CPUStr) {
 // special "BiFCompilation" mode.
 void vcbCompileModule(std::unique_ptr<Module> &M, StringRef Platform) {
   GenXBackendOptions Options;
+  Options.enforceTuningLLVMOptions();
   Options.BiFCompilation = true;
   // Target configuration.
   Triple TheTriple{Is32Bit ? "genx32-unknown-unknown"

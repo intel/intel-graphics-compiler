@@ -80,11 +80,9 @@ SPDX-License-Identifier: MIT
 #include <llvm/Pass.h>
 #include <llvm/Support/CommandLine.h>
 
-using namespace llvm;
+#include "vc/Support/BackendConfig.h"
 
-static cl::opt<bool>
-    EnablePredRegionLowering("vc-lower-predregion", cl::init(true), cl::Hidden,
-                             cl::desc("enables GenXPredRegionLowering pass"));
+using namespace llvm;
 
 namespace {
 
@@ -123,6 +121,7 @@ public:
   void getAnalysisUsage(AnalysisUsage &AU) const override {
     AU.addRequired<GenXGroupBaling>();
     AU.addRequired<FunctionGroupAnalysis>();
+    AU.addRequired<GenXBackendConfig>();
     AU.setPreservesAll();
   }
 
@@ -142,6 +141,7 @@ char GenXPredRegionLowering::ID = 0;
 
 INITIALIZE_PASS_BEGIN(GenXPredRegionLowering, "GenXPredRegionLowering",
                       "GenXPredRegionLowering", false, false);
+INITIALIZE_PASS_DEPENDENCY(GenXBackendConfig)
 INITIALIZE_PASS_DEPENDENCY(GenXGroupBalingWrapper)
 INITIALIZE_PASS_END(GenXPredRegionLowering, "GenXPredRegionLowering",
                     "GenXPredRegionLowering", false, false);
@@ -282,7 +282,7 @@ void GenXPredRegionLowering::visitCallInst(CallInst &CI) {
 }
 
 bool GenXPredRegionLowering::runOnFunction(Function &F) {
-  if (!EnablePredRegionLowering)
+  if (!getAnalysis<GenXBackendConfig>().enablePredRegionLowering())
     return false;
 
   bool Changed = false;

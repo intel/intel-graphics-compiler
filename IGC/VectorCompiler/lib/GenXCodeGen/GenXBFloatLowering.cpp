@@ -27,6 +27,8 @@ SPDX-License-Identifier: MIT
 #include "GenXTargetMachine.h"
 #include "GenXUtil.h"
 
+#include "vc/Support/BackendConfig.h"
+
 #include <llvm/IR/InstVisitor.h>
 #include <llvm/CodeGen/TargetPassConfig.h>
 
@@ -34,11 +36,6 @@ SPDX-License-Identifier: MIT
 
 using namespace llvm;
 using namespace genx;
-
-static cl::opt<bool>
-    EnableGenXBFloatLowering("enable-genx-bfloat-lowering", cl::init(true),
-                             cl::Hidden,
-                             cl::desc("Enable GenX bfloat lowering."));
 
 namespace {
 // GenXBFloatLowering
@@ -89,6 +86,7 @@ void initializeGenXBFloatLoweringPass(PassRegistry &);
 }
 INITIALIZE_PASS_BEGIN(GenXBFloatLowering, "GenXBFloatLowering",
                       "GenXBFloatLowering", false, false)
+INITIALIZE_PASS_DEPENDENCY(GenXBackendConfig)
 INITIALIZE_PASS_END(GenXBFloatLowering, "GenXBFloatLowering",
                     "GenXBFloatLowering", false, false)
 
@@ -99,6 +97,7 @@ FunctionPass *llvm::createGenXBFloatLoweringPass() {
 
 void GenXBFloatLowering::getAnalysisUsage(AnalysisUsage &AU) const {
   AU.addRequired<TargetPassConfig>();
+  AU.addRequired<GenXBackendConfig>();
 }
 
 static Type *getFloatTyFromBfloat(Type *Ty) {
@@ -365,7 +364,7 @@ void GenXBFloatLowering::lowerCastFromBFloat(CastInst &Inst) {
  * GenXBFloatLowering::runOnFunction
  */
 bool GenXBFloatLowering::runOnFunction(Function &F) {
-  if (!EnableGenXBFloatLowering)
+  if (!getAnalysis<GenXBackendConfig>().enableGenXBFloatLowering())
     return false;
   LLVM_DEBUG(dbgs() << "GenXBFloatLowering started\n");
 

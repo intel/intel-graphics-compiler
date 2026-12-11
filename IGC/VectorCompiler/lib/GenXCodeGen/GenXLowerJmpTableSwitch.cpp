@@ -1,6 +1,6 @@
 /*========================== begin_copyright_notice ============================
 
-Copyright (C) 2020-2023 Intel Corporation
+Copyright (C) 2020-2026 Intel Corporation
 
 SPDX-License-Identifier: MIT
 
@@ -38,16 +38,12 @@ SPDX-License-Identifier: MIT
 #include "llvmWrapper/IR/IRBuilder.h"
 
 #include "vc/InternalIntrinsics/InternalIntrinsics.h"
+#include "vc/Support/BackendConfig.h"
 
 #define DEBUG_TYPE "GENX_LOWERJMPTABLESWITCH"
 
 using namespace llvm;
 using namespace genx;
-
-static cl::opt<bool>
-    NoJumpTables("no-jump-tables",
-                 llvm::cl::desc("Disable switch to jump table lowening"),
-                 cl::init(false), cl::Hidden);
 
 namespace {
 
@@ -74,6 +70,7 @@ void initializeGenXLowerJmpTableSwitchPass(PassRegistry &);
 }
 INITIALIZE_PASS_BEGIN(GenXLowerJmpTableSwitch, "GenXLowerJmpTableSwitch",
                       "GenXLowerJmpTableSwitch", false, false)
+INITIALIZE_PASS_DEPENDENCY(GenXBackendConfig)
 INITIALIZE_PASS_END(GenXLowerJmpTableSwitch, "GenXLowerJmpTableSwitch",
                     "GenXLowerJmpTableSwitch", false, false)
 
@@ -153,6 +150,7 @@ FunctionPass *llvm::createGenXLowerJmpTableSwitchPass() {
 
 void GenXLowerJmpTableSwitch::getAnalysisUsage(AnalysisUsage &AU) const {
   AU.addRequired<TargetPassConfig>();
+  AU.addRequired<GenXBackendConfig>();
 }
 
 bool GenXLowerJmpTableSwitch::processSwitchCandidates(
@@ -244,7 +242,8 @@ bool GenXLowerJmpTableSwitch::runOnFunction(Function &F) {
   ST = &getAnalysis<TargetPassConfig>()
             .getTM<GenXTargetMachine>()
             .getGenXSubtarget();
-  if (ST->disableJumpTables() || NoJumpTables)
+  if (ST->disableJumpTables() ||
+      getAnalysis<GenXBackendConfig>().noJumpTables())
     return false;
 
   if (!ST->hasSwitchjmp())

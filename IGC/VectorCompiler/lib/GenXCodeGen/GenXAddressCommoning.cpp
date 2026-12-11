@@ -79,6 +79,7 @@ SPDX-License-Identifier: MIT
 
 #include "vc/Utils/GenX/GlobalVariable.h"
 #include "vc/Utils/GenX/RegCategory.h"
+#include "vc/Support/BackendConfig.h"
 
 #include "llvm-c/Core.h"
 #include "llvm/ADT/DepthFirstIterator.h"
@@ -102,10 +103,6 @@ SPDX-License-Identifier: MIT
 
 using namespace llvm;
 using namespace genx;
-
-static cl::opt<bool> ConvertAfterWholeRegion(
-    "convert-after-whole", cl::init(true), cl::Hidden,
-    cl::desc("Convert addrs after whole region conversion attempt"));
 
 namespace {
 
@@ -220,6 +217,7 @@ public:
     AU.addRequired<GenXGroupLiveElementsWrapper>();
     AU.addRequired<GenXLiveness>();
     AU.addRequired<GenXNumbering>();
+    AU.addRequired<GenXBackendConfig>();
     AU.addPreserved<DominatorTreeGroupWrapperPass>();
     AU.addPreserved<GenXGroupBaling>();
     AU.addPreserved<GenXLiveness>();
@@ -260,6 +258,7 @@ using GenXAddressCommoningWrapper =
 INITIALIZE_PASS_BEGIN(GenXAddressCommoningWrapper,
                       "GenXAddressCommoningWrapper",
                       "GenXAddressCommoningWrapper", false, false)
+INITIALIZE_PASS_DEPENDENCY(GenXBackendConfig)
 INITIALIZE_PASS_DEPENDENCY(DominatorTreeGroupWrapperPassWrapper)
 INITIALIZE_PASS_DEPENDENCY(GenXGroupBalingWrapper)
 INITIALIZE_PASS_DEPENDENCY(GenXGroupLiveElementsWrapper)
@@ -917,7 +916,7 @@ bool GenXAddressCommoning::vectorizeAddrsFromOneVector(
     }
 
     LLVM_DEBUG(dbgs() << "Failed to convert whole region\n");
-    if (!ConvertAfterWholeRegion)
+    if (!getAnalysis<GenXBackendConfig>().convertAfterWholeRegion())
       return false;
   }
 

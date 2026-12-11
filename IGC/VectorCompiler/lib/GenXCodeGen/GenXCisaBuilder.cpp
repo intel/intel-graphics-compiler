@@ -86,35 +86,6 @@ using namespace genx;
 
 #define DEBUG_TYPE "GENX_CISA_BUILDER"
 
-static cl::list<std::string>
-    FinalizerOpts("finalizer-opts", cl::Hidden, cl::ZeroOrMore,
-                  cl::desc("Additional options for finalizer."));
-
-static cl::opt<std::string> AsmNameOpt(
-    "asm-name", cl::init(""), cl::Hidden,
-    cl::desc("Output assembly code to this file during compilation."));
-
-static cl::opt<bool>
-    ReverseKernels("reverse-kernels", cl::init(false), cl::Hidden,
-                   cl::desc("Emit the kernel asm name in reversed order (if "
-                            "user asm name presented)."));
-
-static cl::opt<bool>
-    PrintFinalizerOptions("cg-print-finalizer-args", cl::init(false),
-                          cl::Hidden,
-                          cl::desc("Prints options used to invoke finalizer"));
-
-static cl::opt<bool> SkipNoWiden("skip-widen", cl::init(false), cl::Hidden,
-                                 cl::desc("Do new emit NoWiden hint"));
-
-static cl::opt<bool>
-    DisableNoMaskWA("vc-cg-disable-no-mask-wa", cl::init(false), cl::Hidden,
-                    cl::desc("do not apply noMask WA (fusedEU)"));
-
-static cl::opt<bool>
-    OptDisableVisaLOC("vc-cg-disable-visa-loc", cl::init(false), cl::Hidden,
-                      cl::desc("do not emit LOC and FILE instructions"));
-
 static cl::opt<bool> OptStrictI64Check(
     "genx-cisa-builder-noi64-check", cl::init(false), cl::Hidden,
     cl::desc("strict check to ensure we produce no 64-bit operations"));
@@ -996,7 +967,7 @@ static std::string legalizeName(std::string Name) {
 
 std::string GenXKernelBuilder::buildAsmName() const {
   std::string AsmName;
-  auto &UserAsmName = AsmNameOpt.getValue();
+  auto &UserAsmName = BackendConfig->getAsmNameOpt();
   if (UserAsmName.empty()) {
     AsmName = vc::legalizeShaderDumpName(TheKernelMetadata.getName());
   } else {
@@ -1017,7 +988,7 @@ std::string GenXKernelBuilder::buildAsmName() const {
     IGC_ASSERT(idx >= 0);
     // Reverse kernel ASM names during codegen.
     // This provides an option to match the old compiler's output.
-    if (ReverseKernels.getValue())
+    if (BackendConfig->reverseKernels())
       idx = E - idx - 1;
     AsmName = (UserAsmName + llvm::Twine('_') + llvm::Twine(idx)).str();
   }
@@ -5363,7 +5334,7 @@ void GenXKernelBuilder::addLifetimeStartInst(Instruction *Inst) {
  *
  */
 void GenXKernelBuilder::emitFileAndLocVisa(Instruction *CurrentInst) {
-  if (OptDisableVisaLOC)
+  if (BackendConfig->optDisableVisaLOC())
     return;
   // Make the source location pending, so it is output as vISA FILE and LOC
   // instructions next time an opcode is written.
@@ -5440,7 +5411,7 @@ void GenXKernelBuilder::emitOptimizationHints() {
   PressureTracker RP(DL, *FG, Liveness, /*ByteWidening*/ true);
   const std::vector<genx::LiveRange *> &WidenLRs = RP.getWidenVariables();
 
-  if (!SkipNoWiden) {
+  if (!BackendConfig->skipNoWiden()) {
     for (auto LR : WidenLRs) {
       SimpleValue SV = *LR->value_begin();
       auto *R = getRegForValueOrNullAndSaveAlias(SV);
@@ -6009,7 +5980,7 @@ collectFinalizerArgs(StringSaver &Saver, const GenXSubtarget &ST,
   if (ST.getTargetId() == GenXSubtarget::Xe3PLPG)
     addArgument("-enable320and448Vrt");
 
-  for (const auto &Fos : FinalizerOpts)
+  for (const auto &Fos : BC.getFinalizerOpts())
     cl::TokenizeGNUCommandLine(Fos, Saver, Argv);
 
   if (!ST.hasAdd64())
@@ -6034,7 +6005,7 @@ collectFinalizerArgs(StringSaver &Saver, const GenXSubtarget &ST,
   if (BC.emitInstOffsets())
     addArgument("-printInstOffsetInAsm");
 
-  if (ST.needsWANoMaskFusedEU() && !DisableNoMaskWA)
+  if (ST.needsWANoMaskFusedEU() && !BC.disableNoMaskWA())
     addArgument("-noMaskWA");
 
   if (ST.hasFusedEU()) {
@@ -6104,7 +6075,7 @@ static VISABuilder *createVISABuilder(const GenXSubtarget &ST,
   StringSaver Saver{Alloc};
   SmallVector<const char *, 8> Argv = collectFinalizerArgs(Saver, ST, Info, BC);
 
-  if (PrintFinalizerOptions)
+  if (BC.printFinalizerOptions())
     dumpFinalizerArgs(Argv, ST.getCPU());
 
   // Special error processing here related to strange case where on Windows

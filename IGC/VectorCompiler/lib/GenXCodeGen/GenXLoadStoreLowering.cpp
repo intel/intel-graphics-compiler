@@ -68,10 +68,6 @@ SPDX-License-Identifier: MIT
 using namespace llvm;
 using namespace genx;
 
-static cl::opt<bool> EnableLL("enable-ldst-lowering", cl::init(true),
-                              cl::Hidden,
-                              cl::desc("Enable Load-Store lowering pass"));
-
 namespace {
 
 enum class Atomicity : bool { Atomic = true, NonAtomic = false };
@@ -272,6 +268,7 @@ void initializeGenXLoadStoreLoweringPass(PassRegistry &);
 
 INITIALIZE_PASS_BEGIN(GenXLoadStoreLowering, "GenXLoadStoreLowering",
                       "GenXLoadStoreLowering", false, false)
+INITIALIZE_PASS_DEPENDENCY(GenXBackendConfig)
 INITIALIZE_PASS_END(GenXLoadStoreLowering, "GenXLoadStoreLowering",
                     "GenXLoadStoreLowering", false, false)
 
@@ -313,7 +310,7 @@ void GenXLoadStoreLowering::getAnalysisUsage(AnalysisUsage &AU) const {
 
 bool GenXLoadStoreLowering::runOnFunction(Function &F) {
   // pass might be switched off
-  if (!EnableLL)
+  if (!getAnalysis<GenXBackendConfig>().enableLdStLowering())
     return false;
 
   LLVM_DEBUG(dbgs() << "GenXLoadStoreLowering started\n");

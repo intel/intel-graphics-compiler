@@ -40,11 +40,6 @@ using namespace llvm;
 
 #define DEBUG_TYPE "GENX_STACK_USAGE"
 
-static cl::opt<bool>
-    PerformStackAnalysis("stack-analysis", cl::init(true), cl::Hidden,
-                         cl::desc("Perform static stack analysis to generate "
-                                  "warning in case of stack overflow"));
-
 namespace {
 
 //--------------------------------------------------------------------
@@ -305,9 +300,9 @@ void StackAnalysis::doAnalysis(Module &M) {
  * Allocas are processed
  */
 bool GenXStackUsage::runOnModule(Module &M) {
-  if (!PerformStackAnalysis)
-    return false;
   auto BEConf = &getAnalysis<GenXBackendConfig>();
+  if (!BEConf->performStackAnalysis())
+    return false;
 
   bool ModuleModified = false;
 

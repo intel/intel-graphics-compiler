@@ -143,18 +143,11 @@ SPDX-License-Identifier: MIT
 #include <llvm/Support/CommandLine.h>
 #include <llvm/Support/FormattedStream.h>
 #include "llvmWrapper/IR/Instructions.h"
+#include "vc/Support/BackendConfig.h"
 
 #define DEBUG_TYPE "simdcf-region"
 
 using namespace llvm;
-
-static cl::opt<bool>
-    SimdCFRMLoopMask("simdcf-rm-loop-mask", cl::init(false), cl::Hidden,
-                     cl::desc("Replace rm-mask for loop-pattern"));
-
-static cl::opt<bool> SimdCFSkipSearchPreds(
-    "simdcf-skip-search-preds", cl::init(false), cl::Hidden,
-    cl::desc("Do not additionally search predicates for apply"));
 
 namespace llvm::genx {
 // Need declarations of this functions here because of declaration conflict
@@ -549,6 +542,7 @@ public:
     AU.addRequired<DominatorTreeWrapperPass>();
     AU.addRequired<LoopInfoWrapperPass>();
     AU.addRequired<RegionInfoPass>();
+    AU.addRequired<GenXBackendConfig>();
   }
 
 private:
@@ -911,7 +905,7 @@ bool GenXPredToSimdCF::analizeInsts(BBContainer *Container, Value *Cond) {
 
   BBs.clear();
 
-  if (SimdCFSkipSearchPreds)
+  if (getAnalysis<GenXBackendConfig>().simdCFSkipSearchPreds())
     return true;
 
   // 3-d  case - lookup for selects in predicate-users
@@ -1888,7 +1882,7 @@ bool GenXPredToSimdCF::transform(SimdCFLoopRegion *R) {
   LLVM_DEBUG(dbgs() << "LoopRegion: Fixing PHIs\n");
   fixPHIs(R);
 
-  if (SimdCFRMLoopMask) {
+  if (getAnalysis<GenXBackendConfig>().simdCFRMLoopMask()) {
     LLVM_DEBUG(dbgs() << "LoopRegion: Removing mask\n");
     removeMask(R);
   }
@@ -1980,6 +1974,7 @@ void initializeGenXPredToSimdCFPass(PassRegistry &);
 }
 
 INITIALIZE_PASS_BEGIN(GenXPredToSimdCF, DEBUG_TYPE, DEBUG_TYPE, false, false)
+INITIALIZE_PASS_DEPENDENCY(GenXBackendConfig)
 INITIALIZE_PASS_DEPENDENCY(DominatorTreeWrapperPass)
 INITIALIZE_PASS_DEPENDENCY(LoopInfoWrapperPass)
 INITIALIZE_PASS_DEPENDENCY(RegionInfoPass)
