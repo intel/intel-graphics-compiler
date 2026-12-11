@@ -88,7 +88,6 @@ public:
   bool hasL1ReadOnlyCache() const { return m_platformInfo.eRenderCoreFamily >= IGFX_GEN10_CORE; }
 
 
-
   bool supportSamplerFp16Input() const { return m_platformInfo.eRenderCoreFamily >= IGFX_GEN10_CORE; }
   bool supportPooledEU() const { return m_SkuTable.FtrPooledEuEnabled != 0; }
   bool supportsHDCLegacyDCROMessage() const { return m_platformInfo.eRenderCoreFamily <= IGFX_XE_HPC_CORE; }
@@ -252,7 +251,6 @@ public:
   }
   unsigned int getMaxSimdSize() const { return 32; }
 
-
   bool hasPSDBottleneck() const { return m_platformInfo.eRenderCoreFamily >= IGFX_GEN11_CORE; }
 
   bool supportsHardwareResourceStreamer() const { return m_platformInfo.eRenderCoreFamily < IGFX_GEN11_CORE; }
@@ -359,11 +357,6 @@ public:
   bool supportsMCSNonCompressedFix() const { return m_platformInfo.eRenderCoreFamily >= IGFX_GEN12_CORE; }
 
   bool hasHWDp4AddSupport() const { return m_platformInfo.eRenderCoreFamily >= IGFX_GEN12_CORE; }
-
-  bool supportsPrimitiveReplication() const {
-    return ((m_platformInfo.eRenderCoreFamily >= IGFX_GEN12_CORE) ||
-            (m_platformInfo.eRenderCoreFamily == IGFX_GEN11_CORE && m_platformInfo.eProductFamily == IGFX_ICELAKE));
-  }
 
   // If true then screen space coordinates for upper-left vertex of a triangle
   // being rasterized are delivered together with source depth or W deltas.
