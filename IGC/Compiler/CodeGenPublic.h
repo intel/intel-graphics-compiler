@@ -185,8 +185,6 @@ public:
   RelocListTy m_relocs;
   FuncAttrListTy m_funcAttrs;
   unsigned int m_offsetToSkipPerThreadDataLoad = 0;
-  // Backends without a payload-use report retain the address conservatively.
-  bool m_UsesIndirectDataAddress = true;
   uint32_t m_offsetToSkipSetFFIDGP = 0;
   bool m_roundPower2KBytes = false;
   bool m_UseScratchSpacePrivateMemory = true;
