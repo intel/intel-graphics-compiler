@@ -120,6 +120,11 @@ public:
   /// i.e. BB may run with fewer lanes than Ref.
   bool insideDivergentCFRelativeTo(const llvm::BasicBlock *BB, const llvm::BasicBlock *Ref) const;
 
+  /// check if a value is defined inside control-flow that can disable lanes
+  /// of a HW thread. This will return false if the value is in the influence
+  /// region of only global, workgroup and thread uniform branches.
+  bool insideThreadDivergentCF(const llvm::Value *val) const;
+
   void releaseMemory() {
     m_ctrlBranches.clear();
     m_changedNew.clear();
@@ -456,6 +461,11 @@ public:
   /// This will return false if the value is in the influence region
   /// of only global and workgroup uniform branches.
   bool insideWorkgroupDivergentCF(const llvm::Value *val) const;
+
+  /// check if a value is defined inside control-flow that can disable lanes
+  /// of a HW thread. This will return false if the value is in the influence
+  /// region of only global, workgroup and thread uniform branches.
+  bool insideThreadDivergentCF(const llvm::Value *val) const;
 
   void releaseMemory() override { Runner.releaseMemory(); }
 

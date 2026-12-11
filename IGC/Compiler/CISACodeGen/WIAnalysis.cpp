@@ -548,6 +548,8 @@ bool WIAnalysis::insideDivergentCF(const Value *val) const { return Runner.insid
 
 bool WIAnalysis::insideWorkgroupDivergentCF(const Value *val) const { return Runner.insideWorkgroupDivergentCF(val); }
 
+bool WIAnalysis::insideThreadDivergentCF(const Value *val) const { return Runner.insideThreadDivergentCF(val); }
+
 WIAnalysis::WIDependancy WIAnalysisRunner::whichDepend(const Value *val) const {
   IGC_ASSERT_MESSAGE(m_changedNew.empty(), "set should be empty before query");
   IGC_ASSERT_MESSAGE(nullptr != val, "Bad value");
@@ -629,6 +631,15 @@ bool WIAnalysisRunner::insideDivergentCFRelativeTo(const BasicBlock *BB, const B
     if (!WIAnalysis::isDepUniform(whichDepend(Br)))
       return true;
   }
+  return false;
+}
+
+bool WIAnalysisRunner::insideThreadDivergentCF(const Value *val) const {
+  if (auto *I = dyn_cast<Instruction>(val)) {
+    auto Dep = getCFDependency(I->getParent());
+    return depRank(Dep) > WIAnalysis::UNIFORM_THREAD;
+  }
+
   return false;
 }
 
@@ -1809,7 +1820,7 @@ WIAnalysis::WIDependancy WIAnalysisRunner::calculate_dep(const CallInst *inst) {
       GII_id == GenISAIntrinsic::GenISA_hftohf8 || GII_id == GenISAIntrinsic::GenISA_hf8tohf ||
       GII_id == GenISAIntrinsic::GenISA_ftotf32 || GII_id == GenISAIntrinsic::GenISA_GlobalBufferPointer ||
       GII_id == GenISAIntrinsic::GenISA_LocalBufferPointer || GII_id == GenISAIntrinsic::GenISA_KSPPointer ||
-      GII_id == GenISAIntrinsic::GenISA_InlinedData ||
+      GII_id == GenISAIntrinsic::GenISA_InlinedData || GII_id == GenISAIntrinsic::GenISA_byte_swizzle ||
       GII_id == GenISAIntrinsic::GenISA_GetShaderRecordPtr || GII_id == GenISAIntrinsic::GenISA_URBWrite ||
       GII_id == GenISAIntrinsic::GenISA_URBRead || GII_id == GenISAIntrinsic::GenISA_URBReadOutput ||
       GII_id == GenISAIntrinsic::GenISA_getSR0 || GII_id == GenISAIntrinsic::GenISA_getSR0_0 ||

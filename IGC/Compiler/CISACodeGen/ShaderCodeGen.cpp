@@ -84,6 +84,7 @@ SPDX-License-Identifier: MIT
 #include "Compiler/CISACodeGen/PrepareLoadsStoresPass.h"
 #include "Compiler/CISACodeGen/CallMergerPass.hpp"
 #include "Compiler/CISACodeGen/EvaluateFreeze.hpp"
+#include "Compiler/CISACodeGen/BdpasScaleCoalescing.hpp"
 #include "Compiler/CISACodeGen/DpasScan.hpp"
 #include "Compiler/CISACodeGen/FPRoundingModeCoalescing.hpp"
 #include "Compiler/CISACodeGen/SimpleAluVectorizer.hpp"
@@ -373,6 +374,11 @@ void AddAnalysisPasses(CodeGenContext &ctx, IGCPassManager &mpm) {
     mpm.add(new Legalizer::PeepholeTypeLegalizer());
     mpm.add(createDeadCodeEliminationPass());
   }
+
+  // Run before code sinking and scheduling, which move scale loads between the
+  // BDPAS calls of a rectangle. Per-function eligibility is checked in the pass.
+  if (ctx.platform.hasFP4DPAS() && ctx.m_instrTypes.hasDPAS && IGC_IS_FLAG_ENABLED(EnableBdpasScaleCoalescing))
+    mpm.add(createBdpasScaleCoalescingPass());
 
   // only limited code-sinking to several shader-type
   // vs input has the URB-reuse issue to be resolved.

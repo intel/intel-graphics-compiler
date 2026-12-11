@@ -1487,6 +1487,8 @@ DECLARE_IGC_REGKEY(bool, EnableNativeFP32LocalAtomicAdd, true, "Enable native fp
 DECLARE_IGC_REGKEY(bool, EnableNativeTanh, true, "Enable native tanh instruction", ALWAYS)
 DECLARE_IGC_REGKEY(bool, EnableFP64Dpas, false, "Enable fp64 dpas", ALWAYS)
 DECLARE_IGC_REGKEY(bool, EnableFP4Dpas, true, "Enable fp4 dpas", ALWAYS)
+DECLARE_IGC_REGKEY(bool, EnableBdpasScaleCoalescing, true,
+                   "Coalesce FP4 BDPAS block scaling operands into shared packed regions", ALWAYS)
 DECLARE_IGC_REGKEY(bool, EnableOutOfBoundsBuiltinChecks, true, "Enable extra checks for OOB in builtins", ALWAYS)
 DECLARE_IGC_REGKEY(bool, EnableNativeSinCos, true, "Enable native sin and cos", ALWAYS)
 DECLARE_IGC_REGKEY_UMD(bool, ForceZeroTileID, false, "Use immediate 0 value as TileID instead of sr0.1 data",

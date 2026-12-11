@@ -7161,7 +7161,8 @@ GenPrecision ConvertPrecisionToVisaType(PrecisionType P) {
 
 void CEncoder::bdpas(CVariable *Dst, CVariable *Acc, CVariable *B, PrecisionType BPrecision, CVariable *A,
                      PrecisionType APrecision, CVariable *BScaling, CVariable *AScaling, uint8_t systolicDepth,
-                     uint8_t repeatCount) {
+                     uint8_t repeatCount, bool SkipScaleStriding, uint16_t BScaleSourceOffset,
+                     uint16_t AScaleSourceOffset, uint16_t ScaleSourceStride) {
 
   if (!m_program->GetContext()->platform.hasFP64DPAS() &&
       (APrecision == PrecisionType::DF || BPrecision == PrecisionType::DF)) {
@@ -7184,7 +7185,7 @@ void CEncoder::bdpas(CVariable *Dst, CVariable *Acc, CVariable *B, PrecisionType
   VISA_Exec_Size aluExecSize = GetAluExecSize(Dst);
   IGC_ASSERT(aluExecSize == EXEC_SIZE_16 || aluExecSize == EXEC_SIZE_32);
 
-  bool scaleNeedsStriding = BPrecision == E2M1;
+  bool scaleNeedsStriding = BPrecision == E2M1 && !SkipScaleStriding;
   IGC_ASSERT(!scaleNeedsStriding || APrecision == E2M1);
 
   // bdpas has a hardware requirement for k == 64
@@ -7192,9 +7193,10 @@ void CEncoder::bdpas(CVariable *Dst, CVariable *Acc, CVariable *B, PrecisionType
   // to provide double the amount of scaling parameters.
   // New part of scaling parameters needs to be separated
   // by a stride of 32 elements.
-  auto insertStrideIntoScaling = [this](CVariable *Src, CVariable *&Dst, uint16_t OriginalStride, uint16_t DataSize) {
-    IGC_ASSERT(DataSize <= OriginalStride);
-    IGC_ASSERT(OriginalStride * 2 <= Src->GetNumberElement());
+  auto insertStrideIntoScaling = [this](CVariable *Src, CVariable *&Dst, uint16_t FirstSourceOffset,
+                                        uint16_t SecondSourceOffset, uint16_t DataSize) {
+    IGC_ASSERT(FirstSourceOffset + DataSize <= Src->GetNumberElement());
+    IGC_ASSERT(SecondSourceOffset + DataSize <= Src->GetNumberElement());
     VISA_Exec_Size moveExecSize = visaExecSize(lanesToSIMDMode((DataSize)));
     const VISA_EMask_Ctrl moveEMask = ConvertMaskToVisaType(m_encoderState.m_mask, true /*noMask*/);
 
@@ -7214,8 +7216,8 @@ void CEncoder::bdpas(CVariable *Dst, CVariable *Acc, CVariable *B, PrecisionType
     // scale within a 2D block read payload. Its vISA variable starts at the root,
     // so the alias offset is part of the source offset.
     IGC_ASSERT(Src->GetElemSize() == 1);
-    const uint32_t FirstOffset = Src->GetAliasOffset();
-    const uint32_t SecondOffset = Src->GetAliasOffset() + OriginalStride;
+    const uint32_t FirstOffset = Src->GetAliasOffset() + FirstSourceOffset;
+    const uint32_t SecondOffset = Src->GetAliasOffset() + SecondSourceOffset;
 
     // first part (before stride)
     V(vKernel->CreateVISADstOperand(dstOpnd, dstVisa, 1, 0, 0));
@@ -7238,21 +7240,23 @@ void CEncoder::bdpas(CVariable *Dst, CVariable *Acc, CVariable *B, PrecisionType
     // Sub-group size 32, N = 16: lanes 0-15 hold the even rows, 16-31 the odd
     // rows. SIMD32 <n x T> has the same raw layout as SIMD16 <2n x T>, so one
     // SIMD16 bdpas is emitted (as for dpas in SIMD32 kernels).
+    // Packed scale regions have a SIMD16 layout, so no SIMD32 call has them.
+    IGC_ASSERT(!SkipScaleStriding && AScaleSourceOffset == 0 && BScaleSourceOffset == 0);
     if (scaleNeedsStriding) {
       // K == 64: the second scale block is already at +32 bytes, only copy
       // into a GRF-aligned variable (src3/src4 sub-register rules).
       CVariable *scalingAlignedB = nullptr;
       CVariable *scalingAlignedA = nullptr;
-      insertStrideIntoScaling(BScaling, scalingAlignedB, 32, 32);
-      insertStrideIntoScaling(AScaling, scalingAlignedA, 32, 32);
+      insertStrideIntoScaling(BScaling, scalingAlignedB, 0, 32, 32);
+      insertStrideIntoScaling(AScaling, scalingAlignedA, 0, 32, 32);
       BScaling = scalingAlignedB;
       AScaling = scalingAlignedA;
     }
   } else if (scaleNeedsStriding) {
     CVariable *scalingStridedB = nullptr;
     CVariable *scalingStridedA = nullptr;
-    insertStrideIntoScaling(BScaling, scalingStridedB, 16, 16);
-    insertStrideIntoScaling(AScaling, scalingStridedA, 16, 8);
+    insertStrideIntoScaling(BScaling, scalingStridedB, BScaleSourceOffset, BScaleSourceOffset + ScaleSourceStride, 16);
+    insertStrideIntoScaling(AScaling, scalingStridedA, AScaleSourceOffset, AScaleSourceOffset + ScaleSourceStride, 8);
     BScaling = scalingStridedB;
     AScaling = scalingStridedA;
   }

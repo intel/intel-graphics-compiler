@@ -10,6 +10,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/Intrinsics.h>
 #include "EmitVISAPass.hpp"
 #include "OpenCLKernelCodeGen.hpp"
+#include "Compiler/CISACodeGen/BdpasScaleCoalescing.hpp"
 #include "Compiler/CodeGenPublic.h"
 #include "Compiler/Optimizer/OpenCLPasses/NamedBarriers/NamedBarriersResolution.hpp"
 #include "Compiler/Optimizer/OpenCLPasses/LSCFuncs/LSCFuncsResolution.hpp"
@@ -1028,6 +1029,7 @@ bool EmitPass::runOnFunction(llvm::Function &F) {
 
   phiMovToBB.clear();
   m_SubDWLoadWideDst.clear();
+  m_PairedSubDWLoadWideDst.clear();
   unsigned int lineNo = 0;
   bool disableSlicing =
       IGC_IS_FLAG_ENABLED(DisableSIMD32Slicing) ||
@@ -9916,7 +9918,11 @@ void EmitPass::EmitGenIntrinsicMessage(llvm::GenIntrinsicInst *inst) {
     emitAtomicTyped(inst);
     break;
   case GenISAIntrinsic::GenISA_sub_group_bdpas:
+  case GenISAIntrinsic::GenISA_sub_group_bdpas_packed:
     emitBdpas(inst);
+    break;
+  case GenISAIntrinsic::GenISA_byte_swizzle:
+    emitByteSwizzle(inst);
     break;
   case GenISAIntrinsic::GenISA_atomiccounterinc:
   case GenISAIntrinsic::GenISA_atomiccounterpredec:
@@ -19370,6 +19376,85 @@ CVariable *EmitPass::prepareDataForUniform(CVariable *DataVar, uint32_t Required
   return newVar;
 }
 
+// GenISA_byte_swizzle selects ByteSwizzleResultBytes bytes from the
+// ByteSwizzleSourceBytes bytes of each of its two i16 sources.
+constexpr unsigned ByteSwizzleSourceBytes = 2;
+constexpr unsigned ByteSwizzleResultBytes = 4;
+// Byte distance between the i16 values of adjacent lanes in a dense i16 vector
+// and in a d16u32 load response.
+constexpr unsigned DenseI16LaneStride = 2;
+constexpr unsigned D16U32LaneStride = 4;
+
+static bool hasOnlyLocalPackedBdpasUsers(const GenIntrinsicInst *Swizzle) {
+  return !Swizzle->user_empty() && llvm::all_of(Swizzle->users(), [Swizzle](const User *SwizzleUser) {
+    auto *Bdpas = dyn_cast<GenIntrinsicInst>(SwizzleUser);
+    return Bdpas && Bdpas->getIntrinsicID() == GenISAIntrinsic::GenISA_sub_group_bdpas_packed &&
+           Bdpas->getParent() == Swizzle->getParent() &&
+           (Bdpas->getArgOperand(3) == Swizzle || Bdpas->getArgOperand(4) == Swizzle);
+  });
+}
+
+CVariable *EmitPass::getOrCreatePairedSubDWLoadWideDst(LoadInst *Load, uint16_t NumElts) {
+  auto Existing = m_PairedSubDWLoadWideDst.find(Load);
+  if (Existing != m_PairedSubDWLoadWideDst.end())
+    return Existing->second;
+
+  GenIntrinsicInst *Swizzle = nullptr;
+  LoadInst *First = nullptr;
+  LoadInst *Second = nullptr;
+  for (User *U : Load->users()) {
+    auto *GII = dyn_cast<GenIntrinsicInst>(U);
+    if (!GII || GII->getIntrinsicID() != GenISAIntrinsic::GenISA_byte_swizzle || GII->getParent() != Load->getParent())
+      continue;
+
+    auto *CandidateFirst = dyn_cast<LoadInst>(GII->getArgOperand(0));
+    auto *CandidateSecond = dyn_cast<LoadInst>(GII->getArgOperand(1));
+    if (!CandidateFirst || !CandidateSecond || CandidateFirst == CandidateSecond ||
+        CandidateFirst->getParent() != GII->getParent() || CandidateSecond->getParent() != GII->getParent() ||
+        m_currShader->GetIsUniform(CandidateFirst) || m_currShader->GetIsUniform(CandidateSecond))
+      continue;
+
+    auto *Indices = dyn_cast<Constant>(GII->getArgOperand(2));
+    bool HasPairableComponents = false;
+    if (Indices) {
+      // A pair reads the same byte of First and then of Second.
+      for (unsigned Component = 0; Component != ByteSwizzleResultBytes; Component += 2) {
+        auto *FirstIndex = dyn_cast_or_null<ConstantInt>(Indices->getAggregateElement(Component));
+        auto *SecondIndex = dyn_cast_or_null<ConstantInt>(Indices->getAggregateElement(Component + 1));
+        HasPairableComponents |= FirstIndex && SecondIndex && FirstIndex->getZExtValue() < ByteSwizzleSourceBytes &&
+                                 SecondIndex->getZExtValue() == FirstIndex->getZExtValue() + ByteSwizzleSourceBytes;
+      }
+    }
+    if (!HasPairableComponents)
+      continue;
+
+    // The wider copy is no-mask. Restrict it to values used only by packed
+    // BDPAS calls in this block, where inactive lanes cannot reach another use.
+    if (!hasOnlyLocalPackedBdpasUsers(GII))
+      continue;
+
+    if (Swizzle && (First != CandidateFirst || Second != CandidateSecond))
+      return nullptr;
+    Swizzle = GII;
+    First = CandidateFirst;
+    Second = CandidateSecond;
+  }
+
+  if (!Swizzle)
+    return nullptr;
+
+  LoadInst *Earlier = First->comesBefore(Second) ? First : Second;
+  if (Load != Earlier)
+    return nullptr;
+
+  CVariable *Pair =
+      m_currShader->GetNewVariable(int_cast<uint16_t>(2 * NumElts), ISA_TYPE_UD, EALIGN_2GRF, false, CName::NONE);
+  m_PairedSubDWLoadWideDst[First] = m_currShader->GetNewAlias(Pair, ISA_TYPE_UD, 0, NumElts);
+  m_PairedSubDWLoadWideDst[Second] =
+      m_currShader->GetNewAlias(Pair, ISA_TYPE_UD, int_cast<uint16_t>(getGRFSize()), NumElts);
+  return m_PairedSubDWLoadWideDst[Load];
+}
+
 void EmitPass::emitLSCVectorLoad_subDW(LSC_CACHE_OPTS CacheOpts, bool UseA32, ResourceDescriptor &Resource,
                                        CVariable *Dest, CVariable *UniformBaseVar, CVariable *Offset, int ImmOffset,
                                        int ImmScale, uint32_t NumElts, uint32_t EltBytes, LSC_DOC_ADDR_SPACE AddrSpace,
@@ -19406,7 +19491,16 @@ void EmitPass::emitLSCVectorLoad_subDW(LSC_CACHE_OPTS CacheOpts, bool UseA32, Re
 
   // Need a temp as Dest is smaller than DW.
   e_alignment dataAlign = ((4 * alloc_nbelts) <= (uint32_t)getGRFSize()) ? EALIGN_GRF : EALIGN_2GRF;
-  CVariable *gatherDst = m_currShader->GetNewVariable(alloc_nbelts, ISA_TYPE_UD, dataAlign, doUniformLoad, CName::NONE);
+  // Place eligible one-GRF d16u32 responses next to each other so
+  // emitByteSwizzle can read the pair as one SIMD32 region. Otherwise, use an
+  // independent response temporary.
+  CVariable *gatherDst = nullptr;
+  if (EltBytes == 2 && !doUniformLoad && !mergeVal && 4 * alloc_nbelts == getGRFSize()) {
+    if (auto *Load = dyn_cast<LoadInst>(m_currentEmitInst))
+      gatherDst = getOrCreatePairedSubDWLoadWideDst(Load, int_cast<uint16_t>(alloc_nbelts));
+  }
+  if (!gatherDst)
+    gatherDst = m_currShader->GetNewVariable(alloc_nbelts, ISA_TYPE_UD, dataAlign, doUniformLoad, CName::NONE);
   if (alloc_nbelts > nbelts) {
     // This is for need4GRFAlign = true
     gatherDst = m_currShader->GetNewAlias(gatherDst, gatherDst->GetType(), 0, nbelts);
@@ -19473,10 +19567,11 @@ void EmitPass::emitLSCVectorLoad_subDW(LSC_CACHE_OPTS CacheOpts, bool UseA32, Re
                  m_encoder->Push();
                });
 
-  // If every user of this sub-dword load is a zext-to-i32 or a sub-dword
-  // store, the narrow Dest is never read:
+  // If every user of this sub-dword load is a zext-to-i32, a sub-dword
+  // store, or a byte swizzle, the narrow Dest is never read:
   //   - EmitZExtByteLoad reads gatherDst for zext users (remap or copy)
   //   - emitLSCVectorStore_subDW looks up m_SubDWLoadWideDst for store users
+  //   - emitByteSwizzle reads gatherDst with source stride 4
   // Skip the copy to avoid emitting a dead mov.
   // This optimization is only safe on Xe2+ where the supporting infrastructure
   // (m_SubDWLoadWideDst map and MatchZExtByteLoad) is available.
@@ -19501,6 +19596,8 @@ void EmitPass::emitLSCVectorLoad_subDW(LSC_CACHE_OPTS CacheOpts, bool UseA32, Re
             continue;
         }
         if (auto *SI = dyn_cast<StoreInst>(U); SI && SI->getValueOperand() == LI)
+          continue;
+        if (isa<GenIntrinsicInst>(U, GenISAIntrinsic::GenISA_byte_swizzle))
           continue;
         canSkipCopy = false;
         break;
@@ -23146,6 +23243,111 @@ void EmitPass::emitLoadgetEngineID(llvm::GenIntrinsicInst *I) {
 }
 
 
+void EmitPass::emitByteSwizzle(GenIntrinsicInst *GII) {
+  // BdpasScaleCoalescing creates these swizzles for packed BDPAS scale regions:
+  // two i16 sources, four i8 results, and a constant mask with indices in
+  // [0, 3]. The paired-response path below also requires two adjacent d16u32
+  // loads in this block whose swizzle feeds only packed BDPAS calls here.
+  const bool DstUniform = m_destination->IsUniform();
+  const unsigned Width = DstUniform ? 1 : numLanes(m_SimdMode);
+  IGC_ASSERT(m_destination->GetNumberElement() >= ByteSwizzleResultBytes * Width);
+
+  CVariable *Sources[2] = {GetSymbol(GII->getArgOperand(0)), GetSymbol(GII->getArgOperand(1))};
+  IGC_ASSERT(Sources[0]->GetElemSize() == ByteSwizzleSourceBytes &&
+             Sources[1]->GetElemSize() == ByteSwizzleSourceBytes);
+  IGC_ASSERT(m_destination->GetElemSize() == 1);
+  IGC_ASSERT(m_destination != Sources[0] && m_destination != Sources[1]);
+  IGC_ASSERT(!DstUniform || (Sources[0]->IsUniform() && Sources[1]->IsUniform()));
+
+  auto *Indices = dyn_cast<Constant>(GII->getArgOperand(2));
+  if (!Indices) {
+    IGC_ASSERT_EXIT_MESSAGE(false, "Byte swizzle indices must be constant.");
+    return;
+  }
+  unsigned ByteIndices[ByteSwizzleResultBytes] = {};
+  for (unsigned Component = 0; Component != ByteSwizzleResultBytes; ++Component) {
+    auto *Index = dyn_cast_or_null<ConstantInt>(Indices->getAggregateElement(Component));
+    if (!Index || Index->getZExtValue() >= 2 * ByteSwizzleSourceBytes) {
+      IGC_ASSERT_EXIT_MESSAGE(false, "Byte swizzle indices must be in the range [0, 3].");
+      return;
+    }
+    ByteIndices[Component] = int_cast<unsigned>(Index->getZExtValue());
+  }
+
+  unsigned SourceStrides[2] = {Sources[0]->IsUniform() ? 0U : DenseI16LaneStride,
+                               Sources[1]->IsUniform() ? 0U : DenseI16LaneStride};
+  for (unsigned SourceIndex = 0; SourceIndex != 2; ++SourceIndex) {
+    auto *Load = dyn_cast<LoadInst>(GII->getArgOperand(SourceIndex));
+    auto WideDst = m_SubDWLoadWideDst.find(Sources[SourceIndex]);
+    if (Load && Load->getParent() == GII->getParent() && WideDst != m_SubDWLoadWideDst.end() &&
+        WideDst->second.second == GII->getParent()) {
+      // A d16u32 response holds the i16 in the low half of each dword, so the
+      // swizzle reads it in place and the dense-result copy is not needed.
+      Sources[SourceIndex] = WideDst->second.first;
+      SourceStrides[SourceIndex] = Sources[SourceIndex]->IsUniform() ? 0U : D16U32LaneStride;
+    }
+  }
+
+  for (auto *&Source : Sources) {
+    if (!Source->IsImmediate())
+      continue;
+    CVariable *Reg = m_currShader->GetNewVariable(
+        1, Source->GetType(), m_encoder->GetCISADataTypeAlignment(Source->GetType()), true, CName::NONE);
+    m_encoder->SetSimdSize(SIMDMode::SIMD1);
+    m_encoder->SetNoMask();
+    m_encoder->Copy(Reg, Source);
+    m_encoder->Push();
+    Source = Reg;
+  }
+
+  CVariable *ByteSources[2] = {
+      m_currShader->GetNewAlias(Sources[0], m_destination->GetType(), 0, 0),
+      m_currShader->GetNewAlias(Sources[1], m_destination->GetType(), 0, 0),
+  };
+  CVariable *PairedByteSource = nullptr;
+  if (!DstUniform && hasOnlyLocalPackedBdpasUsers(GII) && 2 * Width <= numLanes(SIMDMode::SIMD32) &&
+      D16U32LaneStride * Width == getGRFSize() && SourceStrides[0] == D16U32LaneStride &&
+      SourceStrides[1] == D16U32LaneStride && Sources[0]->GetAlias() &&
+      Sources[0]->GetAlias() == Sources[1]->GetAlias() && Sources[0]->GetAliasOffset() == 0 &&
+      Sources[1]->GetAliasOffset() == getGRFSize()) {
+    PairedByteSource = m_currShader->GetNewAlias(Sources[0]->GetAlias(), m_destination->GetType(), 0, 0);
+  }
+  for (unsigned Component = 0; Component != ByteSwizzleResultBytes; ++Component) {
+    const unsigned ByteIndex = ByteIndices[Component];
+    const unsigned SourceIndex = ByteIndex / ByteSwizzleSourceBytes;
+    const unsigned SourceByte = ByteIndex % ByteSwizzleSourceBytes;
+    if (PairedByteSource && Component + 1 < ByteSwizzleResultBytes && SourceIndex == 0 &&
+        ByteIndices[Component + 1] == ByteIndex + ByteSwizzleSourceBytes) {
+      // One SIMD32 MOV writes two 16-lane components, so its positions are not
+      // program lanes, and NoMask initializes both components. Only packed BDPAS
+      // calls in this block read the result, under the program execution mask,
+      // so inactive lanes never observe the extra writes.
+      m_encoder->SetNoMask();
+      m_encoder->SetSimdSize(lanesToSIMDMode(2 * Width));
+      m_encoder->SetSrcRegion(0, D16U32LaneStride, 1, 0);
+      m_encoder->SetSrcSubReg(0, SourceByte);
+      m_encoder->SetDstRegion(1);
+      m_encoder->SetDstSubReg(Component * Width);
+      m_encoder->Copy(m_destination, PairedByteSource);
+      m_encoder->Push();
+      ++Component;
+      continue;
+    }
+    if (DstUniform) {
+      m_encoder->SetSimdSize(SIMDMode::SIMD1);
+      m_encoder->SetNoMask();
+    } else {
+      m_encoder->SetSimdSize(m_SimdMode);
+    }
+    m_encoder->SetSrcRegion(0, SourceStrides[SourceIndex], 1, 0);
+    m_encoder->SetSrcSubReg(0, SourceByte);
+    m_encoder->SetDstRegion(1);
+    m_encoder->SetDstSubReg(Component * Width);
+    m_encoder->Copy(m_destination, ByteSources[SourceIndex]);
+    m_encoder->Push();
+  }
+}
+
 void EmitPass::emitBdpas(GenIntrinsicInst *GII) {
   // Note that in intrinsic's arguments, activation goes before weight;
   // But in visa (gen isa), weight goes before activation.
@@ -23164,6 +23366,17 @@ void EmitPass::emitBdpas(GenIntrinsicInst *GII) {
 
   PrecisionType PA = (PrecisionType)cast<ConstantInt>(GII->getOperand(5))->getSExtValue();
   PrecisionType PB = (PrecisionType)cast<ConstantInt>(GII->getOperand(6))->getSExtValue();
+  auto *PackedBdpas = dyn_cast<PackedBdpasIntrinsic>(GII);
+  const bool IsPackedIntrinsic = PackedBdpas != nullptr;
+  auto *AScaleOffsetValue = IsPackedIntrinsic ? dyn_cast<ConstantInt>(PackedBdpas->getAScaleOffset()) : nullptr;
+  auto *BScaleOffsetValue = IsPackedIntrinsic ? dyn_cast<ConstantInt>(PackedBdpas->getBScaleOffset()) : nullptr;
+  if (IsPackedIntrinsic && (!AScaleOffsetValue || !BScaleOffsetValue)) {
+    IGC_ASSERT_EXIT_MESSAGE(false, "Packed FP4 BDPAS scale offsets must be constants.");
+    return;
+  }
+  const uint64_t AScaleOffsetRaw = AScaleOffsetValue ? AScaleOffsetValue->getZExtValue() : 0;
+  const uint64_t BScaleOffsetRaw = BScaleOffsetValue ? BScaleOffsetValue->getZExtValue() : 0;
+  const bool ScaleOperandsVarying = !AScaling->IsUniform() && !BScaling->IsUniform();
   uint8_t systolicDepth = 8;
   uint8_t repeatCount = 8;
 
@@ -23216,7 +23429,52 @@ void EmitPass::emitBdpas(GenIntrinsicInst *GII) {
   if (BScaling->GetType() != BScaleType)
     BScaling = m_currShader->GetNewAlias(BScaling, BScaleType, 0, 0);
 
-  m_encoder->bdpas(Dst, Acc, B, PB, A, PA, BScaling, AScaling, systolicDepth, repeatCount);
+  auto IsPackedScaleType = [](Value *V) {
+    auto *Ty = dyn_cast<FixedVectorType>(V->getType());
+    return Ty && Ty->getNumElements() == 4 && Ty->getElementType()->isIntegerTy(8);
+  };
+  const bool PackedScaleLayoutValid =
+      IsPackedIntrinsic && m_pCtx->platform.hasFP4DPAS() && m_SimdMode == SIMDMode::SIMD16 &&
+      PA == PrecisionType::E2M1 && PB == PrecisionType::E2M1 && IsPackedScaleType(GII->getOperand(3)) &&
+      IsPackedScaleType(GII->getOperand(4)) && AScaleOffsetRaw <= BdpasPackedScaleLayout::MaxAOffset &&
+      AScaleOffsetRaw % BdpasPackedScaleLayout::AComponentBytes == 0 &&
+      BScaleOffsetRaw <= BdpasPackedScaleLayout::MaxBOffset &&
+      BScaleOffsetRaw % BdpasPackedScaleLayout::BComponentBytes == 0 &&
+      AScaleOffsetRaw + BdpasPackedScaleLayout::AReadExtent <= AScaling->GetSize() &&
+      BScaleOffsetRaw + BdpasPackedScaleLayout::BReadExtent <= BScaling->GetSize();
+  // Restrict direct aliasing to regions that were already varying before the
+  // broadcasts above. Originally uniform operands and varying operands without
+  // GRF alignment use the ordinary per-call copy.
+  const bool SkipScaleStriding = PackedScaleLayoutValid && ScaleOperandsVarying && AScaling->GetAlign() == EALIGN_GRF &&
+                                 BScaling->GetAlign() == EALIGN_GRF;
+
+  if (IsPackedIntrinsic && !PackedScaleLayoutValid) {
+    // The overload types cannot express the complete layout contract. Stop
+    // compilation before emitting an invalid BDPAS.
+    IGC_ASSERT_EXIT_MESSAGE(false, "Packed FP4 BDPAS scale layout is invalid.");
+    return;
+  }
+  // Keep intrinsic offsets full-width through validation. Narrowing first could
+  // reinterpret an invalid i32 value such as 65536 as a legal zero offset.
+  const uint16_t AScaleOffset = int_cast<uint16_t>(AScaleOffsetRaw);
+  const uint16_t BScaleOffset = int_cast<uint16_t>(BScaleOffsetRaw);
+
+  if (SkipScaleStriding) {
+    // These aliases select one tile and include both component reads.
+    AScaling = m_currShader->GetNewAlias(AScaling, AScaleType, AScaleOffset, BdpasPackedScaleLayout::AReadExtent);
+    BScaling = m_currShader->GetNewAlias(BScaling, BScaleType, BScaleOffset, BdpasPackedScaleLayout::BReadExtent);
+  }
+
+  const uint16_t AScaleSourceOffset = IsPackedIntrinsic ? AScaleOffset : 0;
+  const uint16_t BScaleSourceOffset = IsPackedIntrinsic ? BScaleOffset : 0;
+  // The normal component-major layout for a varying SIMD16 <2 x i8> places
+  // the high component immediately after the 16-byte low component. A packed
+  // <4 x i8> region interleaves another scale, so the selected scale's high
+  // component starts 32 bytes after its low component.
+  const uint16_t ScaleSourceStride =
+      IsPackedIntrinsic ? BdpasPackedScaleLayout::HighComponentStride : BdpasPackedScaleLayout::NormalComponentStride;
+  m_encoder->bdpas(Dst, Acc, B, PB, A, PA, BScaling, AScaling, systolicDepth, repeatCount, SkipScaleStriding,
+                   BScaleSourceOffset, AScaleSourceOffset, ScaleSourceStride);
   m_encoder->Push();
 }
 
