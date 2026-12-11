@@ -265,6 +265,22 @@ unset(_debugConfigs)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/igc_library_name.cmake")
 set(IGC_LIBRARY_NAME ${IGC_LIBRARY_NAME} PARENT_SCOPE)
 
+# Whole program optimization (/GL, /LTCG) for Release and Release Internal, Windows x64 only.
+# Driver build: ON by default (bs_set_wpo_option). NoLTCG=1 (/noLTCG), logged asserts and 32-bit turn it off.
+# It is not tied to SPGO, so it lengthens the link even without a profile; SPGO is added separately.
+# Without bs_set_wpo_option (standalone / open source builds) it is opt-in: pass -DIGC_ENABLE_WPO=ON.
+if(COMMAND bs_set_wpo_option)
+  bs_set_wpo_option(IGC_ENABLE_WPO)
+elseif(NOT DEFINED IGC_ENABLE_WPO)
+  set(IGC_ENABLE_WPO OFF)
+endif()
+# WPO is x64 only, also for an explicit -DIGC_ENABLE_WPO=ON (bs_set_wpo_option checks ARCH only when it decides itself).
+if(IGC_ENABLE_WPO AND NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+  message(STATUS "[IGC] WPO (/GL, /LTCG) is supported on 64-bit only, disabling IGC_ENABLE_WPO")
+  set(IGC_ENABLE_WPO OFF)
+endif()
+message(STATUS "[IGC] ${IGC_LIBRARY_NAME}: WPO=${IGC_ENABLE_WPO}")
+
 set(FCL_ENABLED ON)
 
 
@@ -906,9 +922,19 @@ foreach(_compilerFlagName IN ITEMS "CMAKE_CXX_FLAGS" "CMAKE_C_FLAGS")
       SET
         OptimizeSpeed
         ControlFlowGuard
-        # Disable LTCG due to increase of release build time
-        #WholeProgramOptimization
     )
+
+  # Enable WholeProgramOptimization for release and RI (see IGC_ENABLE_WPO)
+  if(IGC_ENABLE_WPO)
+    igc_config_flag_apply_settings(
+      CompilerOptions
+      "${_compilerFlagName}"
+      PATTERN "${IGC_BUILD__RELEASE_PATTERN}"
+      SET
+        WholeProgramOptimization
+    )
+  endif()
+
 
   # Adding needed settings specific to MSVC.
   if(MSVC)
@@ -1231,9 +1257,17 @@ foreach(_linkerFlagName IN ITEMS "CMAKE_EXE_LINKER_FLAGS" "CMAKE_SHARED_LINKER_F
       SET
         ControlFlowGuard
         ControlFlowEnforcement
-        # Disable LTCG due to release build time increase
-        #LinkTimeCodeGeneration
     )
+    # Objects are built with /GL (see compiler options), so link them with /LTCG explicitly.
+    if(IGC_ENABLE_WPO)
+      igc_config_flag_apply_settings(
+        LinkerOptions
+        "${_linkerFlagName}"
+        PATTERN "${IGC_BUILD__RELEASE_PATTERN}"
+        SET
+          LinkTimeCodeGeneration
+      )
+    endif()
     igc_config_flag_apply_settings(
       LinkerOptions
       "${_linkerFlagName}"
@@ -1267,14 +1301,16 @@ set(IGC_BUILD__EXPORT_SYMBOLS_LINK_FLAGS_DEBUG
   "${IGC_BUILD__EXPORT_SYMBOLS_LINK_FLAGS_DEBUG}"
   "/ignore:4099")
 
-  # Disable LTCG due to release build time increase
-  #igc_config_flag_apply_settings(
-  #    LinkerOptions
-  #    CMAKE_STATIC_LINKER_FLAGS
-  #    PATTERN "${IGC_BUILD__RELEASE_PATTERN}"
-  #    SET
-  #      LinkTimeCodeGeneration
-  #)
+  # Static libraries contain /GL objects, so lib.exe needs /LTCG too.
+  if(IGC_ENABLE_WPO)
+    igc_config_flag_apply_settings(
+        LinkerOptions
+        CMAKE_STATIC_LINKER_FLAGS
+        PATTERN "${IGC_BUILD__RELEASE_PATTERN}"
+        SET
+          LinkTimeCodeGeneration
+    )
+  endif()
 # Force static linking of common libraries on Android for shared objects.
 elseif(_igc_compiler_is_gnu_or_clang)
   if(NOT ANDROID AND NOT IGC_BUILD_DISABLE_FLAGS_GNU_CLANG)
@@ -1350,7 +1386,6 @@ endif()
 add_compile_definitions(
     _IGC_
     GHAL3D=USC
-    _HAS_EXCEPTIONS=0
     IGC_EXPORTS=1
     USC_EXPORTS=1
     ISTDLIB_UMD

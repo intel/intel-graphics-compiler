@@ -511,12 +511,6 @@ else(WIN32)
   set(JIT_CUSTOM_LINK_FLAGS "")
 endif(WIN32)
 
-#disable exceptions, windows only for now
-if(WIN32)
-  string(REPLACE "/EHsc" "" CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS})
-  add_definitions(-D_HAS_EXCEPTIONS=0)
-endif()
-
   add_library(GenX_IR STATIC
        ${GenX_IR_DLL_SOURCES}
        ${GenX_IR_DLL_UTILITY}

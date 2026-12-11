@@ -89,28 +89,13 @@ else()
 endif()
 
 ##############################################
-# disable exception on IGC builds
+# enable exceptions on IGC builds
 if (IGC_BUILD)
-    get_property(OLD_OPTS DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY COMPILE_DEFINITIONS)
-
-    set(NEW_OPTS "")
-    foreach(opt ${OLD_OPTS})
-       if("${opt}" MATCHES "_HAS_EXCEPTIONS=0")
-          set(NEW_OPTS "${NEW_OPTS};_HAS_EXCEPTIONS=1")
-       else()
-          set(NEW_OPTS "${NEW_OPTS};${opt}")
-       endif()
-    endforeach(opt)
-
     if(MSVC)
         add_compile_options(/EHsc)
     else(MSVC)
         add_compile_options(-fexceptions)
     endif(MSVC)
-
-    set_property(DIRECTORY PROPERTY COMPILE_DEFINITIONS
-        COMPILE_DEFINITIONS                        "${NEW_OPTS}"
-      )
 endif(IGC_BUILD)
 
 if (MSVC)
