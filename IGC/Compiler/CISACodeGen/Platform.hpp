@@ -1519,8 +1519,10 @@ public:
     return isCoreChildOf(IGFX_XE3P_CORE);
   }
   bool isSupportedLSCCacheControlsEnum(LSC_L1_L3_CC l1l3cc, bool isLoad) const {
-    if (hasNewLSCCacheEncoding())
-      return true;
+    if (hasNewLSCCacheEncoding()) {
+      // The new vISA load encoding has no L1 IAR with a cached L2/L3, only IAR at every level.
+      return !(isLoad && l1l3cc == LSC_L1IAR_WB_L3C_WB);
+    }
     if (isLoad) {
       switch (l1l3cc) {
       default:

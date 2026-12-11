@@ -354,10 +354,12 @@ CacheControlFromMDNodes resolveCacheControlFromMDNodes(CodeGenContext *ctx,
       L3CacheControl = {};
     }
 
-    SeparateCacheControlsL1L2L3<T> L1L2L3Default;
-    if (cacheDefault > LSC_CC_INVALID) {
+    // As in the legacy path below, the default is only needed for a level that is not given.
+    const bool needsDefault = !L1CacheControl || !L2CacheControl || !L3CacheControl;
+    SeparateCacheControlsL1L2L3<T> L1L2L3Default = {T::Invalid, T::Invalid, T::Invalid};
+    if (needsDefault && cacheDefault > LSC_CC_INVALID) {
       L1L2L3Default = mapToSPIRVL1L2L3CacheControl<T>(cacheDefault);
-    } else {
+    } else if (needsDefault) {
       // Parse old legacy L1 L3 default settings
       LSC_L1_L3_CC defaultLSCCacheControls = static_cast<LSC_L1_L3_CC>(cacheDefault);
       auto L1L3DefaultLegacy = mapToSPIRVCacheControl<T>(defaultLSCCacheControls);
@@ -378,7 +380,8 @@ CacheControlFromMDNodes resolveCacheControlFromMDNodes(CodeGenContext *ctx,
         }
       }
     }
-    IGC_ASSERT(L1L2L3Default.L1 != T::Invalid && L1L2L3Default.L2 != T::Invalid && L1L2L3Default.L3 != T::Invalid);
+    IGC_ASSERT(!needsDefault ||
+               (L1L2L3Default.L1 != T::Invalid && L1L2L3Default.L2 != T::Invalid && L1L2L3Default.L3 != T::Invalid));
 
     T newL1CacheControl = L1CacheControl ? L1CacheControl.value() : L1L2L3Default.L1;
     T newL2CacheControl = L2CacheControl ? L2CacheControl.value() : L1L2L3Default.L2;
@@ -418,9 +421,12 @@ CacheControlFromMDNodes resolveCacheControlFromMDNodes(CodeGenContext *ctx,
     return result;
   }
 
-  LSC_L1_L3_CC defaultLSCCacheControls = static_cast<LSC_L1_L3_CC>(cacheDefault);
-  auto L1L3Default = mapToSPIRVCacheControl<T>(defaultLSCCacheControls);
-  IGC_ASSERT(L1L3Default.L1 != T::Invalid && L1L3Default.L3 != T::Invalid);
+  // The default is only needed for a level that is not given; 0 and -1 have no SPIR-V mapping.
+  SeparateCacheControlsL1L3<T> L1L3Default = {T::Invalid, T::Invalid};
+  if (!L1CacheControl || !L3CacheControl) {
+    L1L3Default = mapToSPIRVCacheControl<T>(static_cast<LSC_L1_L3_CC>(cacheDefault));
+    IGC_ASSERT(L1L3Default.L1 != T::Invalid && L1L3Default.L3 != T::Invalid);
+  }
 
   T newL1CacheControl = L1CacheControl ? L1CacheControl.value() : L1L3Default.L1;
   T newL3CacheControl = L3CacheControl ? L3CacheControl.value() : L1L3Default.L3;
