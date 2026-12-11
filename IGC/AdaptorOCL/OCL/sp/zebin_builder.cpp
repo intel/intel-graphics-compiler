@@ -72,6 +72,8 @@ void ZEBinaryBuilder::setL1CachePolicy(PreDefinedAttrGetter::ArgL1CachePolicy va
   mZEInfoBuilder.setL1CachePolicy(value);
 }
 
+void ZEBinaryBuilder::setIGCATarget(const std::string &IGCATarget) { mZEInfoBuilder.setIGCATarget(IGCATarget); }
+
 void ZEBinaryBuilder::createKernel(const SProgramOutput &output, const SOpenCLKernelInfo &annotations,
                                    const IGC::SOpenCLKernelCostExpInfo &costExpAnnotation, const uint32_t grfSize) {
   ZEELFObjectBuilder::SectionID textID =

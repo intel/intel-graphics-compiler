@@ -1169,6 +1169,8 @@ void ZEInfoBuilder::setL1CachePolicy(PreDefinedAttrGetter::ArgL1CachePolicy poli
   mContainer.l1_cache_policy = PreDefinedAttrGetter::get(policy);
 }
 
+void ZEInfoBuilder::setIGCATarget(const std::string &IGCATarget) { mContainer.igca_target = IGCATarget; }
+
 void ZEInfoBuilder::printZEInfoInYaml(raw_ostream &os) {
   // serialize mContainer
   llvm::yaml::Output yout(os);

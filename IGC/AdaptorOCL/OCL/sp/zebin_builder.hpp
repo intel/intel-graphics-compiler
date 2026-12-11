@@ -69,6 +69,9 @@ public:
   // Set the module-level L1 cache policy.
   void setL1CachePolicy(zebin::PreDefinedAttrGetter::ArgL1CachePolicy value);
 
+  // Set the module-level IGCA target.
+  void setIGCATarget(const std::string &IGCATarget);
+
   /// add kernel information. Also create kernel metadata information for .ze_info
   /// This function can be called several times for adding different kernel information
   /// into this ZEObject

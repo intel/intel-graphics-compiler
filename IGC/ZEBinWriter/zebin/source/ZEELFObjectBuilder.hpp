@@ -419,6 +419,9 @@ public:
   // setL1CachePolicy - set the module-level L1 cache policy
   void setL1CachePolicy(PreDefinedAttrGetter::ArgL1CachePolicy policy);
 
+  // setIGCATarget - set the module-level IGCA target
+  void setIGCATarget(const std::string &IGCATarget);
+
   // addPayloadArgumentByPointer - add explicit kernel argument with pointer
   // type into given arg_list
   static zeInfoPayloadArgument &

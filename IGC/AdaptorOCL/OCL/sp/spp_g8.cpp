@@ -190,7 +190,7 @@ bool CGen8OpenCLProgram::GetZEBinary(llvm::raw_pwrite_stream &programBinary, uns
                                      const char *spv, uint32_t spvSize, const char *metrics, uint32_t metricsSize,
                                      const char *buildOptions, uint32_t buildOptionsSize,
                                      const uint32_t *specConstantsIds, const uint64_t *specConstantsValues,
-                                     uint32_t specConstantsSize) {
+                                     uint32_t specConstantsSize, const std::string &IGCATarget) {
   std::vector<std::unique_ptr<llvm::MemoryBuffer>> elfStorage;
   bool elfTmpFilesError = false; // error creating temp files
   bool retValue = true;
@@ -204,6 +204,8 @@ bool CGen8OpenCLProgram::GetZEBinary(llvm::raw_pwrite_stream &programBinary, uns
   zebuilder.setGmdID(m_Platform.sRenderBlockID);
   if (auto L1CachePolicy = getL1CachePolicy(m_Context))
     zebuilder.setL1CachePolicy(*L1CachePolicy);
+  if (!IGCATarget.empty())
+    zebuilder.setIGCATarget(IGCATarget);
 
   //
   // Creating ZE binary requires linking individual ELF files,

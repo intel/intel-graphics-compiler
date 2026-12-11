@@ -46,6 +46,7 @@ SPDX-License-Identifier: MIT
 #include "common/shaderOverride.hpp"
 #include "common/ModuleSplitter.h"
 #include "common/IGCSPIRVParser.h"
+#include "common/IGCATarget.h"
 #include "common/PlatformGmdIdTable.h"
 
 #include "CLElfLib/ElfReader.h"
@@ -733,6 +734,7 @@ bool ProcessElfInput(STB_TranslateInputArgs &InputArgs, STB_TranslateOutputArgs 
         &ErrorMsg);
 #endif
 
+    IGC::dropMismatchedIGCATargets(LLVMBinariesToLink);
     for (auto &InputModule : LLVMBinariesToLink) {
       if (OutputModule.get() == NULL) {
         InputModule.swap(OutputModule);
@@ -1141,6 +1143,7 @@ bool TranslateBuildSPMD(const STB_TranslateInputArgs *pInputArgs, STB_TranslateO
                   IGCPlatform)) {
     return false;
   }
+  const std::string IGCATarget = IGC::getIGCATarget(*pKernelModule);
   CDriverInfoOCLNEO driverInfoOCL;
   IGC::CDriverInfo *driverInfo = &driverInfoOCL;
 
@@ -1395,7 +1398,7 @@ bool TranslateBuildSPMD(const STB_TranslateInputArgs *pInputArgs, STB_TranslateO
   unsigned int pointerSizeInBytes = (PtrSzInBits == 64) ? 8 : 4;
   oclContext.m_programOutput.GetZEBinary(llvm_os, pointerSizeInBytes, spv_data, spv_size, metricData, metricDataSize,
                                          pInputArgs->pOptions, pInputArgs->OptionsSize, pInputArgs->pSpecConstantsIds,
-                                         pInputArgs->pSpecConstantsValues, pInputArgs->SpecConstantsSize);
+                                         pInputArgs->pSpecConstantsValues, pInputArgs->SpecConstantsSize, IGCATarget);
 
   if (IGC_IS_FLAG_ENABLED(ShaderDumpEnable))
     dumpOCLProgramBinary(oclContext, pOutputArgs->Output.data(), pOutputArgs->Output.size());
