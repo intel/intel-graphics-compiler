@@ -1405,6 +1405,9 @@ static void AddCodeGenPassesImpl(CodeGenContext &ctx, CShaderProgram::KernelShad
   } else if (ctx.m_CurSimdMode != simdMode) {
     ctx.m_CurSimdMode = SIMDMode::END;
   }
+  if (ctx.m_NarrowestQueuedSimdMode == SIMDMode::UNKNOWN || simdMode < ctx.m_NarrowestQueuedSimdMode) {
+    ctx.m_NarrowestQueuedSimdMode = simdMode;
+  }
   Passes.add(new EmitPass(shaders, simdMode, canAbortOnSpill, shaderMode, pSignature));
   COMPILER_TIME_END(&ctx, TIME_CG_Add_CodeGen_Passes);
 }

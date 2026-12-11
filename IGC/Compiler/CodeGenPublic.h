@@ -1469,6 +1469,8 @@ public:
   SIMDMode GetSIMDMode() const;
 
   SIMDMode m_CurSimdMode = SIMDMode::UNKNOWN;
+  // Narrowest SIMD width that has an EmitPass queued for this compile.
+  SIMDMode m_NarrowestQueuedSimdMode = SIMDMode::UNKNOWN;
 
   virtual std::optional<SIMDMode> knownSIMDSize() const { return std::nullopt; }
 

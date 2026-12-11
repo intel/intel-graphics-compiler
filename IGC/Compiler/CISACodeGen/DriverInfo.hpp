@@ -62,6 +62,9 @@ public:
   /// buffer.
   virtual bool requiresPowerOfTwoStatelessSpacePrivateMemorySize() const { return false; }
 
+  /// Largest stateless private memory size per thread, in bytes, that the driver can allocate. 0 means no limit.
+  virtual unsigned getMaxStatelessSpacePrivateMemorySizePerThread() const { return 0; }
+
   /// The driver supports splitting up scratch memory space into two areas:
   /// - private scratch memory space: non-promoted alloca instructions (early allocated scratch
   ///   memory space based on llvm IR)

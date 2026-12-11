@@ -802,6 +802,7 @@ void CodeGenContext::resetOnRetry(bool isSubmodule) {
   m_tempCount = 0;
 
   m_CurSimdMode = SIMDMode::UNKNOWN; // reset the m_CurSimdMode before Retry.
+  m_NarrowestQueuedSimdMode = SIMDMode::UNKNOWN;
 
   if (isSubmodule)
     return;
