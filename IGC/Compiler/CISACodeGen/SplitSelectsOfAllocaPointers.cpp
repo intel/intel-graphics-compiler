@@ -40,17 +40,17 @@ using namespace llvm;
 
 namespace {
 
-// Walk from a leaf load/store back to the select, collecting the bitcast/addrspacecast chain.
-void collectCastChain(SelectInst *SI, Instruction *LeafUser, SmallVectorImpl<Instruction *> &Chain) {
+// Walk from a leaf load/store back to the select, collecting the GEP/bitcast/addrspacecast chain.
+void collectAddressChain(const SelectInst *SI, Instruction *LeafUser, SmallVectorImpl<Instruction *> &Chain) {
   IGC_ASSERT(isa<LoadInst>(LeafUser) || isa<StoreInst>(LeafUser));
   Value *Cur = isa<LoadInst>(LeafUser) ? cast<LoadInst>(LeafUser)->getPointerOperand()
                                        : cast<StoreInst>(LeafUser)->getPointerOperand();
   while (Cur != SI) {
-    IGC_ASSERT_MESSAGE(isa<BitCastInst>(Cur) || isa<AddrSpaceCastInst>(Cur),
-                       "select pointer chain must consist of bitcast/addrspacecast only");
-    auto *Cast = cast<CastInst>(Cur);
-    Chain.push_back(Cast);
-    Cur = Cast->getOperand(0);
+    IGC_ASSERT_MESSAGE((isa<GetElementPtrInst, BitCastInst, AddrSpaceCastInst>(Cur)),
+                       "select pointer chain must consist of GEP/bitcast/addrspacecast only");
+    auto *I = cast<Instruction>(Cur);
+    Chain.push_back(I);
+    Cur = I->getOperand(0);
   }
   std::reverse(Chain.begin(), Chain.end());
 }
@@ -59,7 +59,7 @@ void collectCastChain(SelectInst *SI, Instruction *LeafUser, SmallVectorImpl<Ins
 void splitLoadOfSelectPtr(LoadInst *LI, SelectInst *SI, bool UsePredicatedLoads, const DataLayout &DL,
                           const DenseSet<const Value *> &ExtraRoots) {
   SmallVector<Instruction *, 4> Chain;
-  collectCastChain(SI, LI, Chain);
+  collectAddressChain(SI, LI, Chain);
   IRBuilder<> B(LI);
   B.SetCurrentDebugLocation(LI->getDebugLoc());
   Value *Cond = SI->getCondition();
@@ -92,7 +92,7 @@ void splitLoadOfSelectPtr(LoadInst *LI, SelectInst *SI, bool UsePredicatedLoads,
 void splitStoreOfSelectPtr(StoreInst *StI, SelectInst *SI, const DataLayout &DL,
                            const DenseSet<const Value *> &ExtraRoots) {
   SmallVector<Instruction *, 4> Chain;
-  collectCastChain(SI, StI, Chain);
+  collectAddressChain(SI, StI, Chain);
   Instruction *ThenTerm = nullptr;
   Instruction *ElseTerm = nullptr;
   SplitBlockAndInsertIfThenElse(SI->getCondition(), StI, &ThenTerm, &ElseTerm);
@@ -117,9 +117,9 @@ void splitStoreOfSelectPtr(StoreInst *StI, SelectInst *SI, const DataLayout &DL,
   RecursivelyDeleteTriviallyDeadInstructions(Ptr);
 }
 
-// Walk from SI through bitcast/addrspacecast users, collecting the leaf
+// Walk from SI through GEP/bitcast/addrspacecast users, collecting the leaf
 // load/store consumers. Returns false if any non-supported user is encountered
-// (e.g. another SELECT, a GEP, a PHI), in which case the SI is not safe to split.
+// (e.g. another SELECT, a PHI), in which case the SI is not safe to split.
 bool collectSelectLeafConsumers(SelectInst *SI, SmallVectorImpl<Instruction *> &Loads,
                                 SmallVectorImpl<Instruction *> &Stores) {
   SmallVector<Instruction *, 8> Stack;
@@ -140,7 +140,8 @@ bool collectSelectLeafConsumers(SelectInst *SI, SmallVectorImpl<Instruction *> &
           return false;
         }
         Stores.push_back(St);
-      } else if (isa<BitCastInst>(U) || isa<AddrSpaceCastInst>(U)) {
+      } else if (isa<GetElementPtrInst, BitCastInst, AddrSpaceCastInst>(U) &&
+                 cast<Instruction>(U)->getOperand(0) == Cur) {
         Stack.push_back(cast<Instruction>(U));
       } else {
         return false;
@@ -155,16 +156,16 @@ bool collectSelectLeafConsumers(SelectInst *SI, SmallVectorImpl<Instruction *> &
 bool canSplitLoadOfSelectPtr(LoadInst *LI, SelectInst *SI, bool UseScratchSpacePrivateMemory,
                              bool CanUsePredicatedLoads, bool &NeedPredicatedLoads) {
   const DataLayout &DL = LI->getModule()->getDataLayout();
-  // The cast chain between SI and LI consists of bitcasts/addrspacecasts only,
-  // so the select operands address the same memory as the split loads would.
-  Value *PtrTrue = SI->getTrueValue();
-  Value *PtrFalse = SI->getFalseValue();
+  // Without a GEP between SI and LI, the select operands address the same memory as the split loads would, so whether
+  // they can be loaded unconditionally can be checked on them.
+  const bool SameAddress = LI->getPointerOperand()->stripPointerCasts() == SI;
+  auto IsSafeToLoad = [&](Value *Ptr) {
+    return isa<AllocaInst>(IGCLLVM::getUnderlyingObject(Ptr, DL)) ||
+           (SameAddress &&
+            IGCLLVM::isSafeToLoadUnconditionally(Ptr, LI->getType(), LI->getAlign(), DL, /*ScanFrom=*/nullptr));
+  };
   NeedPredicatedLoads =
-      !UseScratchSpacePrivateMemory ||
-      (!isa<AllocaInst>(IGCLLVM::getUnderlyingObject(PtrTrue, DL)) &&
-       !IGCLLVM::isSafeToLoadUnconditionally(PtrTrue, LI->getType(), LI->getAlign(), DL, /*ScanFrom=*/nullptr)) ||
-      (!isa<AllocaInst>(IGCLLVM::getUnderlyingObject(PtrFalse, DL)) &&
-       !IGCLLVM::isSafeToLoadUnconditionally(PtrFalse, LI->getType(), LI->getAlign(), DL, /*ScanFrom=*/nullptr));
+      !UseScratchSpacePrivateMemory || !IsSafeToLoad(SI->getTrueValue()) || !IsSafeToLoad(SI->getFalseValue());
   if (NeedPredicatedLoads && IGC_IS_FLAG_ENABLED(DisablePredicatedLoadForAllocaPtrSelectSplit)) {
     NeedPredicatedLoads = false;
   }

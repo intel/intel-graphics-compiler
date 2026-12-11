@@ -79,11 +79,10 @@ llvm::Value *getRootBase(llvm::Value *V, const llvm::DataLayout &DL,
                          const llvm::DenseSet<const llvm::Value *> &ExtraRoots);
 
 // Used when splitting a pointer merge (phi/select) into per-operand accesses.
-// Chain is the sequence of bitcasts, addrspacecasts and constant-index GEPs
-// between the merge and a load/store: Chain[0] uses the merge, each later
-// element uses the previous one, and the last one is the load/store pointer.
-// Re-creates that sequence at B's insertion point, starting from Incoming (one
-// operand of the merge) instead of the merge, and returns the final address.
+// Chain is the sequence of bitcasts, addrspacecasts and GEPs between the merge and a load/store: Chain[0] uses the
+// merge, each later element uses the previous one, and the last one is the load/store pointer. Re-creates that sequence
+// at B's insertion point, starting from Incoming (one operand of the merge) instead of the merge, and returns the final
+// address.
 //
 // If Incoming is rooted at an alloca or an ExtraRoots argument, its outermost
 // casts are stripped and every replayed cast is clamped to the stripped base's
