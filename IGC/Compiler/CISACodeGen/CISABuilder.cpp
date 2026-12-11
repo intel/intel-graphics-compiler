@@ -6010,6 +6010,11 @@ void CEncoder::Compile(bool hasSymbolTable, GenXFunctionGroupAnalysis *&pFGA) {
   m_program->m_asmInstrCount = jitInfo->stats.numAsmCountUnweighted;
 
   if (m_vIsaCompileStatus == VISA_FAILURE) {
+    // Once an error has been reported (e.g. kernel inputs that exceed the
+    // register file), the emitted code need not be valid vISA, and the error
+    // fails the build anyway.
+    if (context->HasError())
+      return;
     IGC_ASSERT_MESSAGE(0, "CM failure in vbuilder->Compile()");
   } else if (m_vIsaCompileStatus == VISA_SPILL) // CM early terminates on spill
   {
