@@ -1724,7 +1724,9 @@ void OptimizeIR(CodeGenContext *const pContext) {
         // After rotation, as in LLVM's pipeline: LoopDeletion proves a run-once loop's backedge is never taken from
         // SCEV's exit count of the latch, which needs the exit test in the latch. Before the InstCombine below, which
         // can turn such a latch into an unsigned wrap test SCEV cannot evaluate.
-        mpm.add(IGCLLVM::createLegacyWrappedLoopDeletionPass());
+        if (pContext->platform.useLoopDeletionAfterRotate()) {
+          mpm.add(IGCLLVM::createLegacyWrappedLoopDeletionPass());
+        }
       }
     }
 

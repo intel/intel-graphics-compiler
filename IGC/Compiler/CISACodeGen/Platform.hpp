@@ -1792,6 +1792,8 @@ public:
 
 
   bool supportBranchToSelect() const { return isCoreChildOf(IGFX_XE2_HPG_CORE); }
+
+  bool useLoopDeletionAfterRotate() const { return isCoreChildOf(IGFX_XE2_HPG_CORE); }
 };
 
 } // namespace IGC
