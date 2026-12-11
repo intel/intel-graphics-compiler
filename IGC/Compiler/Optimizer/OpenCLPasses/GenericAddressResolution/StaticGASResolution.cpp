@@ -10,6 +10,7 @@ SPDX-License-Identifier: MIT
 
 #include "Compiler/CISACodeGen/ShaderCodeGen.hpp"
 #include "llvmWrapper/IR/DerivedTypes.h"
+#include "llvmWrapper/IR/IRBuilder.h"
 
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/Analysis/CallGraph.h>
@@ -65,7 +66,7 @@ bool StaticGASResolution::runOnFunction(llvm::Function &F, GASInfo *GI) {
     return true;
   };
 
-  IRBuilder<> IRB(F.getContext());
+  IGCLLVM::IRBuilder<> IRB(*F.getParent());
   bool changed = false;
   auto NI = inst_begin(F);
   for (auto FI = NI, FE = inst_end(F); FI != FE; FI = NI) {

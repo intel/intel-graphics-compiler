@@ -58,11 +58,10 @@ llvm::PreservedAnalyses GASResolvingNPM::run(llvm::Module &M, llvm::ModuleAnalys
 #endif // LLVM_VERSION_MAJOR >= 16
 
 bool GASResolving::runOnFunction(Function &F, llvm::LoopInfo &LI, IGCMD::MetaDataUtils *MdUtils, llvm::AAResults *AA) {
-  LLVMContext &Ctx = F.getContext();
   m_pMdUtils = MdUtils;
   m_AA = AA;
-  BuilderType TheBuilder(Ctx);
-  GASPropagator ThePropagator(Ctx, &LI);
+  BuilderType TheBuilder(*F.getParent());
+  GASPropagator ThePropagator(*F.getParent(), &LI);
   IRB = &TheBuilder;
   Propagator = &ThePropagator;
   bool Changed = false;

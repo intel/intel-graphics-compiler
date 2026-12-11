@@ -25,7 +25,7 @@ void FunctionUpgrader::Clean() {
 llvm::Value *FunctionUpgrader::AddArgument(llvm::StringRef argName, llvm::Type *argType) {
   IGC_ASSERT(nullptr != m_pFunction);
 
-  llvm::IGCIRBuilder<> builder(m_pFunction->getContext());
+  llvm::IGCIRBuilder<> builder(*m_pFunction->getParent());
   if (m_pFunction->begin()->empty()) {
     builder.SetInsertPoint(&*m_pFunction->begin());
   } else {

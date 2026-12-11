@@ -18,6 +18,7 @@ SPDX-License-Identifier: MIT
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/IR/InstIterator.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/IRBuilder.h"
 
 using namespace IGC;
 using namespace llvm;
@@ -53,7 +54,7 @@ bool OverrideTMaxPass::runOnFunction(Function &F) {
   if (OverrideValue == 0)
     return false;
 
-  IRBuilder<> IRB(F.getContext());
+  IGCLLVM::IRBuilder<> IRB(*F.getParent());
   auto updateTMax = [&](auto *GII) {
     auto *Val = ConstantFP::get(IRB.getFloatTy(), static_cast<double>(OverrideValue));
     GII->setTMax(Val);

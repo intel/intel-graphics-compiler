@@ -14,6 +14,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/Support/MemoryBuffer.h>
 #include "common/LLVMWarningsPop.hpp"
 #include "llvmWrapper/IR/DerivedTypes.h"
+#include "llvmWrapper/IR/IRBuilder.h"
 #include "llvmWrapper/IR/Intrinsics.h"
 #include "common/debug/Dump.hpp"
 #include "common/secure_mem.h"
@@ -279,7 +280,7 @@ void GenUpdateCB::InsertInstTree(Instruction *inst, Instruction *pos) {
 }
 
 Instruction *GenUpdateCB::CreateModule(Module *M) {
-  llvm::IRBuilder<> cb_builder(M->getContext());
+  IGCLLVM::IRBuilder<> cb_builder(*M);
   m_ConstantBufferReplaceShaderPatterns = new Module("CB", M->getContext());
   m_ConstantBufferReplaceShaderPatterns->setDataLayout(M->getDataLayout());
   Function *entry = Function::Create(FunctionType::get(cb_builder.getVoidTy(), false), GlobalValue::ExternalLinkage,
@@ -376,7 +377,7 @@ bool GenUpdateCB::runOnFunction(Function &F) {
   uint counter = m_ctx->m_constantPayloadNextAvailableGRFOffset >> 2;
   if (foundCases) {
     Instruction *ret = nullptr;
-    llvm::IRBuilder<> orig_builder(F.getContext());
+    IGCLLVM::IRBuilder<> orig_builder(*F.getParent());
 
     for (auto iter = m_CbUpdateMap.begin(); iter != m_CbUpdateMap.end(); iter++) {
       if (counter >= m_maxCBcases) {
@@ -411,7 +412,7 @@ bool GenUpdateCB::runOnFunction(Function &F) {
         if (!m_ConstantBufferReplaceShaderPatterns) {
           ret = CreateModule(F.getParent());
         }
-        llvm::IRBuilder<> cb_builder(m_ConstantBufferReplaceShaderPatterns->getContext());
+        IGCLLVM::IRBuilder<> cb_builder(*m_ConstantBufferReplaceShaderPatterns);
 
         cb_builder.SetInsertPoint(ret);
         // add inst and its sources to the CB mini shader

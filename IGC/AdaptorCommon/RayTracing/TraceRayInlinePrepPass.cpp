@@ -74,7 +74,7 @@ void TraceRayInlinePrepPass::lowerPI(Function &F) {
   if (ProceedHLs.empty())
     return;
 
-  RTBuilder IRB(F.getContext(), *getAnalysis<CodeGenContextWrapper>().getCodeGenContext());
+  RTBuilder IRB(*F.getParent(), *getAnalysis<CodeGenContextWrapper>().getCodeGenContext());
   for (auto *PIHL : ProceedHLs) {
     IRB.SetInsertPoint(PIHL->getNextNode());
 

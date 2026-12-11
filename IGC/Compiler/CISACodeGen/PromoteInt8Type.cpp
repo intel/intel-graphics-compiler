@@ -25,6 +25,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/Support/Debug.h>
 #include "common/LLVMWarningsPop.hpp"
 #include "llvmWrapper/IR/DerivedTypes.h"
+#include "llvmWrapper/IR/IRBuilder.h"
 #include "Probe/Assertion.h"
 #include <list>
 #include "llvm/IR/Constants.h"
@@ -207,7 +208,7 @@ bool PromoteInt8Type::runOnFunction(Function &F) {
   m_DL = &m_F->getParent()->getDataLayout();
   m_DT = &getAnalysis<DominatorTreeWrapperPass>().getDomTree();
 
-  IRBuilder<> builder(m_F->getContext());
+  IGCLLVM::IRBuilder<> builder(*m_F->getParent());
   m_builder = &builder;
 
   // 0. Preprocess

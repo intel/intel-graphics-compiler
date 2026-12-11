@@ -11,6 +11,7 @@ SPDX-License-Identifier: MIT
 #include "common/Types.hpp"
 #include "ScalarizerCodeGen.hpp"
 #include "llvmWrapper/IR/DerivedTypes.h"
+#include "llvmWrapper/IR/IRBuilder.h"
 
 using namespace llvm;
 using namespace IGC;
@@ -31,7 +32,7 @@ ScalarizerCodeGen::ScalarizerCodeGen() : FunctionPass(ID) {
 }
 
 bool ScalarizerCodeGen::runOnFunction(Function &F) {
-  llvm::IRBuilder<> builder(F.getContext());
+  IGCLLVM::IRBuilder<> builder(*F.getParent());
   m_builder = &builder;
 
   visit(F);

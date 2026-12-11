@@ -106,7 +106,7 @@ void insertSpills(CodeGenContext *CGCtx, Function &F, const SmallVector<Spill, 8
   uint32_t Idx = 0;
   DenseMap<Value *, uint32_t> SpillSlots;
 
-  RTBuilder RTB(F.getContext(), *CGCtx);
+  RTBuilder RTB(*F.getParent(), *CGCtx);
 
   Value *CurrentValue = nullptr;
   BasicBlock *CurrentBlock = nullptr;

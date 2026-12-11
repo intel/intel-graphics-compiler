@@ -276,7 +276,7 @@ bool GenIRLowering::runOnFunction(Function &F) {
 
   auto &DL = F.getParent()->getDataLayout();
 
-  BuilderTy TheBuilder(F.getContext(), TargetFolder(DL));
+  BuilderTy TheBuilder(*F.getParent(), TargetFolder(DL));
   Builder = &TheBuilder;
 
   bool Changed = false;
@@ -734,7 +734,7 @@ bool GEPLowering::runOnFunction(Function &F) {
   SE = &getAnalysis<ScalarEvolutionWrapperPass>().getSE();
   DT = &getAnalysis<DominatorTreeWrapperPass>().getDomTree();
 
-  BuilderTy TheBuilder(F.getContext(), TargetFolder(*DL));
+  BuilderTy TheBuilder(*F.getParent(), TargetFolder(*DL));
   Builder = &TheBuilder;
 
   bool Changed = false;

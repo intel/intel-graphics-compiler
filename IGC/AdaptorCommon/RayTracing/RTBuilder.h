@@ -176,6 +176,11 @@ public:
     init();
   }
 
+  RTBuilder(Module &M, const IGC::CodeGenContext &Ctx)
+      : IGCIRBuilder<>(M), Ctx(Ctx), SysInfo(Ctx.platform.GetGTSystemInfo()) {
+    init();
+  }
+
   explicit RTBuilder(BasicBlock *TheBB, const IGC::CodeGenContext &Ctx, MDNode *FPMathTag = nullptr)
       : IGCIRBuilder<>(TheBB, FPMathTag), Ctx(Ctx), SysInfo(Ctx.platform.GetGTSystemInfo()) {
     init();
@@ -189,8 +194,10 @@ public:
 
   RTBuilder(BasicBlock *TheBB, BasicBlock::iterator IP, const IGC::CodeGenContext &Ctx, MDNode *FPMathTag = nullptr,
             ArrayRef<OperandBundleDef> OpBundles = ArrayRef<OperandBundleDef>())
-      : IGCIRBuilder<>(TheBB->getContext(), FPMathTag, OpBundles), Ctx(Ctx), SysInfo(Ctx.platform.GetGTSystemInfo()) {
+      : IGCIRBuilder<>(*TheBB->getModule()), Ctx(Ctx), SysInfo(Ctx.platform.GetGTSystemInfo()) {
     init();
+    this->setDefaultFPMathTag(FPMathTag);
+    this->setDefaultOperandBundles(OpBundles);
     this->SetInsertPoint(TheBB, IP);
   }
 

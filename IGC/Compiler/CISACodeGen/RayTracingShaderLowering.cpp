@@ -242,7 +242,7 @@ void RayTracingShaderLowering::injectFence(RTBuilder &RTB, GenIntrinsicInst *GII
 bool RayTracingShaderLowering::runOnModule(Module &M) {
   CGCtx = getAnalysis<CodeGenContextWrapper>().getCodeGenContext();
 
-  RTBuilder RTB(M.getContext(), *CGCtx);
+  RTBuilder RTB(M, *CGCtx);
   const bool IsRT = CGCtx->type == ShaderType::RAYTRACING_SHADER;
   const bool SkipRTMTPControl = IsRT && CGCtx->platform.skipForcePreemptionDisable();
   const bool ForcePreemptionDisable = IsRT && CGCtx->platform.canSupportWMTP() && !SkipRTMTPControl;

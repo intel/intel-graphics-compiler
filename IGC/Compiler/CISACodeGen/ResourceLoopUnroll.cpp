@@ -122,7 +122,7 @@ bool ResourceLoopUnroll::emitResourceLoop(llvm::CallInst *CI) {
   BasicBlock *BB = CI->getParent();
   LLVMContext &context = BB->getContext();
   PLATFORM platform; // WA, platform is not needed
-  LLVM3DBuilder<> builder(context, platform);
+  LLVM3DBuilder<> builder(*BB->getModule(), platform);
 
   auto createResLoopIter = [&builder, this](Instruction *inst, BasicBlock *checkBB, BasicBlock *nextBB,
                                             BasicBlock *exitBB) {

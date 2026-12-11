@@ -12,6 +12,7 @@ SPDX-License-Identifier: MIT
 #include "IGC/common/LLVMWarningsPush.hpp"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/Module.h"
 #include "IGC/common/LLVMWarningsPop.hpp"
 #include "llvmWrapper/IR/Instructions.h"
 #include "llvmWrapper/IR/Type.h"
@@ -44,6 +45,15 @@ public:
   IRBuilder(llvm::BasicBlock *TheBB, llvm::BasicBlock::iterator IP, llvm::MDNode *FPMathTag = nullptr,
             llvm::ArrayRef<llvm::OperandBundleDef> OpBundles = llvm::ArrayRef<llvm::OperandBundleDef>())
       : llvm::IRBuilder<T, InserterTy>(TheBB, IP, FPMathTag, OpBundles) {}
+
+#if LLVM_VERSION_MAJOR >= 24
+  IRBuilder(llvm::Module &M, const T &F, InserterTy I = InserterTy()) : llvm::IRBuilder<T, InserterTy>(M, F, I) {}
+  explicit IRBuilder(llvm::Module &M) : llvm::IRBuilder<T, InserterTy>(M) {}
+#else
+  IRBuilder(llvm::Module &M, const T &F, InserterTy I = InserterTy())
+      : llvm::IRBuilder<T, InserterTy>(M.getContext(), F, I) {}
+  explicit IRBuilder(llvm::Module &M) : llvm::IRBuilder<T, InserterTy>(M.getContext()) {}
+#endif
 
   const T &getFolder() { return static_cast<const T &>(llvm::IRBuilderBase::Folder); }
 

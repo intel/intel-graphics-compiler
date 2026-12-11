@@ -81,7 +81,7 @@ bool TypeLegalizer::runImpl(Function &F, DominatorTree &DTref) {
 
   IGC_ASSERT_MESSAGE(DL->isLittleEndian(), "ONLY SUPPORT LITTLE ENDIANNESS!");
 
-  BuilderType TheBuilder(F.getContext(), TargetFolder(*DL));
+  BuilderType TheBuilder(*F.getParent(), TargetFolder(*DL));
   IRB = &TheBuilder;
 
   InstLegalChecker TheLegalChecker(this);

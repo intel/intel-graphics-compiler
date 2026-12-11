@@ -84,7 +84,7 @@ private:
   class IRBuilderWrapper : protected llvm::IGCIRBuilder<> {
 
   public:
-    IRBuilderWrapper(LLVMContext &C, TranslationTable *pTT) : llvm::IGCIRBuilder<>(C), m_TT(pTT) {}
+    IRBuilderWrapper(Module &M, TranslationTable *pTT) : llvm::IGCIRBuilder<>(M), m_TT(pTT) {}
 
     /// \brief Get a constant 32-bit value.
     ConstantInt *getInt32(uint32_t C) { return IGCIRBuilder<>::getInt32(C); }

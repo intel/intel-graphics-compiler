@@ -18,6 +18,7 @@ SPDX-License-Identifier: MIT
 #include <llvmWrapper/IR/DerivedTypes.h>
 #include "Probe/Assertion.h"
 #include "llvmWrapper/IR/Instructions.h"
+#include "llvmWrapper/IR/IRBuilder.h"
 
 using namespace llvm;
 using namespace IGC;
@@ -25,7 +26,7 @@ using namespace IGC::IGCMD;
 
 namespace {
 
-typedef IRBuilder<> BuilderType;
+typedef IGCLLVM::IRBuilder<> BuilderType;
 
 class TypeDemote : public FunctionPass {
   BuilderType *IRB;
@@ -62,7 +63,7 @@ IGC_INITIALIZE_PASS_END(TypeDemote, PASS_FLAG, PASS_DESC, PASS_CFG_ONLY, PASS_AN
 } // namespace IGC
 
 bool TypeDemote::runOnFunction(Function &F) {
-  BuilderType TheBuilder(F.getContext());
+  BuilderType TheBuilder(*F.getParent());
   IRB = &TheBuilder;
 
   bool Changed = false;

@@ -62,6 +62,7 @@ SPDX-License-Identifier: MIT
 
 #include "common/LLVMWarningsPop.hpp"
 #include "llvmWrapper/IR/Intrinsics.h"
+#include "llvmWrapper/IR/IRBuilder.h"
 #include "llvmWrapper/IR/IntrinsicInst.h"
 #include "llvmWrapper/IR/Function.h"
 #include "llvmWrapper/IR/Instructions.h"
@@ -3278,7 +3279,7 @@ Instruction *EarlyOutPatterns::FindLastFoldedValue(const DenseSet<const Value *>
 
 // return the new block where the code after inst was moved
 BasicBlock *EarlyOutPatterns::SplitBasicBlock(Instruction *inst, const DenseSet<const Value *> &FoldedVals) {
-  IRBuilder<> builder(inst->getContext());
+  IGCLLVM::IRBuilder<> builder(*inst->getModule());
   BasicBlock *currentBB = inst->getParent();
   Instruction *lastFoldedInst = FindLastFoldedValue(FoldedVals, currentBB);
   BasicBlock *elseBlock = currentBB->splitBasicBlock(inst->getNextNode(), "EO_else");

@@ -107,7 +107,7 @@ bool IndirectCallOptimization::visitCallInst(CallInst &CI) {
     // Trivial case, replace with the direct call
     Function *F = *CallableFuncs.begin();
     SmallVector<Value *, 8> callArgs(CI.arg_begin(), CI.arg_end());
-    IGCIRBuilder<> IRB(pModule->getContext());
+    IGCIRBuilder<> IRB(*pModule);
     IRB.SetInsertPoint(&CI);
     CallInst *dirCall = IRB.CreateCall(F, callArgs);
     CI.replaceAllUsesWith(dirCall);
@@ -132,7 +132,7 @@ bool IndirectCallOptimization::visitCallInst(CallInst &CI) {
 
   SmallVector<std::pair<Value *, BasicBlock *>, 8> callToBBPair;
   SmallVector<Value *, 8> callArgs(CI.arg_begin(), CI.arg_end());
-  IGCIRBuilder<> IRB(pModule->getContext());
+  IGCIRBuilder<> IRB(*pModule);
   IRB.SetInsertPoint(&CI);
 
   Value *calledAddr = IRB.CreatePtrToInt(IGCLLVM::getCalledValue(CI), IRB.getInt64Ty());

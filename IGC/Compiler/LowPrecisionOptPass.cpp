@@ -57,7 +57,7 @@ bool LowPrecisionOpt::runOnFunction(Function &F) {
   if (pMdUtils->findFunctionsInfoItem(&F) == pMdUtils->end_FunctionsInfo()) {
     return m_changed;
   }
-  llvm::IGCIRBuilder<> builder(F.getContext());
+  llvm::IGCIRBuilder<> builder(*F.getParent());
   m_builder = &builder;
   m_currFunction = &F;
   shdrType = ctx->type;

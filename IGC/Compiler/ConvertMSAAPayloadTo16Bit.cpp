@@ -16,6 +16,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/ADT/SmallVector.h>
 #include "common/LLVMWarningsPop.hpp"
 #include "llvmWrapper/IR/DerivedTypes.h"
+#include "llvmWrapper/IR/IRBuilder.h"
 #include "Probe/Assertion.h"
 
 using namespace llvm;
@@ -163,7 +164,7 @@ void ConvertMSAAPayloadTo16Bit::visitCallInst(CallInst &I) {
 
 bool ConvertMSAAPayloadTo16Bit::runOnFunction(Function &F) {
   m_pCtxWrapper = &getAnalysis<CodeGenContextWrapper>();
-  IRBuilder<> builder(F.getContext());
+  IGCLLVM::IRBuilder<> builder(*F.getParent());
   m_builder = &builder;
   visit(F);
   return true;

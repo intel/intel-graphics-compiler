@@ -13,6 +13,7 @@ SPDX-License-Identifier: MIT
 #include "DebugInfo/VISADebugInfo.hpp"
 #include "Compiler/CISACodeGen/DebugInfo.hpp"
 #include "llvmWrapper/IR/Instructions.h"
+#include "llvmWrapper/IR/IRBuilder.h"
 
 using namespace llvm;
 using namespace IGC;
@@ -448,7 +449,7 @@ bool CatchAllLineNumber::run(llvm::Function &F) {
   if (F.getCallingConv() != llvm::CallingConv::SPIR_KERNEL && !F.hasFnAttribute("visaStackCall"))
     return false;
 
-  llvm::IRBuilder<> Builder(F.getParent()->getContext());
+  IGCLLVM::IRBuilder<> Builder(*F.getParent());
   DIBuilder di(*F.getParent());
   Function *lineNumPlaceholder =
       GenISAIntrinsic::getDeclaration(F.getParent(), GenISAIntrinsic::ID::GenISA_CatchAllDebugLine);

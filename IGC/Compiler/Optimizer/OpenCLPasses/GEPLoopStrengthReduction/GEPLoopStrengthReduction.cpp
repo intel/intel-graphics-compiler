@@ -1173,7 +1173,7 @@ bool GEPLoopStrengthReduction::runOnFunction(llvm::Function &F) {
 
   Scorer(DL, MMD, CGC, RPE, *WI, FGA).score(Candidates);
 
-  IGCLLVM::IRBuilder<> IRB(F.getContext());
+  IGCLLVM::IRBuilder<> IRB(*F.getParent());
 
   bool changed = Reducer(IRB, RPT, E, AllowLICM).reduce(Candidates);
   if (changed)

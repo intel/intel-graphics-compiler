@@ -220,7 +220,7 @@ void ConstantCoalescing::setChunkDeepestLvl(BufChunk *cur_chunk, BasicBlock *bb)
 
 void ConstantCoalescing::ProcessFunction(Function *function) {
   curFunc = function;
-  irBuilder = new IRBuilderWrapper(function->getContext(), m_TT);
+  irBuilder = new IRBuilderWrapper(*function->getParent(), m_TT);
   dataLayout = &function->getParent()->getDataLayout();
   wiAns = &getAnalysis<WIAnalysis>();
   m_BaseOffsets.clear();

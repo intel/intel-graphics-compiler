@@ -231,7 +231,7 @@ void LowerGPCallArg::updateFunctionArgs(Function *oldFunc, Function *newFunc) {
     // getAnalysis<LoopInfoWrapperPass>(F), which lazily recomputes it).
     DominatorTree DT(*newFunc);
     LoopInfo LI(DT);
-    GASPropagator Propagator(newFunc->getContext(), &LI);
+    GASPropagator Propagator(*newFunc->getParent(), &LI);
     Propagator.propagate(newArg);
   }
 }

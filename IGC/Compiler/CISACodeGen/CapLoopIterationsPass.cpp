@@ -21,6 +21,7 @@ SPDX-License-Identifier: MIT
 #include "llvm/IR/Dominators.h"
 #include "common/LLVMWarningsPop.hpp"
 #include "llvmWrapper/Analysis/LoopInfo.h"
+#include "llvmWrapper/IR/IRBuilder.h"
 #include "llvmWrapper/IR/Instructions.h"
 
 using namespace llvm;
@@ -50,7 +51,7 @@ void CapLoopIterations::getAnalysisUsage(llvm::AnalysisUsage &AU) const { AU.add
 bool CapLoopIterations::runOnFunction(Function &F) {
   auto changed = false;
   auto &loopInfo = getAnalysis<LoopInfoWrapperPass>().getLoopInfo();
-  auto IRB = IRBuilder(F.getContext());
+  auto IRB = IGCLLVM::IRBuilder<>(*F.getParent());
 
   for (auto loop : loopInfo.getLoopsInPreorder()) {
     if (!loop->isLoopSimplifyForm()) // preheader is required

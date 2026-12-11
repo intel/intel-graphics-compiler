@@ -13,6 +13,7 @@ SPDX-License-Identifier: MIT
 #include "GenISAIntrinsics/GenIntrinsicInst.h"
 #include "common/igc_resourceDimTypes.h"
 #include "Compiler/CISACodeGen/helper.h"
+#include "llvmWrapper/IR/IRBuilder.h"
 
 using namespace llvm;
 using namespace IGC;
@@ -115,7 +116,7 @@ bool SamplerPerfOptPass::FixCubeHFPrecisionBug(SampleIntrinsic *sampleInst) {
     //    code
     //    3.    Convert back to half-float from float
 
-    IRBuilder<> builder(sampleInst->getContext());
+    IGCLLVM::IRBuilder<> builder(*sampleInst->getModule());
     builder.SetInsertPoint(sampleInst);
 
     for (unsigned int opId = 0; opId < 3; opId++) {
@@ -162,7 +163,7 @@ bool SamplerPerfOptPass::FixCubeHFPrecisionBug(SampleIntrinsic *sampleInst) {
 template <typename SampleOrGather4Intrinsic>
 bool SamplerPerfOptPass::DoAIParameterCombiningWithLODBias(SampleOrGather4Intrinsic *inst) {
   if (isSampleLorBAndIsNotHalfType(inst)) {
-    IRBuilder<> builder(inst->getContext());
+    IGCLLVM::IRBuilder<> builder(*inst->getModule());
     builder.SetInsertPoint(inst);
 
     // intAi = Ftouint rnde(ai)

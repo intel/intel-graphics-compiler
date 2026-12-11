@@ -92,7 +92,7 @@ bool ResolveOCLRaytracingBuiltins::run(Module &M, CodeGenContext *pCtx) {
     return false;
   }
 
-  RTBuilder builder(M.getContext(), *m_pCtx);
+  RTBuilder builder(M, *m_pCtx);
   m_builder = &builder;
   // Disable optimisation assuming BVHLevels=2
   m_builder->setDisableRTGlobalsKnownValues(true);

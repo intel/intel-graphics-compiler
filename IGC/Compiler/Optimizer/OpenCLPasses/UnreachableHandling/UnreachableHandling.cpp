@@ -17,6 +17,7 @@ SPDX-License-Identifier: MIT
 #include "common/LLVMWarningsPop.hpp"
 #include <llvmWrapper/IR/BasicBlock.h>
 #include "llvmWrapper/IR/Instructions.h"
+#include "llvmWrapper/IR/IRBuilder.h"
 
 using namespace llvm;
 using namespace IGC;
@@ -39,7 +40,7 @@ void UnreachableHandling::visitUnreachableInst(UnreachableInst &I) { m_instsToRe
 
 void IGC::UnreachableHandling::replaceUnreachable(llvm::UnreachableInst *I) {
   assert(I);
-  IRBuilder<> builder(I->getContext());
+  IGCLLVM::IRBuilder<> builder(*I->getModule());
   Function *F = I->getFunction();
 
   ReturnInst *ret =

@@ -4758,7 +4758,7 @@ IGC_INITIALIZE_PASS_END(ClampICBOOBAccess, "ClampICBOOBAccess", "ClampICBOOBAcce
 bool ClampICBOOBAccess::runOnFunction(Function &F) {
   CodeGenContext *ctx = getAnalysis<CodeGenContextWrapper>().getCodeGenContext();
   ModuleMetaData *modMD = ctx->getModuleMetaData();
-  IRBuilder<> m_builder(F.getContext());
+  IGCLLVM::IRBuilder<> m_builder(*F.getParent());
   bool changed = false;
 
   for (auto &BB : F) {
@@ -5032,7 +5032,7 @@ bool IGCIndirectICBPropagaion::runOnFunction(Function &F) {
   }
 
   if (modMD->immConstant.data.size() && storageNeeded <= maxImmConstantSizePushedLimit) {
-    IRBuilder<> m_builder(F.getContext());
+    IGCLLVM::IRBuilder<> m_builder(*F.getParent());
 
     for (auto &BB : F) {
       for (auto BI = BB.begin(), BE = BB.end(); BI != BE;) {
@@ -5312,7 +5312,7 @@ bool VectorBitCastOpt::runOnFunction(Function &F) {
 }
 
 bool VectorBitCastOpt::optimizeVectorBitCast(Function &F) const {
-  IRBuilder<> Builder(F.getContext());
+  IGCLLVM::IRBuilder<> Builder(*F.getParent());
 
   bool Changed = false;
   for (auto &BB : F) {

@@ -21,6 +21,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/InstIterator.h>
 #include "common/LLVMWarningsPop.hpp"
 #include "llvmWrapper/IR/DerivedTypes.h"
+#include "llvmWrapper/IR/IRBuilder.h"
 #include "Probe/Assertion.h"
 
 using namespace llvm;
@@ -41,7 +42,7 @@ FixResourcePtrLPM::FixResourcePtrLPM() : FunctionPass(ID) {
 }
 
 bool FixResourcePtr::run(llvm::Function &F) {
-  llvm::IRBuilder<> __builder(F.getContext());
+  IGCLLVM::IRBuilder<> __builder(*F.getParent());
   builder = &__builder;
   DL = &F.getParent()->getDataLayout();
   m_changed = false;

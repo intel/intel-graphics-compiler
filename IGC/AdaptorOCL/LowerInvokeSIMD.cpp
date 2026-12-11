@@ -185,7 +185,7 @@ void LowerInvokeSIMD::fixUniformParamsAndSIMDSize(const llvm::Function *ESIMDFun
 bool LowerInvokeSIMD::run(Module &M, IGC::IGCMD::MetaDataUtils *pMdUtils, IGC::CodeGenContext *pCtx) {
   m_pMdUtils = pMdUtils;
   m_ctx = pCtx;
-  IGCLLVM::IRBuilder<> builder(M.getContext());
+  IGCLLVM::IRBuilder<> builder(M);
   m_Builder = &builder;
   m_changed = false;
   m_OldFuncToNewFuncMap.clear();

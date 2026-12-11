@@ -524,7 +524,7 @@ bool PartialEmuI64Ops::runOnFunction(Function &F) {
   CGC = getAnalysis<CodeGenContextWrapper>().getCodeGenContext();
   DT = &getAnalysis<DominatorTreeWrapperPass>().getDomTree();
 
-  BuilderType TheBuilder(F.getContext(), TargetFolder(*DL));
+  BuilderType TheBuilder(*F.getParent(), TargetFolder(*DL));
   InstExpander TheExpander(this, &TheBuilder);
   Preprocessor ThePreprocessor(this, &TheBuilder);
   IRB = &TheBuilder;

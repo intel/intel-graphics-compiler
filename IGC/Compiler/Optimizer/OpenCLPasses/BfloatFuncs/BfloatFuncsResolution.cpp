@@ -13,6 +13,7 @@ SPDX-License-Identifier: MIT
 #include "common/LLVMWarningsPush.hpp"
 #include "llvm/Demangle/Demangle.h"
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/IRBuilder.h"
 
 using namespace llvm;
 using namespace IGC;
@@ -38,7 +39,7 @@ BfloatFuncsResolutionLPM::BfloatFuncsResolutionLPM() : FunctionPass(ID) {
 }
 
 bool BfloatFuncsResolution::runOnFunction(Function &F, IGC::CodeGenContext *pCtx) {
-  llvm::IRBuilder<> builder(F.getContext());
+  IGCLLVM::IRBuilder<> builder(*F.getParent());
   m_builder = &builder;
   m_changed = false;
   m_ctx = pCtx;

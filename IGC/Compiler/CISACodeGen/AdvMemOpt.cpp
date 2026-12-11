@@ -193,7 +193,7 @@ bool AdvMemOpt::runOnFunction(Function &F) {
     // because, once ballot-loop is added, vISA finalizer cannot schedule
     // those sample operations.
     auto &DL = F.getParent()->getDataLayout();
-    IGCIRBuilder<> IRB(F.getContext());
+    IGCIRBuilder<> IRB(*F.getParent());
     Cluster.init(Ctx, &DL, nullptr /*AA*/, TLI, 32);
     for (Function::iterator I = F.begin(), E = F.end(); I != E; ++I) {
       BasicBlock *BB = &*I;

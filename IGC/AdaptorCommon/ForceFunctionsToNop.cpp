@@ -14,6 +14,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/Transforms/Utils/Local.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/IRBuilder.h"
 
 using namespace llvm;
 
@@ -48,7 +49,7 @@ ForceFunctionsToNop::ForceFunctionsToNop() : FunctionPass(ID) {
 // must use Options.txt to narrow the set of hashes to apply this pass.
 
 bool ForceFunctionsToNop::runOnFunction(Function &F) {
-  IRBuilder<> IRB(F.getContext());
+  IGCLLVM::IRBuilder<> IRB(*F.getParent());
   BasicBlock &oldEntryBB = F.getEntryBlock();
   BasicBlock *pNewEntryBB = BasicBlock::Create(F.getContext(), "", &F, &oldEntryBB);
 

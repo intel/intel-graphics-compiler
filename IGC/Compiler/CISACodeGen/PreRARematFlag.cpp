@@ -20,6 +20,7 @@ SPDX-License-Identifier: MIT
 #include "llvm/Transforms/Scalar.h"
 #include "common/LLVMWarningsPop.hpp"
 #include "llvmWrapper/ADT/Optional.h"
+#include "llvmWrapper/IR/IRBuilder.h"
 #include "Probe/Assertion.h"
 #include <optional>
 #include "llvmWrapper/IR/Instructions.h"
@@ -50,7 +51,7 @@ public:
 
 namespace {
 
-typedef IRBuilder<> BuilderType;
+typedef IGCLLVM::IRBuilder<> BuilderType;
 
 class PreRARematFlag : public FunctionPass {
   class LivenessChecker;
@@ -192,7 +193,7 @@ bool PreRARematFlag::runOnFunction(Function &F) {
   LivenessChecker TheChecker(DT, LI);
   LC = &TheChecker;
 
-  BuilderType TheBuilder(F.getContext());
+  BuilderType TheBuilder(*F.getParent());
   IRB = &TheBuilder;
 
   bool Changed = false;

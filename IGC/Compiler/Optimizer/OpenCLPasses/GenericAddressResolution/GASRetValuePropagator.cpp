@@ -64,7 +64,7 @@ bool GASRetValuePropagator::run(llvm::Module &M, CodeGenContext *Ctx, IGCMD::Met
     // getAnalysis<LoopInfoWrapperPass>(F), which lazily recomputes it).
     DominatorTree DT(*F);
     LoopInfo LI(DT);
-    GASPropagator ThePropagator(F->getContext(), &LI);
+    GASPropagator ThePropagator(*F->getParent(), &LI);
     m_Propagator = &ThePropagator;
 
     if (propagateReturnValue(F)) {

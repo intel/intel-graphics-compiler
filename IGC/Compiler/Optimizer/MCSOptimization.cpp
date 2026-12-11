@@ -82,7 +82,7 @@ bool MCSOptimization::runOnFunction(Function &F) {
 
 void MCSOptimization::visitCallInst(llvm::CallInst &I) {
   Function *F = I.getParent()->getParent();
-  IGCIRBuilder<> IRB(F->getContext());
+  IGCIRBuilder<> IRB(*F->getParent());
 
   if (LdmcsInstrinsic *ldMcs = dyn_cast<LdmcsInstrinsic>(&I)) {
     CodeGenContext *ctx = getAnalysis<CodeGenContextWrapper>().getCodeGenContext();
@@ -193,7 +193,7 @@ void MCSOptimization::ProcessLdmcsAndUsersInstrinsic(LdmcsWork &work) {
   auto *firstUse = work.firstUse;
   auto &ldmsInstsToMove = work.ldmsInstsToMove;
   Function *F = ldMcs->getParent()->getParent();
-  IGCIRBuilder<> IRB(F->getContext());
+  IGCIRBuilder<> IRB(*F->getParent());
   // this is added because clubbing all ld2dms into a single then block
   // increases register pressure and causes spilling
   int instClubThreshold =

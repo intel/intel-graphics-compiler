@@ -49,6 +49,10 @@ public:
   explicit IGCIRBuilder(LLVMContext &C, MDNode *FPMathTag = nullptr, ArrayRef<OperandBundleDef> OpBundles = {})
       : IGCLLVM::IRBuilder<T, InserterTy>(C, FPMathTag, OpBundles) {}
 
+  IGCIRBuilder(Module &M, const T &F, InserterTy I = InserterTy()) : IGCLLVM::IRBuilder<T, InserterTy>(M, F, I) {}
+
+  explicit IGCIRBuilder(Module &M) : IGCLLVM::IRBuilder<T, InserterTy>(M) {}
+
   explicit IGCIRBuilder(BasicBlock *TheBB, MDNode *FPMathTag = nullptr)
       : IGCLLVM::IRBuilder<T, InserterTy>(TheBB, FPMathTag) {}
 

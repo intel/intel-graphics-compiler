@@ -1575,7 +1575,7 @@ bool PrivateMemoryResolution::resolveAllocaInstructions(bool privateOnStack, boo
         resultType = IGCLLVM::FixedVectorType::get(resultType, 2);
       }
       if (Ctx.type == ShaderType::RAYTRACING_SHADER) {
-        RTBuilder rtBuilder(m_currFunction->getContext(), Ctx);
+        RTBuilder rtBuilder(*m_currFunction->getParent(), Ctx);
         rtBuilder.SetInsertPoint(entryBuilder.GetInsertBlock(), entryBuilder.GetInsertPoint());
         privateBase = rtBuilder.getStatelessScratchPtr();
         entryBuilder.SetInsertPoint(rtBuilder.GetInsertBlock(), rtBuilder.GetInsertPoint());

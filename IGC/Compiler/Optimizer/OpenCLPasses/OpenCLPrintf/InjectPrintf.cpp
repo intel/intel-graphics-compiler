@@ -93,7 +93,7 @@ bool InjectPrintf::run(Function &F) {
     return false;
   }
 
-  IRBuilder<> Builder(Context);
+  IGCLLVM::IRBuilder<> Builder(*F.getParent());
   GlobalVariable *FormatStrGlobal = createGlobalFormatStr(Module, Context);
 
   FunctionCallee PrintfFunc = Module->getOrInsertFunction(

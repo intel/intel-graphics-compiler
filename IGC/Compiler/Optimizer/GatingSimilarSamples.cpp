@@ -354,7 +354,7 @@ bool GatingSimilarSamples::runOnFunction(llvm::Function &F) {
     return false;
 
   // create a if-then basic block with the gating condition
-  IGCIRBuilder<> IRB(F.getContext());
+  IGCIRBuilder<> IRB(*F.getParent());
   FastMathFlags FMF;
   FMF.setFast();
   IRB.setFastMathFlags(FMF);

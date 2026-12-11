@@ -17,6 +17,7 @@ SPDX-License-Identifier: MIT
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/IR/Function.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/IRBuilder.h"
 #include <llvmWrapper/IR/Instructions.h>
 #include <llvmWrapper/IR/DerivedTypes.h>
 #include <llvmWrapper/IR/IRBuilder.h>
@@ -598,7 +599,7 @@ bool ManageableBarriersResolution::usesSimpleBarrier(CallInst *pFunc) {
 }
 
 Value *ManageableBarriersResolution::getFreeID() {
-  IRBuilder<> builder(mModule->getContext());
+  IGCLLVM::IRBuilder<> builder(*mModule);
 
   int currentID = mSimpleBarrierIDCount;
   mSimpleBarrierIDCount++;

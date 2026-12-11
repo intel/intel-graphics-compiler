@@ -48,6 +48,7 @@ See LICENSE.TXT for details.
 #include "Probe/Assertion.h"
 
 #include "llvmWrapper/IR/Instructions.h"
+#include "llvmWrapper/IR/IRBuilder.h"
 #include "llvmWrapper/Support/Alignment.h"
 #include "llvmWrapper/IR/Type.h"
 #include "llvmWrapper/ADT/StringRef.h"
@@ -1188,14 +1189,14 @@ public:
 
   uint32_t getContinuationID() const { return (uint32_t)cast<ConstantInt>(getOperand(0))->getZExtValue(); }
   void setContinuationID(uint32_t ID) {
-    IRBuilder<> IRB(this->getContext());
+    IGCLLVM::IRBuilder<> IRB(*this->getModule());
     setOperand(0, IRB.getInt32(ID));
   }
   bool isValidContinuationID() const { return getContinuationID() != (uint32_t)-1; }
 
   Function *getContinuationFn() const { return cast<Function>(getOperand(1)->stripPointerCasts()); }
   void setContinuationFn(Function *F) {
-    IRBuilder<> IRB(this->getContext());
+    IGCLLVM::IRBuilder<> IRB(*this->getModule());
     auto *Ty = getOperand(1)->getType();
     auto *Cast = IRB.CreatePointerBitCastOrAddrSpaceCast(F, Ty);
     setOperand(1, Cast);

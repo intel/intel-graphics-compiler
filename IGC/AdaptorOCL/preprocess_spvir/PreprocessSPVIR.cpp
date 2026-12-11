@@ -22,6 +22,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/InstIterator.h>
 #include "common/LLVMWarningsPop.hpp"
 #include "llvmWrapper/ADT/StringRef.h"
+#include "llvmWrapper/IR/IRBuilder.h"
 #include "llvmWrapper/IR/DerivedTypes.h"
 #include "llvmWrapper/IR/Instructions.h"
 #include "common/BuiltinTypes.h"
@@ -287,7 +288,7 @@ static void fixKernelArgBaseTypes(Module &M) {
 
 bool PreprocessSPVIR::run(Module &M) {
   m_Module = static_cast<IGCLLVM::Module *>(&M);
-  IRBuilder<> builder(M.getContext());
+  IGCLLVM::IRBuilder<> builder(M);
   m_Builder = &builder;
 
   visit(M);

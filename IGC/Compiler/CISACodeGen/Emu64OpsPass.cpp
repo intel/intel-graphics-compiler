@@ -470,7 +470,7 @@ bool Emu64Ops::runOnFunction(Function &F) {
   DL = &F.getParent()->getDataLayout();
   CGC = getAnalysis<CodeGenContextWrapper>().getCodeGenContext();
 
-  BuilderType TheBuilder(F.getContext(), TargetFolder(*DL));
+  BuilderType TheBuilder(*F.getParent(), TargetFolder(*DL));
   InstExpander TheExpander(this, &TheBuilder);
   Preprocessor ThePreprocessor(this, &TheBuilder);
   IRB = &TheBuilder;

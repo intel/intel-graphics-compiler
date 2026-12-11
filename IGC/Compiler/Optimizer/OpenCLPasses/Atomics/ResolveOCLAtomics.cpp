@@ -53,7 +53,7 @@ bool ResolveOCLAtomics::run(Module &M, CodeGenContext *pCtx) {
   m_pModule = static_cast<IGCLLVM::Module *>(&M);
   m_Int32Ty = Type::getInt32Ty(m_pModule->getContext());
 
-  llvm::IGCIRBuilder<> builder(M.getContext());
+  llvm::IGCIRBuilder<> builder(M);
   m_builder = &builder;
 
   m_changed = false;

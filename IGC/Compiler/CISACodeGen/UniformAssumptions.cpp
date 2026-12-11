@@ -156,7 +156,7 @@ bool UniformAssumptions::IsAssumedUniform(llvm::Value *V, int recursionLevel) co
 
 void UniformAssumptions::MakeUniformResourceOperand(llvm::Value *V, llvm::CallInst *CI) {
   // Add readFirstLane to make value uniform.
-  LLVM3DBuilder<> builder(*m_pCodeGenContext->getLLVMContext(), m_pCodeGenContext->platform.getPlatformInfo());
+  LLVM3DBuilder<> builder(*m_pCodeGenContext->getModule(), m_pCodeGenContext->platform.getPlatformInfo());
   builder.SetInsertPoint(CI);
   Value *uniformTexture = builder.readFirstLane(V);
   for (unsigned i = 0; i < CI->getNumOperands(); i++) {

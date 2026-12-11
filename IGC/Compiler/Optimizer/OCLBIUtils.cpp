@@ -994,7 +994,7 @@ public:
 
   void createIntrinsic() {
     createGetBufferPtr();
-    LLVM3DBuilder<> builder(*m_pCtx, m_pCodeGenContext->platform.getPlatformInfo());
+    LLVM3DBuilder<> builder(*m_pFunc->getParent(), m_pCodeGenContext->platform.getPlatformInfo());
     builder.SetInsertPoint(m_pCallInst);
     Value *info = builder.Create_resinfo(builder.getInt32(0), m_args[0]);
     Value *prop = nullptr;
@@ -1313,7 +1313,7 @@ public:
   void createIntrinsic() {
     // WA, platform is not really needed in that case and we cannot access it
     PLATFORM platform;
-    LLVM3DBuilder<> builder(m_pCallInst->getContext(), platform);
+    LLVM3DBuilder<> builder(*m_pCallInst->getModule(), platform);
     builder.SetInsertPoint(m_pCallInst);
     Value *textureOperand = m_pCallInst->getOperand(0);
     Value *sampleIndex = m_pCallInst->getOperand(1);

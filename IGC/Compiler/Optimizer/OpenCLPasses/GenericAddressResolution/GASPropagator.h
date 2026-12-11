@@ -13,12 +13,13 @@ SPDX-License-Identifier: MIT
 #include "llvm/IR/Constant.h"
 #include <llvm/IR/NoFolder.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/IRBuilder.h"
 
 #define DEBUG_TYPE "gas-resolver"
 
 namespace IGC {
 
-typedef IRBuilder<llvm::NoFolder> BuilderType;
+typedef IGCLLVM::IRBuilder<llvm::NoFolder> BuilderType;
 
 class GASPropagator : public InstVisitor<GASPropagator, bool> {
   friend class InstVisitor<GASPropagator, bool>;
@@ -33,7 +34,7 @@ class GASPropagator : public InstVisitor<GASPropagator, bool> {
   DenseSet<PHINode *> ResolvableLoopPHIs;
 
 public:
-  GASPropagator(LLVMContext &Ctx, LoopInfo *LoopInfo) : IRB(Ctx), LI(LoopInfo), TheUse(nullptr), TheVal(nullptr) {
+  GASPropagator(Module &M, LoopInfo *LoopInfo) : IRB(M), LI(LoopInfo), TheUse(nullptr), TheVal(nullptr) {
     populateResolvableLoopPHIs();
   }
 

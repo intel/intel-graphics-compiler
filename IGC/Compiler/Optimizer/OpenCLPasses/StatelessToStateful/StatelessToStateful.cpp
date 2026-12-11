@@ -20,6 +20,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/Transforms/Utils/Local.h>
 #include "common/LLVMWarningsPop.hpp"
 #include "llvmWrapper/IR/DerivedTypes.h"
+#include "llvmWrapper/IR/IRBuilder.h"
 #include "llvmWrapper/Support/Alignment.h"
 #include <string>
 #include "Probe/Assertion.h"
@@ -348,7 +349,7 @@ bool StatelessToStateful::hoistLoad() {
   // Update uses of the original load instruction with the new phi instruction.
   // Remove the load instruction and the bitcast inst instruction (if it exists) from the original BB.
   for (auto &[Phi, LI] : Container) {
-    IRBuilder<> Builder(Phi->getContext());
+    IGCLLVM::IRBuilder<> Builder(*Phi->getModule());
     Builder.SetInsertPoint(Phi);
 
     Type *LoadType = LI->getType();

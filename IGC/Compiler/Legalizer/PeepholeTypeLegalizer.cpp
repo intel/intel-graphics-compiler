@@ -71,7 +71,7 @@ bool PeepholeTypeLegalizer::runOnFunction(Function &F) {
   CastInst_TruncWithIntermediateIllegalsEliminated = false;
   Bitcast_BitcastWithIntermediateIllegalsEliminated = false;
 
-  IGCLLVM::IRBuilder<> builder(F.getContext());
+  IGCLLVM::IRBuilder<> builder(*F.getParent());
   m_builder = &builder;
 
   Changed = false;

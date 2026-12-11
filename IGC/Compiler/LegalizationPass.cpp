@@ -78,7 +78,7 @@ bool Legalization::runOnFunction(Function &F) {
     // Do not preserve nan but honor nan checks.
     m_preserveNanCheck = true;
   }
-  llvm::IRBuilder<> builder(F.getContext());
+  IGCLLVM::IRBuilder<> builder(*F.getParent());
   m_builder = &builder;
   // Emit pass doesn't support constant expressions, therefore we do not expect to run into them in this pass
   for (auto I = inst_begin(F), E = inst_end(F); I != E; ++I) {
@@ -2201,7 +2201,7 @@ void Legalization::visitIntrinsicInst(llvm::IntrinsicInst &I) {
     } else if (I.getType()->isDoubleTy()) {
       auto lowerIntrinsicWithFunc = [&I, this](Value *(LLVM3DBuilder<>::*replacementFunc)(Value *)) {
         PLATFORM platform = m_ctx->platform.getPlatformInfo();
-        LLVM3DBuilder<> llvmBuilder(I.getParent()->getParent()->getParent()->getContext(), platform);
+        LLVM3DBuilder<> llvmBuilder(*I.getModule(), platform);
         llvmBuilder.SetInsertPoint(&I);
         Value *argument = I.getArgOperand(0);
         if (argument->getType()->isDoubleTy()) {
@@ -2682,7 +2682,7 @@ GenOptLegalizer::GenOptLegalizer() : FunctionPass(ID), m_DL(nullptr), m_Builder(
 }
 
 bool GenOptLegalizer::runOnFunction(Function &F) {
-  IRBuilder<> Builder(F.getContext());
+  IGCLLVM::IRBuilder<> Builder(*F.getParent());
   m_Builder = &Builder;
   m_DL = &F.getParent()->getDataLayout();
   m_Changed = false;

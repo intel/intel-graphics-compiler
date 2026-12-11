@@ -74,7 +74,7 @@ bool WorkaroundAnalysis::runOnFunction(Function &F) {
   m_pDataLayout = &F.getParent()->getDataLayout();
   m_DeferredInstructions.clear();
 
-  LLVM3DBuilder<> builder(F.getContext(), m_pCtxWrapper->getCodeGenContext()->platform.getPlatformInfo());
+  LLVM3DBuilder<> builder(*F.getParent(), m_pCtxWrapper->getCodeGenContext()->platform.getPlatformInfo());
   m_builder = &builder;
   m_pModule = F.getParent();
   visit(F);
@@ -524,7 +524,7 @@ WAFMinFMax::WAFMinFMax() : FunctionPass(ID) { initializeWAFMinFMaxPass(*PassRegi
 bool WAFMinFMax::runOnFunction(Function &F) {
   m_ctx = getAnalysis<CodeGenContextWrapper>().getCodeGenContext();
 
-  llvm::IGCIRBuilder<> builder(F.getContext());
+  llvm::IGCIRBuilder<> builder(*F.getParent());
   m_builder = &builder;
   visit(F);
   return true;

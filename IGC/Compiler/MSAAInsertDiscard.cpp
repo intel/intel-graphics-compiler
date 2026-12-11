@@ -14,6 +14,7 @@ SPDX-License-Identifier: MIT
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/IR/Function.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/IRBuilder.h"
 #include "Probe/Assertion.h"
 
 using namespace llvm;
@@ -107,7 +108,7 @@ void MSAAInsertDiscard::visitCallInst(CallInst &I) {
 bool MSAAInsertDiscard::runOnFunction(Function &F) {
   m_pCtxWrapper = &getAnalysis<CodeGenContextWrapper>();
   CodeGenContext *cgCtx = m_pCtxWrapper->getCodeGenContext();
-  IRBuilder<> builder(F.getContext());
+  IGCLLVM::IRBuilder<> builder(*F.getParent());
   m_builder = &builder;
   visit(F);
   DumpOrOverrideLLVMIR(cgCtx, "AfterMSAAInsertDiscard");

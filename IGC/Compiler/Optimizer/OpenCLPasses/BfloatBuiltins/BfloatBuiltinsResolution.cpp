@@ -205,8 +205,7 @@ static Value *bitcastI16ToBfloat(IRBuilder<> *Builder, Value *V) {
 }
 
 void BfloatBuiltinsResolution::resolveCallInstPair(const CallInstNamePair &pair) {
-  IRBuilder<> Builder(pair.CI->getContext());
-  Builder.SetInsertPoint(pair.CI);
+  IRBuilder<> Builder(pair.CI);
   Module *M = Builder.GetInsertBlock()->getModule();
 
   // New function call arguments

@@ -163,6 +163,11 @@ public:
     Init();
   }
 
+  LLVM3DBuilder(llvm::Module &M, const PLATFORM &pPlatform)
+      : llvm::IGCIRBuilder<T, InserterTy>(M), m_Platform(new genplatform(&pPlatform)) {
+    Init();
+  }
+
   ~LLVM3DBuilder() {
     if (m_Platform) {
       delete m_Platform;

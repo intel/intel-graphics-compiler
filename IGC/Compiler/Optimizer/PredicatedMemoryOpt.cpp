@@ -331,7 +331,7 @@ Value *FreezeInserter::freezeValue(Value *V) {
 
   // Insert the freeze right after the definition of V, so it dominates every
   // use it replaces.
-  IRBuilder<> Builder(F.getContext());
+  IGCLLVM::IRBuilder<> Builder(*F.getParent());
   if (auto *I = dyn_cast<Instruction>(V)) {
     BasicBlock::iterator AfterDef = *IGCLLVM::getInsertionPointAfterDef(I);
     Builder.SetInsertPoint(AfterDef->getParent(), AfterDef);

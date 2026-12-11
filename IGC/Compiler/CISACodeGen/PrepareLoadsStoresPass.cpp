@@ -94,7 +94,7 @@ bool PrepareLoadsStoresPass::runOnFunction(Function &F) {
   bool Changed = false;
   auto &DL = F.getParent()->getDataLayout();
 
-  IGCIRBuilder<> IRB(F.getContext());
+  IGCIRBuilder<> IRB(*F.getParent());
   bool StripVolatile = false;
 
   for (auto II = inst_begin(&F), EI = inst_end(&F); II != EI; /* empty */) {

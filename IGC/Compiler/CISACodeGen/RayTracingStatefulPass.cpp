@@ -102,7 +102,7 @@ bool RaytracingStatefulPass::runOnFunction(Function &F) {
   CodeGenContext *Ctx = getAnalysis<CodeGenContextWrapper>().getCodeGenContext();
   auto &rtInfo = Ctx->getModuleMetaData()->rtInfo;
 
-  RTBuilder RTB(F.getContext(), *Ctx);
+  RTBuilder RTB(*F.getParent(), *Ctx);
 
   bool Changed = false;
 

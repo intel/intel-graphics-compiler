@@ -26,6 +26,7 @@ SPDX-License-Identifier: MIT
 #include "GenISAIntrinsics/GenIntrinsicInst.h"
 #include "LLVM3DBuilder/BuiltinsFrontend.hpp"
 #include "llvmWrapper/IR/DerivedTypes.h"
+#include "llvmWrapper/IR/IRBuilder.h"
 #include "llvmWrapper/Transforms/Utils/Cloning.h"
 
 #include "common/LLVMWarningsPush.hpp"
@@ -104,7 +105,7 @@ Function *DivergentBarrierPass::createContinuation(BasicBlock *EntryBB) {
   for (const Argument &I : F->args())
     ArgTypes.push_back(I.getType());
 
-  IRBuilder<> IRB(EntryBB->getContext());
+  IGCLLVM::IRBuilder<> IRB(*EntryBB->getModule());
   FunctionType *FTy = FunctionType::get(IRB.getInt32Ty(), // change the 'void' to 'i32' for the continuation ID
                                         ArgTypes, F->getFunctionType()->isVarArg());
 
@@ -132,7 +133,7 @@ Function *DivergentBarrierPass::createContinuation(BasicBlock *EntryBB) {
 }
 
 Value *DivergentBarrierPass::getGroupSize(Function &Wrapper) const {
-  IRBuilder<> IRB(Wrapper.getContext());
+  IGCLLVM::IRBuilder<> IRB(*Wrapper.getParent());
   if (m_CGCtx->type == ShaderType::OPENCL_SHADER) {
     ImplicitArgs Args{Wrapper, m_CGCtx->getMetaDataUtils(), m_CGCtx->getModuleMetaData()};
     auto *Arg = Args.getImplicitArg(Wrapper, ImplicitArg::LOCAL_SIZE);
@@ -373,9 +374,8 @@ void DivergentBarrierPass::generateBody(Function *Wrapper, Function *Entry,
 void DivergentBarrierPass::handleSpillFill(Function *F, SlotDepMap &depMap) {
   DenseMap<uint64_t, Value *> IdxToAlloca;
 
-  LLVMContext &context = F->getContext();
   PLATFORM platform;
-  LLVM3DBuilder<> Builder(context, platform);
+  LLVM3DBuilder<> Builder(*F->getParent(), platform);
 
   for (auto II = inst_begin(F), E = inst_end(F); II != E; /* empty */) {
     auto *I = &*II++;
@@ -530,7 +530,7 @@ bool DivergentBarrierPass::processShader(Function *F) {
   }
 
   /// build continuations
-  IRBuilder<> IRB(F->getContext());
+  IGCLLVM::IRBuilder<> IRB(*F->getParent());
   for (auto &BB : *F) {
     // First, mark all current returns with a -1 to indicate that this
     // is the end of the shader
