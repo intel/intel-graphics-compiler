@@ -8,8 +8,11 @@ SPDX-License-Identifier: MIT
 
 // This test checks that the EarlySIMD16DropForXE3Threshold fallback of the SIMD16 drop compares
 // the register pressure at SIMD32 when the auto GRF selection of SIMD32 stops at the threshold.
-// The 3x3 blur kernels have an estimated pressure of about 150 GRFs at SIMD16 and 300 at SIMD32,
-// and compile at SIMD32 in 192 GRFs without spills.
+// The 3x3 blur kernels have an estimated pressure of about 150 GRFs at SIMD16 and 290 at SIMD32,
+// and compile at SIMD32 without spills. The weighted inputs of an output row (p0-p8, q0-q8) are
+// separate statements, which the frontend does not contract into a mad, and are all computed
+// before their sum. The estimate then follows the source order and not the expansion of the mad
+// builtin.
 // With the default 256 GRF ceiling all kernels drop to SIMD16.
 // With a 512 GRF ceiling foo stays SIMD32, as the fallback then compares the SIMD16 pressure.
 // bar still drops, as its reqd_work_group_size caps SIMD32 at 256 GRFs. baz stays SIMD32, as it
@@ -57,9 +60,9 @@ SPDX-License-Identifier: MIT
 // CHECK-LARGEGRF: simd_size: 32
 
 // clang-format off
-#define W0 0.25f
-#define W1 0.5f
-#define TAP(r, s, w) (convert_float16(s) * (w) * (r))
+#define K0 0.0625f
+#define K1 0.125f
+#define K2 0.25f
 
 static void blur3x3(__global const uchar *src, int step, __global uchar *dst) {
   int x = get_global_id(0) * 16;
@@ -77,10 +80,14 @@ static void blur3x3(__global const uchar *src, int step, __global uchar *dst) {
   uchar16 b2 = (uchar16)(c2.s123, c2.s4567, c2.s89abcdef, r2);
   uchar16 a3 = (uchar16)(l3, c3.s0123, c3.s456789ab, c3.scde);
   uchar16 b3 = (uchar16)(c3.s123, c3.s4567, c3.s89abcdef, r3);
-  float16 s0 = TAP(W0, a0, W0) + TAP(W0, c0, W1) + TAP(W0, b0, W0) + TAP(W1, a1, W0) + TAP(W1, c1, W1) +
-               TAP(W1, b1, W0) + TAP(W0, a2, W0) + TAP(W0, c2, W1) + TAP(W0, b2, W0);
-  float16 s1 = TAP(W0, a1, W0) + TAP(W0, c1, W1) + TAP(W0, b1, W0) + TAP(W1, a2, W0) + TAP(W1, c2, W1) +
-               TAP(W1, b2, W0) + TAP(W0, a3, W0) + TAP(W0, c3, W1) + TAP(W0, b3, W0);
+  float16 p0 = convert_float16(a0) * K0, p1 = convert_float16(c0) * K1, p2 = convert_float16(b0) * K0;
+  float16 p3 = convert_float16(a1) * K1, p4 = convert_float16(c1) * K2, p5 = convert_float16(b1) * K1;
+  float16 p6 = convert_float16(a2) * K0, p7 = convert_float16(c2) * K1, p8 = convert_float16(b2) * K0;
+  float16 s0 = p0 + p1 + p2 + p3 + p4 + p5 + p6 + p7 + p8;
+  float16 q0 = convert_float16(a1) * K0, q1 = convert_float16(c1) * K1, q2 = convert_float16(b1) * K0;
+  float16 q3 = convert_float16(a2) * K1, q4 = convert_float16(c2) * K2, q5 = convert_float16(b2) * K1;
+  float16 q6 = convert_float16(a3) * K0, q7 = convert_float16(c3) * K1, q8 = convert_float16(b3) * K0;
+  float16 s1 = q0 + q1 + q2 + q3 + q4 + q5 + q6 + q7 + q8;
   vstore16(convert_uchar16_sat_rte(s0), 0, dst + y * step + x);
   vstore16(convert_uchar16_sat_rte(s1), 0, dst + (y + 1) * step + x);
 }
