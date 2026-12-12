@@ -4545,6 +4545,10 @@ void CEncoder::InitVISABuilderOptions(TARGET_PLATFORM VISAPlatform, bool canAbor
     // 3: Enable bundle conflict reduction for all instructions.
     SaveOption(vISA_enableBundleCR, (uint32_t)3);
   }
+  // The Xe2 mad bank steering in vISA RA was measured on BMG only.
+  if (VISAPlatform == Xe2 && m_program->m_Platform->getPlatformInfo().eProductFamily != IGFX_BMG) {
+    SaveOption(vISA_PreAssignedBankBCR, false);
+  }
   if (IGC_IS_FLAG_ENABLED(ForceBCR)) {
     SaveOption(vISA_forceBCR, true);
   }

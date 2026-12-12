@@ -314,7 +314,10 @@ public:
 
   int findBundleConflictFreeRegister(int curReg, int endReg,
                                      unsigned short occupiedBundles,
-                                     BankAlign align, bool evenAlign);
+                                     BankAlign align, bool evenAlign,
+                                     unsigned exactSlots = 0,
+                                     bool strictExact = false);
+  unsigned getBankBundleSlot(unsigned reg);
 
   void findRegisterCandiateWithAlignBackward(int &i, BankAlign align,
                                              bool evenAlign);
@@ -356,7 +359,9 @@ public:
                                    int nrows, int lastRowSize, int endReg,
                                    unsigned short occupiedBundles, int instID,
                                    bool isHybridAlloc,
-                                   std::unordered_set<unsigned int> &forbidden);
+                                   std::unordered_set<unsigned int> &forbidden,
+                                   unsigned exactSlots = 0,
+                                   bool strictExact = false);
 
   void markPhyRegs(G4_Declare *topdcl);
 
@@ -435,7 +440,9 @@ public:
                          G4_SubReg_Align subalign, int &regnum, int &subregnum,
                          int endReg, int instID, bool isHybridAlloc,
                          bool forward,
-                         std::unordered_set<unsigned int> &forbidden);
+                         std::unordered_set<unsigned int> &forbidden,
+                         unsigned short occupiedBundles = 0,
+                         unsigned exactSlots = 0);
 
   bool findFreeMultipleRegsForward(int regIdx, BankAlign align, int &regnum,
                                    int nrows, int lastRowSize, int endReg,
@@ -464,7 +471,8 @@ public:
                    int &regnum, int &subregnum, int startRegNum, int endRegNum,
                    unsigned short occupiedBundles, unsigned int instID,
                    bool isHybridAlloc,
-                   std::unordered_set<unsigned int> &forbidden);
+                   std::unordered_set<unsigned int> &forbidden,
+                   unsigned exactSlots = 0, bool strictExact = false);
   int findFreeRegs(int size, BankAlign align, G4_SubReg_Align subalign,
                    int &regnum, int &subregnum, int startRegNum, int endRegNum,
                    unsigned int instID, const bool *forbidden);
