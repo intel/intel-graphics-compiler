@@ -153,7 +153,6 @@ public:
   CEncoder();
   void SetProgram(CShader *program);
   void Jump(CVariable *flag, uint label);
-  void SwitchJump(CVariable *Index, llvm::ArrayRef<uint> Labels);
   void AddLabel(uint label);
   void AddDivergentResourceLoopLabel(uint label);
   uint GetNewLabelID(const CName &name);

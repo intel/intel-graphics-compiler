@@ -394,12 +394,8 @@ static bool sinkCommonOffsetForGroup(const CommonBaseGroup &Group) {
   // Create and fill new phi node for base GEPs
   auto PhiType = NewPointers.front().first->getType();
   auto BasePhi = PHINode::Create(PhiType, 2, "", IGCLLVM::insertPosition(IGCLLVM::getFirstNonPHI(Group.Successor)));
-  // A block may branch to the successor more than once, e.g. a switch with
-  // several cases going there; the phi needs an entry for each edge.
   for (auto &NP : NewPointers)
-    for (BasicBlock *Succ : successors(NP.second))
-      if (Succ == Group.Successor)
-        BasePhi->addIncoming(NP.first, NP.second);
+    BasePhi->addIncoming(NP.first, NP.second);
 
   // Create offset GEPs
   for (auto &IT : PointersToSink) {

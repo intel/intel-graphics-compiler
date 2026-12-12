@@ -194,17 +194,9 @@ void HalfPromotion::visitPHINode(llvm::PHINode &PHI) {
       llvm::PHINode::Create(builder.getFloatTy(), PHI.getNumIncomingValues(), "", IGCLLVM::insertPosition(&PHI));
 
   for (unsigned int i = 0; i < PHI.getNumIncomingValues(); ++i) {
-    BasicBlock *IncomingBlock = PHI.getIncomingBlock(i);
-    // A block may branch here more than once, e.g. a switch with several cases
-    // going here; its entries must have the same value.
-    int Index = pNewPhi->getBasicBlockIndex(IncomingBlock);
-    if (Index >= 0) {
-      pNewPhi->addIncoming(pNewPhi->getIncomingValue(Index), IncomingBlock);
-      continue;
-    }
-    builder.SetInsertPoint(IncomingBlock->getTerminator());
+    builder.SetInsertPoint(PHI.getIncomingBlock(i)->getTerminator());
     Value *phiFloatValue = builder.CreateFPExt(PHI.getIncomingValue(i), builder.getFloatTy());
-    pNewPhi->addIncoming(phiFloatValue, IncomingBlock);
+    pNewPhi->addIncoming(phiFloatValue, PHI.getIncomingBlock(i));
   }
 
   builder.SetInsertPoint(IGCLLVM::getFirstNonPHI(PHI.getParent()));

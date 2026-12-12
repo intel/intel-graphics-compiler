@@ -12,7 +12,6 @@ SPDX-License-Identifier: MIT
 #include "GenISAIntrinsics/GenIntrinsicInst.h"
 #include "Compiler/CodeGenPublic.h"
 #include "Compiler/CISACodeGen/ShaderCodeGen.hpp"
-#include "Compiler/CISACodeGen/SwitchJumpTable.hpp"
 #include "common/igc_llvm_option_defaults.hpp"
 
 #include "common/LLVMWarningsPush.hpp"
@@ -878,11 +877,6 @@ llvm::InstructionCost GenIntrinsicsTTIImpl::internalCalculateCost(const User *U,
         return TTI::TCC_Free;
     }
   }
-
-  // Count a switch kept until code generation like the compare tree it may
-  // become: one per case and one for the default.
-  if (auto *SI = dyn_cast<SwitchInst>(U); SI && shouldPropagateSwitches(*ctx))
-    return TTI::TCC_Basic * (SI->getNumCases() + 1);
 
   const Function *F = dyn_cast<Function>(U);
   if (F != nullptr) {

@@ -337,8 +337,6 @@ void initializeAllIGCPasses(llvm::PassRegistry &Registry) {
   IGC::initializeIndirectCallOptimizationPass(Registry);
   initializeCoalescingEnginePass(Registry);
   initializeVariableReuseAnalysisPass(Registry);
-  initializeLowerSwitchExceptJumpTableCandidatesLPMPass(Registry);
-  initializeLowerSwitchExceptJumpTablesPass(Registry);
   initializePreprocessSPVIRLPMPass(Registry);
   initializeConvertUserSemanticDecoratorOnFunctionsLPMPass(Registry);
   initializeConvertSPIRVExecutionModesLPMPass(Registry);

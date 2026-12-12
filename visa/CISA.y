@@ -2645,9 +2645,8 @@ BranchInstruction: Predicate BRANCH_OP ExecSize IdentOrStringLit
     }
     | SWITCHJMP_OP ExecSize VecSrcOperand_G_I_IMM LPAREN SwitchLabels RPAREN
     {
-        const bool success = pBuilder->CISA_create_switch_instruction($1, $2.exec_size, $3.cisa_gen_opnd, switchLabels, CISAlineno);
+        pBuilder->CISA_create_switch_instruction($1, $2.exec_size, $3.cisa_gen_opnd, switchLabels, CISAlineno);
         switchLabels.clear();
-        ABORT_ON_FAIL(success);
     }
     //  1          2         3     4       5       6
     | Predicate  FCALL   ExecSize IDENT  DEC_LIT DEC_LIT

@@ -7,7 +7,6 @@ SPDX-License-Identifier: MIT
 ============================= end_copyright_notice ===========================*/
 
 #include "common/LLVMWarningsPush.hpp"
-#include "llvm/ADT/SetVector.h"
 #include "common/LLVMWarningsPop.hpp"
 #include "llvmWrapper/IR/DerivedTypes.h"
 #include "llvmWrapper/IR/IRBuilder.h"
@@ -288,10 +287,8 @@ inline void ReplaceUseWith(Value *user, Value *oldOp, Type *newOpTy, Value *newO
     if (isa<Instruction>(newInst) && isa<Instruction>(user)) {
       cast<Instruction>(newInst)->copyMetadata(*(cast<Instruction>(user)));
     }
-    // Take the users first: a phi may use the value in several entries, e.g.
-    // from a switch, and the first call replaces all of them.
-    SmallSetVector<User *, 8> users(user->user_begin(), user->user_end());
-    for (User *user1 : users) {
+    for (auto uit = user->user_begin(), eit = user->user_end(); uit != eit;) {
+      Value *user1 = *uit++;
       ReplaceUseWith(user1, user, newInstElTy, newInst, used, mapping);
     }
     cast<Instruction>(user)->eraseFromParent();
