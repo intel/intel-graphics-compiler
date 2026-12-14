@@ -86,6 +86,7 @@ SPDX-License-Identifier: MIT
 #include "Compiler/CISACodeGen/EvaluateFreeze.hpp"
 #include "Compiler/CISACodeGen/BdpasScaleCoalescing.hpp"
 #include "Compiler/CISACodeGen/DpasScan.hpp"
+#include "Compiler/CISACodeGen/SwitchJumpTable.hpp"
 #include "Compiler/CISACodeGen/FPRoundingModeCoalescing.hpp"
 #include "Compiler/CISACodeGen/SimpleAluVectorizer.hpp"
 
@@ -342,6 +343,12 @@ void AddAnalysisPasses(CodeGenContext &ctx, IGCPassManager &mpm) {
   // WIAnalysis also requires BreakCriticalEdge because it assumes that
   // potential phi-moves will be placed at those blocks
   mpm.add(llvm::createBreakCriticalEdgesPass());
+  if (shouldPropagateSwitches(ctx)) {
+    // Lower the switches that do not become jump tables. This adds critical
+    // edges.
+    mpm.add(createLowerSwitchExceptJumpTablesPass());
+    mpm.add(llvm::createBreakCriticalEdgesPass());
+  }
 
 
 
@@ -970,8 +977,12 @@ void AddLegalizationPasses(CodeGenContext &ctx, IGCPassManager &mpm, PSSignature
     mpm.add(createDeadCodeEliminationPass());
     mpm.add(createCFGSimplificationPass());
   }
-  // Since we don't support switch statements, switch lowering is needed after the last CFG simplication
-  mpm.add(llvm::createLowerSwitchPass());
+  // Later passes do not expect switches, so lower them after the last CFG simplification.
+  if (shouldPropagateSwitches(ctx)) {
+    mpm.add(createLowerSwitchExceptJumpTableCandidatesPass(/*EstimateIfUniform=*/false));
+  } else {
+    mpm.add(llvm::createLowerSwitchPass());
+  }
   // This is the last switch lowering with no CFG simplification after it, so drop
   // any blocks left unreachable from the entry before they reach codegen.
   mpm.add(llvm::createUnreachableBlockEliminationPass());
@@ -1946,7 +1957,11 @@ void OptimizeIR(CodeGenContext *const pContext) {
         mpm.add(createFlattenSmallSwitchPass());
       }
       // some optimization can create switch statement we don't support
-      mpm.add(llvm::createLowerSwitchPass());
+      if (shouldPropagateSwitches(*pContext)) {
+        mpm.add(createLowerSwitchExceptJumpTableCandidatesPass(/*EstimateIfUniform=*/false));
+      } else {
+        mpm.add(llvm::createLowerSwitchPass());
+      }
 
       // RT shaders have many short equality branches (dispatch patterns)
       // where live range extension costs outweigh scalarization benefits at SIMD8,

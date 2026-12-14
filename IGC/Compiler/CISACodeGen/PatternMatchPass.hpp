@@ -164,6 +164,7 @@ public:
   void visitExtractValueInst(llvm::ExtractValueInst &I);
   void visitCondBrInst(IGCLLVM::CondBrInst &I);
   void visitUncondBrInst(IGCLLVM::UncondBrInst &I);
+  void visitSwitchInst(llvm::SwitchInst &I);
 
 public:
   void CodeGenBlock(llvm::BasicBlock *bb);

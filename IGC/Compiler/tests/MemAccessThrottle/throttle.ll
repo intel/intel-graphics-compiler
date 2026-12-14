@@ -193,6 +193,38 @@ done:
   ret void
 }
 
+; The same guard as a switch on the local id.
+define spir_kernel void @switch_guarded(ptr addrspace(1) %in1, ptr addrspace(1) %in2, ptr addrspace(1) %out1,
+                                        ptr addrspace(1) %out2, i32 %n, <8 x i32> %r0, i16 %localIdX) {
+; CHECK-LABEL: @switch_guarded(
+; CHECK:       body:
+; CHECK-NOT:     call void @llvm.genx.GenISA.threadgroupbarrier
+; CHECK:         store <4 x float> {{.*}}, ptr addrspace(1) %out2
+; CHECK-NEXT:    br label %done
+; CHECK:       done:
+; CHECK-NEXT:    br i1 {{.*}}, label %[[T:.*]], label %[[C:.*]]
+; CHECK:       [[T]]:
+; CHECK-NEXT:    call void @llvm.genx.GenISA.eu.thread.pause(i32 32)
+; CHECK:       [[C]]:
+; CHECK-NEXT:    call void @llvm.genx.GenISA.threadgroupbarrier()
+entry:
+  %lid = zext i16 %localIdX to i32
+  switch i32 %lid, label %done [
+    i32 0, label %body
+    i32 1, label %body
+  ]
+body:
+  %a = load <4 x float>, ptr addrspace(1) %in1, align 16
+  %b = load <4 x float>, ptr addrspace(1) %in2, align 16
+  %sum = fadd <4 x float> %a, %b
+  store <4 x float> %sum, ptr addrspace(1) %out1, align 16
+  %rl = load <4 x float>, ptr addrspace(1) %out1, align 16
+  store <4 x float> %rl, ptr addrspace(1) %out2, align 16
+  br label %done
+done:
+  ret void
+}
+
 ; A thread-varying trip count leaves no safe point inside the loop.
 define spir_kernel void @nonuniform_loop(ptr addrspace(1) %in1, ptr addrspace(1) %in2, ptr addrspace(1) %out1,
                                          ptr addrspace(1) %out2, <8 x i32> %r0, i16 %localIdX) {
@@ -261,7 +293,7 @@ done:
   ret void
 }
 
-!igc.functions = !{!0, !3, !4, !5, !6, !7, !8, !9, !40, !51}
+!igc.functions = !{!0, !3, !4, !5, !6, !7, !8, !9, !40, !51, !56}
 !IGCMetadata = !{!20}
 
 !0 = !{ptr @reduce_and_broadcast, !1}
@@ -276,6 +308,7 @@ done:
 !9 = !{ptr @bounds_guarded, !1}
 !40 = !{ptr @nonuniform_loop, !1}
 !51 = !{ptr @two_branches, !1}
+!56 = !{ptr @switch_guarded, !1}
 
 !10 = !{!"argId", i32 0}
 !11 = !{!"implicitArgInfoListVec[0]", !10}
@@ -286,7 +319,7 @@ done:
 !43 = !{!"implicitArgInfoList", !11, !42}
 
 !20 = !{!"ModuleMD", !21}
-!21 = !{!"FuncMD", !22, !23, !24, !25, !26, !27, !28, !29, !30, !31, !32, !33, !34, !35, !36, !37, !38, !39, !54, !55}
+!21 = !{!"FuncMD", !22, !23, !24, !25, !26, !27, !28, !29, !30, !31, !32, !33, !34, !35, !36, !37, !38, !39, !54, !55, !57, !58}
 !22 = !{!"FuncMDMap[0]", ptr @reduce_and_broadcast}
 !23 = !{!"FuncMDValue[0]", !12}
 !24 = !{!"FuncMDMap[1]", ptr @no_reload}
@@ -307,3 +340,5 @@ done:
 !39 = !{!"FuncMDValue[8]", !43}
 !54 = !{!"FuncMDMap[9]", ptr @two_branches}
 !55 = !{!"FuncMDValue[9]", !43}
+!57 = !{!"FuncMDMap[10]", ptr @switch_guarded}
+!58 = !{!"FuncMDValue[10]", !43}

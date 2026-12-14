@@ -58,10 +58,10 @@ SPDX-License-Identifier: MIT
     - 0b1110:  M7_NM
     - 0b1111:  M8_NM
 
-- **Num_labels(ub):** Number of labels in the table. Must be in the range [1..32]
+- **Num_labels(ub):** Number of labels in the table. Must be in the range [1..255]
 
 
-- **Index(scalar):** Index of the label in the table to jump to. It must have unsigned integer type, and its value must be in the range of [0..<num_labels>-1]. Must have type UB
+- **Index(scalar):** Index of the label in the table to jump to. It must have unsigned integer type, and its value must be in the range of [0..<num_labels>-1].
 
 
 - **Label0(uw):** The 0th label in the jump table, represented by the label variable's id. It must be a block label

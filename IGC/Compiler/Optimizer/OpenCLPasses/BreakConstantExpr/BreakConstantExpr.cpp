@@ -138,8 +138,11 @@ bool BreakConstantExpr::run(Function &F) {
 void BreakConstantExpr::replaceConstantWith(llvm::Constant *exprOrVec, llvm::Instruction *newInst, int operandIndex,
                                             llvm::Instruction *user) {
   if (PHINode *phi = dyn_cast<PHINode>(user)) {
-    IGCLLVM::insertBefore(newInst, phi->getIncomingBlock(operandIndex)->getTerminator());
-    user->setOperand(operandIndex, newInst);
+    BasicBlock *IncomingBlock = phi->getIncomingBlock(operandIndex);
+    IGCLLVM::insertBefore(newInst, IncomingBlock->getTerminator());
+    // A block may branch to the phi more than once, e.g. a switch with several
+    // cases going there; all its entries must get the same value.
+    phi->setIncomingValueForBlock(IncomingBlock, newInst);
   } else if (dyn_cast<DbgInfoIntrinsic>(user)) {
     IGCLLVM::insertBefore(newInst, user);
     // For debug info intrinsic, the operand is a metadata that

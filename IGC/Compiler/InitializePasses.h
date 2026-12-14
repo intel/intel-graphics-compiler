@@ -279,6 +279,8 @@ void initializeRegisterPressureEstimatePass(llvm::PassRegistry &);
 void initializeLivenessAnalysisPass(llvm::PassRegistry &);
 void initializeRegisterEstimatorPass(llvm::PassRegistry &);
 void initializeVariableReuseAnalysisPass(llvm::PassRegistry &);
+void initializeLowerSwitchExceptJumpTableCandidatesLPMPass(llvm::PassRegistry &);
+void initializeLowerSwitchExceptJumpTablesPass(llvm::PassRegistry &);
 void initializeResourceLoopAnalysisPass(llvm::PassRegistry &);
 void initializeResourceLoopDecodeSinkPass(llvm::PassRegistry &);
 void initializeResourceLoopSamplerSelectPass(llvm::PassRegistry &);

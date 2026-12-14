@@ -349,6 +349,29 @@ bb2:
   ret void
 }
 
+; Two cases of a switch go to the phi's block: one fpext for both entries.
+; CHECK: define void @test_phi_switch
+; CHECK: entry:
+; CHECK-NEXT: [[F_S1:%[0-9A-z]*]] = fpext half %s1 to float
+; CHECK: bb2:
+; CHECK-NEXT: [[F_RES:%[0-9A-z]*]] = phi float [ [[F_S1]], %entry ], [ [[F_S1]], %entry ], [ {{%[0-9A-z]*}}, %bb1 ]
+
+define void @test_phi_switch(i32 %sel, half %s1, half %s2) {
+entry:
+  switch i32 %sel, label %bb1 [
+    i32 0, label %bb2
+    i32 1, label %bb2
+  ]
+
+bb1:
+  br label %bb2
+
+bb2:
+  %0 = phi half [ %s1, %entry ], [ %s1, %entry ], [ %s2, %bb1 ]
+  call void @use_half(half %0)
+  ret void
+}
+
 declare void @use_half(half)
 declare void @use_i32(i32)
 declare void @use_i1(i1)

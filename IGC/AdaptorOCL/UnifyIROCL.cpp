@@ -57,6 +57,7 @@ SPDX-License-Identifier: MIT
 #include "Compiler/Optimizer/OpenCLPasses/GenericAddressResolution/LowerGPCallArg.h"
 #include "Compiler/CISACodeGen/ResolvePredefinedConstant.h"
 #include "Compiler/CISACodeGen/SimplifyConstant.h"
+#include "Compiler/CISACodeGen/SwitchJumpTable.hpp"
 #include "Compiler/CISACodeGen/FoldKnownWorkGroupSizes.h"
 #include "Compiler/CISACodeGen/OpenCLKernelCodeGen.hpp"
 
@@ -708,7 +709,11 @@ static void CommonOCLBasedPasses(OpenCLProgramContext *pContext) {
     IGC_ADD_PASS(npm, lpm, PredefinedConstantResolvingNPM(), createResolvePredefinedConstantPass());
   }
 
-  IGC_ADD_PASS(npm, lpm, LowerSwitchPass(), createLowerSwitchPass());
+  if (shouldPropagateSwitches(*pContext)) {
+    IGC_ADD_PASS(npm, lpm, LowerSwitchExceptJumpTableCandidatesNPM(), createLowerSwitchExceptJumpTableCandidatesPass());
+  } else {
+    IGC_ADD_PASS(npm, lpm, LowerSwitchPass(), createLowerSwitchPass());
+  }
   IGC_ADD_PASS(npm, lpm, TypeLegalizerNPM(), createTypeLegalizerPass());
 
   IGC_ADD_PASS(npm, lpm, CatchAllLineNumberNPM(), new CatchAllLineNumberLPM());

@@ -1960,7 +1960,7 @@ VISA_INST_Desc CISA_INST_table[ISA_NUM_OPCODE] = {
             {OPND_IMM, ISA_TYPE_UB, 0},
             {OPND_VECTOR_SRC_G_I_IMM_AO, ISA_TYPE_F, SCALAR_REGION},
             {OPND_LABEL, ISA_TYPE_UW,
-             LABEL_BLOCK_C}, /// actual number of labels can be [1, 32]
+             LABEL_BLOCK_C}, /// actual number of labels can be [1, 255]
         },
 
     },

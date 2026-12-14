@@ -1086,11 +1086,19 @@ void Legalization::visitPHINode(PHINode &phi) {
     PHINode *NewPhi = PHINode::Create(ByteVecTy, phi.getNumIncomingValues(), "", IGCLLVM::insertPosition(&phi));
     NewPhi->setDebugLoc(phi.getDebugLoc());
     for (unsigned i = 0; i < phi.getNumIncomingValues(); ++i) {
-      m_builder->SetInsertPoint(phi.getIncomingBlock(i)->getTerminator());
+      BasicBlock *Pred = phi.getIncomingBlock(i);
+      // A block may branch here more than once, e.g. a switch with several
+      // cases going here; its entries must have the same value.
+      int Index = NewPhi->getBasicBlockIndex(Pred);
+      if (Index >= 0) {
+        NewPhi->addIncoming(NewPhi->getIncomingValue(Index), Pred);
+        continue;
+      }
+      m_builder->SetInsertPoint(Pred->getTerminator());
       Value *In = m_builder->CreateBitCast(phi.getIncomingValue(i), ByteVecTy);
       if (auto *BC = dyn_cast<BitCastInst>(In))
         m_boolVectorPhiIncomings.push_back(BC);
-      NewPhi->addIncoming(In, phi.getIncomingBlock(i));
+      NewPhi->addIncoming(In, Pred);
     }
     m_builder->SetInsertPoint(IGCLLVM::getFirstNonPHI(phi.getParent()));
     phi.replaceAllUsesWith(m_builder->CreateBitCast(NewPhi, phi.getType()));

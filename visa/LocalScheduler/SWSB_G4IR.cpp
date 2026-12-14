@@ -5198,6 +5198,13 @@ void SWSB::insertTokenSync() {
         INST_LIST_RITER inst_rit(bb->rbegin());
         int node_index = BBVector[bb->getId()]->last_node;
 
+        // A switchjmp BB ends with a jmpi table that can be entered at any
+        // entry, so sync before the indirect jmpi, not inside the table.
+        while (kernel.fg.isIndirectJmpTarget(*inst_rit) &&
+               std::next(inst_rit) != bb->rend()) {
+          inst_rit++;
+          node_index--;
+        }
         G4_INST *inst = *inst_rit;
         if (inst->isFlowControl()) {
           inst_rit++;

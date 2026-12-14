@@ -52,4 +52,43 @@ bb4:                                              ; preds = %bb3
   ret void
 }
 
+; Two cases of a switch go to the phi's block: one value for both entries.
+define i32 @test_i24_switch(i32 %sel, i24 %a, i24 %b) {
+; CHECK-LABEL: define i32 @test_i24_switch
+; CHECK: [[A:%.*]] = zext i24 %a to i32
+; CHECK: = phi i32 [ [[A]], %bb ], [ [[A]], %bb ], [ {{%.*}}, %bb1 ]
+bb:
+  switch i32 %sel, label %bb1 [
+    i32 0, label %bb2
+    i32 1, label %bb2
+  ]
+
+bb1:
+  br label %bb2
+
+bb2:
+  %tmp = phi i24 [ %a, %bb ], [ %a, %bb ], [ %b, %bb1 ]
+  %res = zext i24 %tmp to i32
+  ret i32 %res
+}
+
+define void @test_2xi80_switch(i32 %sel, <2 x i80> %a, ptr %p) {
+; CHECK-LABEL: define void @test_2xi80_switch
+; CHECK: [[A:%.*]] = bitcast <2 x i80> %a to <5 x i32>
+; CHECK: = phi <5 x i32> [ [[A]], %bb ], [ [[A]], %bb ], [ zeroinitializer, %bb1 ]
+bb:
+  switch i32 %sel, label %bb1 [
+    i32 0, label %bb2
+    i32 1, label %bb2
+  ]
+
+bb1:
+  br label %bb2
+
+bb2:
+  %tmp = phi <2 x i80> [ %a, %bb ], [ %a, %bb ], [ zeroinitializer, %bb1 ]
+  store <2 x i80> %tmp, ptr %p
+  ret void
+}
+
 !igc.functions = !{}

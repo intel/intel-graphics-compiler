@@ -712,7 +712,7 @@ public:
 
   /// AppendVISACFSwitchJmpInst -- append a switch jump instruction to this
   /// kernel switchjmp (NoMask, 1) index (label0, label1, ... labelN-1)
-  /// labelCount must be in [1,32]
+  /// labelCount must be in [1,255]
   VISA_BUILDER_API virtual int
   AppendVISACFSwitchJMPInst(VISA_VectorOpnd *index, unsigned char labelCount,
                             VISA_LabelOpnd **labels) = 0;

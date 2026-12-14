@@ -311,16 +311,10 @@ bool BlockMemOpAddrScalarizationPass::scalarizeAddrArithmForBlockRdWr(GenIntrins
       continue;
     Scalarized = true;
 
-    for (auto Root : Item.second) {
-      size_t ArgNum = 0;
-      for (auto Op = Root->op_begin(), E = Root->op_end(); Op != E; Op++) {
-        if (dyn_cast<Instruction>(Op) == InstForBrd) {
-          Root->setOperand(ArgNum, BroadcastInstr);
-          break;
-        }
-        ArgNum++;
-      }
-    }
+    // Replace all uses: a phi may use the value in several entries for the
+    // same block, e.g. from a switch.
+    for (auto Root : Item.second)
+      Root->replaceUsesOfWith(InstForBrd, BroadcastInstr);
   }
 
   return Scalarized;

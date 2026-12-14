@@ -1178,6 +1178,8 @@ void CodeGenPatternMatch::visitCondBrInst(IGCLLVM::CondBrInst &I) { MatchBranch(
 
 void CodeGenPatternMatch::visitUncondBrInst(IGCLLVM::UncondBrInst &I) { MatchBranch(I); }
 
+void CodeGenPatternMatch::visitSwitchInst(llvm::SwitchInst &I) { MatchBranch(I); }
+
 void CodeGenPatternMatch::visitCallInst(CallInst &I) {
   [[maybe_unused]] bool match = false;
   using namespace GenISAIntrinsic;
@@ -4875,6 +4877,8 @@ bool CodeGenPatternMatch::MatchBranch(llvm::Instruction &I) {
     virtual void Emit(EmitPass *pass, const DstModifier &modifier) {
       if (IGCLLVM::CondBrInst *condBr = dyn_cast<IGCLLVM::CondBrInst>(inst)) {
         pass->emitCondBrInst(condBr, cond, predMode);
+      } else if (SwitchInst *switchInst = dyn_cast<SwitchInst>(inst)) {
+        pass->emitSwitch(switchInst, cond);
       } else {
         pass->emitUncondBrInst(cast<IGCLLVM::UncondBrInst>(inst));
       }
@@ -4885,6 +4889,8 @@ bool CodeGenPatternMatch::MatchBranch(llvm::Instruction &I) {
 
   if (auto CBI = dyn_cast<IGCLLVM::CondBrInst>(&I)) {
     pattern->cond = GetSource(CBI->getCondition(), false, false, IsSourceOfSample(&I));
+  } else if (auto SI = dyn_cast<SwitchInst>(&I)) {
+    pattern->cond = GetSource(SI->getCondition(), false, false, IsSourceOfSample(&I));
   }
   AddPattern(pattern);
   return true;

@@ -211,12 +211,20 @@ void PeepholeTypeLegalizer::legalizePhiInstruction(Instruction &I) {
     PHINode *newPhi = m_builder->CreatePHI(newVecType, oldPhi->getNumIncomingValues());
     for (unsigned i = 0; i < oldPhi->getNumIncomingValues(); i++) {
       Value *incomingValue = oldPhi->getIncomingValue(i);
+      BasicBlock *IncomingBlock = oldPhi->getIncomingBlock(i);
+      // A block may branch here more than once, e.g. a switch with several
+      // cases going here; its entries must have the same value.
+      int Index = newPhi->getBasicBlockIndex(IncomingBlock);
+      if (Index >= 0) {
+        newPhi->addIncoming(newPhi->getIncomingValue(Index), IncomingBlock);
+        continue;
+      }
 
-      m_builder->SetInsertPoint(oldPhi->getIncomingBlock(i)->getTerminator());
+      m_builder->SetInsertPoint(IncomingBlock->getTerminator());
       Value *newOrigValue = m_builder->CreateBitCast(incomingValue, newOrigIntType);
       Value *newLargeIntValue = m_builder->CreateZExt(newOrigValue, newLargeIntType);
       Value *newVecValue = m_builder->CreateBitCast(newLargeIntValue, newVecType);
-      newPhi->addIncoming(newVecValue, oldPhi->getIncomingBlock(i));
+      newPhi->addIncoming(newVecValue, IncomingBlock);
     }
     // Cast back to original type
     m_builder->SetInsertPoint(IGCLLVM::getFirstNonPHI(newPhi->getParent()));
@@ -229,9 +237,15 @@ void PeepholeTypeLegalizer::legalizePhiInstruction(Instruction &I) {
     PHINode *newPhi = m_builder->CreatePHI(newType, oldPhi->getNumIncomingValues());
     for (unsigned i = 0; i < oldPhi->getNumIncomingValues(); i++) {
       Value *incomingValue = oldPhi->getIncomingValue(i);
-      m_builder->SetInsertPoint(oldPhi->getIncomingBlock(i)->getTerminator());
+      BasicBlock *IncomingBlock = oldPhi->getIncomingBlock(i);
+      int Index = newPhi->getBasicBlockIndex(IncomingBlock);
+      if (Index >= 0) {
+        newPhi->addIncoming(newPhi->getIncomingValue(Index), IncomingBlock);
+        continue;
+      }
+      m_builder->SetInsertPoint(IncomingBlock->getTerminator());
       Value *newValue = m_builder->CreateZExt(incomingValue, newType);
-      newPhi->addIncoming(newValue, oldPhi->getIncomingBlock(i));
+      newPhi->addIncoming(newValue, IncomingBlock);
     }
     // Cast back to original type
     m_builder->SetInsertPoint(IGCLLVM::getFirstNonPHI(newPhi->getParent()));

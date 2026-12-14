@@ -1077,6 +1077,13 @@ public:
     return IGC_IS_FLAG_ENABLED(EnableCallWA) && hasFusedEU() && (getWATable().Wa_14016243945 == false);
   }
 
+  // switchjmp is used on XeHPC and later, as in VC (vISA rejects it with fused
+  // EUs), and only when scalar jumps (jmpi) are enabled.
+  bool supportsSwitchJump() const {
+    return isCoreChildOf(IGFX_XE_HPC_CORE) && IGC_IS_FLAG_ENABLED(EnableVISAJmpi) &&
+           IGC_IS_FLAG_DISABLED(ForceNoMaskWA);
+  }
+
   bool hasPartialEmuI64Enabled() const { return hasPartialInt64Support() && IGC_IS_FLAG_ENABLED(EnablePartialEmuI64); }
 
 
