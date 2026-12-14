@@ -1,6 +1,6 @@
 ;=========================== begin_copyright_notice ============================
 ;
-; Copyright (C) 2023-2025 Intel Corporation
+; Copyright (C) 2023-2026 Intel Corporation
 ;
 ; SPDX-License-Identifier: MIT
 ;
@@ -28,6 +28,9 @@ declare i32 @llvm.genx.wrregioni.i32.i32.i16.i1(i32, i32, i32, i32, i32, i16, i3
 
 declare <16 x i1> @llvm.genx.wrpredpredregion.v16i1.v16i1(<16 x i1>, <16 x i1>, i32, <16 x i1>)
 
+declare <2 x i1> @llvm.genx.rdpredregion.v2i1.v32i1(<32 x i1>, i32)
+declare <6 x i1> @llvm.genx.rdpredregion.v6i1.v32i1(<32 x i1>, i32)
+declare <8 x i1> @llvm.genx.rdpredregion.v8i1.v32i1(<32 x i1>, i32)
 declare <16 x i1> @llvm.genx.rdpredregion.v16i1.v32i1(<32 x i1>, i32)
 declare <32 x i1> @llvm.genx.rdpredregion.v32i1.v32i1(<32 x i1>, i32)
 declare <32 x i1> @llvm.genx.wrpredregion.v32i1.v16i1(<32 x i1>, <16 x i1>, i32)
@@ -36,7 +39,12 @@ declare <32 x i1> @llvm.genx.wrpredregion.v32i1.v32i1(<32 x i1>, <32 x i1>, i32)
 declare <16 x i32> @llvm.genx.wrconstregion.v16i32.v1i32.i16.i1(<16 x i32>, <1 x i32>, i32, i32, i32, i16, i32, i1)
 
 ; Function Attrs: noinline nounwind
+; CHECK-NOT: warning: {{.+}} %chk_rdpredregion_small_ok
+; CHECK-NOT: warning: {{.+}} %chk_rdpredregion_64bit_ok
 define dllexport spir_kernel void @regioning() {
+  %chk_rdpredregion_small_ok = call <2 x i1> @llvm.genx.rdpredregion.v2i1.v32i1(<32 x i1> undef, i32 2)
+  %chk_rdpredregion_64bit_ok = call <8 x i1> @llvm.genx.rdpredregion.v8i1.v32i1(<32 x i1> undef, i32 4)
+  %sel_64bit_ok = select <8 x i1> %chk_rdpredregion_64bit_ok, <8 x i64> undef, <8 x i64> zeroinitializer
   %non_const_i32 = add i32 42, 0
   %non_const_i16 = add i16 42, 0
   %non_const_v1i32 = insertelement <1 x i32> undef, i32 42, i32 0
@@ -48,11 +56,18 @@ define dllexport spir_kernel void @regioning() {
   %chk_rdpredregion_off_const = call <16 x i1> @llvm.genx.rdpredregion.v16i1.v32i1(<32 x i1> undef, i32 %non_const_i32);
 ; CHECK: warning: {{.+}} %chk_rdpredregion_off_const {{.+}} offset in elements must be a constant integer
 
-  %chk_rdpredregion_off = call <16 x i1> @llvm.genx.rdpredregion.v16i1.v32i1(<32 x i1> undef, i32 17);
-; CHECK: warning: {{.+}} %chk_rdpredregion_off {{.+}} offset in elements must be multiple of the number of elements of returned vector
+  %chk_rdpredregion_off = call <16 x i1> @llvm.genx.rdpredregion.v16i1.v32i1(<32 x i1> undef, i32 4);
+; CHECK: warning: {{.+}} %chk_rdpredregion_off {{.+}} offset in elements must be a multiple of the returned vector size, capped at 8
 
-  %chk_rdpredregion_num_ret = call <32 x i1> @llvm.genx.rdpredregion.v32i1.v32i1(<32 x i1> undef, i32 16);
-; CHECK: warning: {{.+}} %chk_rdpredregion_num_ret {{.+}} returned vector must be 4, 8 or 16
+  %chk_rdpredregion_bounds = call <32 x i1> @llvm.genx.rdpredregion.v32i1.v32i1(<32 x i1> undef, i32 16);
+; CHECK: warning: {{.+}} %chk_rdpredregion_bounds {{.+}} returned vector must be within the source predicate
+
+  %chk_rdpredregion_num_ret = call <6 x i1> @llvm.genx.rdpredregion.v6i1.v32i1(<32 x i1> undef, i32 0);
+; CHECK: warning: {{.+}} %chk_rdpredregion_num_ret {{.+}} returned vector size must be a power of 2
+
+  %chk_rdpredregion_64bit_off = call <16 x i1> @llvm.genx.rdpredregion.v16i1.v32i1(<32 x i1> undef, i32 2);
+  %sel_64bit_off = select <16 x i1> %chk_rdpredregion_64bit_off, <16 x i64> undef, <16 x i64> zeroinitializer
+; CHECK: warning: {{.+}} %chk_rdpredregion_64bit_off {{.+}} offset in elements must be a multiple of the returned vector size, capped at 8 (4 for 64-bit users)
 
   %chk_wrpredregion_off = call <32 x i1> @llvm.genx.wrpredregion.v32i1.v16i1(<32 x i1> undef, <16 x i1> undef, i32 17)
 ; CHECK: warning: {{.+}} %chk_wrpredregion_off {{.+}} offset in elements must be multiple of the number of elements of subvector to write

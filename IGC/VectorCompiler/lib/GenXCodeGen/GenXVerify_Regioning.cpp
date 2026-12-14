@@ -1,6 +1,6 @@
 /*========================== begin_copyright_notice ============================
 
-Copyright (C) 2023 Intel Corporation
+Copyright (C) 2023-2026 Intel Corporation
 
 SPDX-License-Identifier: MIT
 
@@ -64,8 +64,29 @@ void GenXVerify::verifyRegioning(const CallInst &CI,
         CI.getCalledFunction()->getReturnType());
     if (!ensure(RetVT, "return type must be a vector", CI))
       return;
-    ensureNumEls4_8_16_and_offsetIsAMultipleOf(RetVT->getNumElements(),
-                                               "returned vector", 1);
+    if (Stage < GenXVerifyStage::PostGenXLegalization)
+      return;
+    // Same rule as GenXBaling asserts for rdpredregion baled into its user.
+    const unsigned NumElts = RetVT->getNumElements();
+    if (!ensure(isPowerOf2_32(NumElts),
+                "returned vector size must be a power of 2", CI))
+      return;
+    const auto *Offset = dyn_cast<ConstantInt>(CI.getOperand(1));
+    if (!ensure(Offset, "offset in elements must be a constant integer", CI))
+      return;
+    const auto *SrcVT =
+        dyn_cast<IGCLLVM::FixedVectorType>(CI.getOperand(0)->getType());
+    ensure(SrcVT && Offset->getZExtValue() + NumElts <= SrcVT->getNumElements(),
+           "returned vector must be within the source predicate", CI);
+    const bool Only64BitUsers =
+        !CI.use_empty() && llvm::all_of(CI.users(), [](const User *U) {
+          return U->getType()->getScalarSizeInBits() == 64;
+        });
+    const unsigned OffsetAlign = std::min(NumElts, Only64BitUsers ? 4u : 8u);
+    ensure(Offset->getZExtValue() % OffsetAlign == 0,
+           "offset in elements must be a multiple of the returned vector "
+           "size, capped at 8 (4 for 64-bit users)",
+           CI);
   }
     return;
   case GenXIntrinsic::genx_wrpredpredregion: {
