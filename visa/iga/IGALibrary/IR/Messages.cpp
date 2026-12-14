@@ -523,11 +523,13 @@ DecodeResult iga::tryDecode(Platform platform, SFID sfid, ExecSize execSize,
 
 DecodeResult iga::tryDecode(Platform p, SFID sfid, ExecSize execSize,
                             int src0Len, int src1Len, RegRef id0, RegRef id1,
-                            uint64_t desc, DecodedDescFields *fields) {
+                            uint64_t desc, DecodedDescFields *fields
+                            ) {
   DecodeResult dr;
 
   if (isLSC(p, sfid)) {
-    DecodeMessageLscE64(p, sfid, execSize, src0Len, src1Len, desc, id0, id1, dr);
+    DecodeMessageLscE64(p, sfid, execSize, src0Len, src1Len, desc, id0, id1, dr
+                        );
   } else if (sfid == SFID::SMPL) {
     DecodeMessageSamplerE64(p, sfid, execSize, src0Len, src1Len, desc, id0, id1, dr);
   } else {

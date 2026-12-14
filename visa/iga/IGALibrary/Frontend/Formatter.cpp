@@ -949,7 +949,8 @@ private:
         EmitSendgDescriptorInfoXe3p(
             platform(), i.getSendFc(), i.getExecSize(), dstNonNull,
             i.getSrc0Length(), i.getSrc1Length(), i.getSendgIndDesc0Reg(),
-            i.getSendgIndDesc1Reg(), i.getSendgDesc(), ss);
+            i.getSendgIndDesc1Reg(), i.getSendgDesc(), ss
+            );
       } else if (opts.printLdSt) {
         if (ss.tellp() != 0) {
           semiColon.insert();

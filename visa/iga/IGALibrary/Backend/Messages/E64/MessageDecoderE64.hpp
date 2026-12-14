@@ -232,7 +232,8 @@ struct MessageDecoderE64 {
 // MessageDecoderLscE64.cpp
 void DecodeMessageLscE64(Platform _platform, SFID _sfid, ExecSize _execSize,
                          int src0Len, int src1Len, uint64_t _desc, RegRef id0,
-                         RegRef id1, DecodeResult &_result);
+                         RegRef id1, DecodeResult &_result
+                         );
 // MessageDecoderSamplerE64.cpp
 void DecodeMessageSamplerE64(Platform _platform, SFID _sfid, ExecSize _execSize,
                              int src0Len, int src1Len, uint64_t _desc,

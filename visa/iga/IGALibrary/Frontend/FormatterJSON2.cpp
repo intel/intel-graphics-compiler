@@ -433,7 +433,8 @@ public:
       di = tryDecode(platform(), sfid, i.getExecSize(),
                      i.getSrc0Length(), i.getSrc1Length(),
                      i.getSendgIndDesc0Reg(), i.getSendgIndDesc1Reg(),
-                     i.getSendgDesc(), nullptr);
+                     i.getSendgDesc(), nullptr
+                     );
     }
     if (!di) {
       // if message decode failed fallback to the canonical send syntax

@@ -179,10 +179,12 @@ void iga::EmitSendDescriptorInfo(Platform p, SFID sfid, ExecSize execSize,
 void iga::EmitSendgDescriptorInfoXe3p(Platform p, SFID sfid, ExecSize execSize,
                                     bool dstNonNull, int src0Len, int src1Len,
                                     RegRef id0, RegRef id1, uint64_t desc,
-                                    std::stringstream &ss) {
+                                    std::stringstream &ss
+                                    ) {
   DiagnosticList ws, es;
   DecodeResult dr =
-      tryDecode(p, sfid, execSize, src0Len, src1Len, id0, id1, desc, nullptr);
+      tryDecode(p, sfid, execSize, src0Len, src1Len, id0, id1, desc, nullptr
+                );
   if (!dstNonNull)
     dr.info.dstLenBytes = 0;
   if (dr.info.dstLenBytes >= 0)

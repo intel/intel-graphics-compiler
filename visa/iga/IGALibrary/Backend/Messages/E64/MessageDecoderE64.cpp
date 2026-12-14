@@ -91,6 +91,7 @@ static const LscCacheValidValue LSC_CACHING_AT[]{
                        ".uc.wb.uc", "L1 uncached, L2 writeback, L3 uncached"}
 };
 
+
 ///////////////////////////////////////////////////////////////////////////////
 MessageDecoderE64::MessageDecoderE64(Platform _platform, SFID _sfid,
                                      ExecSize _instExecSize,

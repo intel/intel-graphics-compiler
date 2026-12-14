@@ -590,7 +590,8 @@ static bool decodeSendgDescriptor(const Opts &opts, std::ostream &os,
 
   iga::DecodedDescFields decodedFields;
   const auto dr = iga::tryDecode(p, sfid, execSize, src0Len, src1Len, id0, id1,
-                                 desc, &decodedFields);
+                                 desc, &decodedFields
+                                 );
   emitDecodeOutput(opts, os, p, dr, decodedFields);
   return !dr;
 }

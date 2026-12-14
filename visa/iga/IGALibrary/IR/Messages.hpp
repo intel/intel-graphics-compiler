@@ -473,7 +473,8 @@ static inline DecodeResult tryDecode(Platform p, SFID sfid, ExecSize execSize,
 // For descriptors following efficient64b
 DecodeResult tryDecode(Platform p, SFID sfid, ExecSize execSize, int src0Len,
                        int src1Len, RegRef id0, RegRef id1, uint64_t desc,
-                       DecodedDescFields *fields);
+                       DecodedDescFields *fields
+                       );
 
 //
 // returns true if the SFID on a given platform is eligible for symbolic

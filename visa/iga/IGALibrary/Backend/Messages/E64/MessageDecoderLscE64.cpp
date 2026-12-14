@@ -1547,7 +1547,8 @@ std::string MessageDecoderLscE64::symbolFromSyntax() const {
 
 void iga::DecodeMessageLscE64(Platform platform, SFID sfid, ExecSize execSize,
                               int src0Len, int src1Len, uint64_t desc,
-                              RegRef id0, RegRef id1, DecodeResult &result) {
+                              RegRef id0, RegRef id1, DecodeResult &result
+                              ) {
   MessageDecoderLscE64 mdec {platform, sfid, execSize, src0Len, src1Len,
                              desc, id0, id1, result};
   mdec.decode();
