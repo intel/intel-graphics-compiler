@@ -6752,14 +6752,22 @@ void G4_BB_SB::footprintMerge(SBNode *node, const SBNode *nextNode) {
   return;
 }
 
-bool G4_BB_SB::hasInternalDependenceWithinDPAS(SBNode *node) const {
+// Outside a Fwd sequence, dst and src0 may share registers only when they start
+// at the same subregister and cover the same GRFs. Within a Fwd sequence
+// (inFwdSeq), they only need to start at the same subregister, since their
+// sizes may differ (e.g. bf16 dst with fp32 src0).
+bool G4_BB_SB::hasInternalDependenceWithinDPAS(SBNode *node,
+                                               bool inFwdSeq) const {
   const SBFootprint *dstfp = node->getFirstFootprint(Opnd_dst);
 
   auto isDstSrc0DepException = [&](const SBFootprint *dstfp,
                                    const SBFootprint *src0fp) -> bool {
-    if (builder.hasDpasFwdAndDoubleSrcReadSupression())
-      return dstfp->LeftB == src0fp->LeftB;
-    return dstfp->LeftB == src0fp->LeftB && dstfp->RightB == src0fp->RightB;
+    if (dstfp->LeftB != src0fp->LeftB)
+      return false;
+    if (inFwdSeq && builder.hasDpasFwdAndDoubleSrcReadSupression())
+      return true;
+    unsigned grfSize = builder.numEltPerGRF<Type_UB>();
+    return dstfp->RightB / grfSize == src0fp->RightB / grfSize;
   };
 
   for (Gen4_Operand_Number opndNum :
@@ -6960,7 +6968,7 @@ bool G4_BB_SB::dpasCanFwd(SBNode &curNode, SBNode &nextNode) const {
   }
 
   // 5. next DPAS has no internal dependency
-  if (hasInternalDependenceWithinDPAS(&nextNode))
+  if (hasInternalDependenceWithinDPAS(&nextNode, /*inFwdSeq=*/true))
     return false;
 
   return true;
@@ -7081,7 +7089,8 @@ bool G4_BB_SB::isCandidateOfDpasGroupForSrc1RsWA(
 //          5) Next DPAS's src1 and src2 should not have dependency to the
 //          current DPAS's dst
 bool G4_BB_SB::isLastDpas(SBNode *curNode, SBNode *nextNode,
-                          unsigned *dpasCountInLastGroupWithSameSrc1) {
+                          unsigned *dpasCountInLastGroupWithSameSrc1,
+                          bool curNeedsFwd) {
   G4_INST *curInst = curNode->getLastInstruction();
   G4_INST *nextInst = nextNode->GetInstruction();
 
@@ -7116,9 +7125,12 @@ bool G4_BB_SB::isLastDpas(SBNode *curNode, SBNode *nextNode,
   }
 
   // check dependency within each instruction
-  if (hasInternalDependenceWithinDPAS(nextNode)) {
+  if (hasInternalDependenceWithinDPAS(nextNode, /*inFwdSeq=*/true)) {
     return true;
   }
+  // The dst/src0 overlap of cur or next is only allowed in a Fwd sequence
+  bool needsFwd = curNeedsFwd ||
+                  hasInternalDependenceWithinDPAS(nextNode, /*inFwdSeq=*/false);
 
   if (VISA_WA_CHECK(builder.getPWaTable(), Wa_16011859583) ||
       VISA_WA_CHECK(builder.getPWaTable(), Wa_14012420496)) {
@@ -7138,7 +7150,7 @@ bool G4_BB_SB::isLastDpas(SBNode *curNode, SBNode *nextNode,
   }
 
   // No producer to consumer relationships (RAW) within the macro
-  if (hasRAWDependenceBetweenDPASNodes(curNode, nextNode)) {
+  if (needsFwd || hasRAWDependenceBetweenDPASNodes(curNode, nextNode)) {
     // dependency is allowed between dpas insts if it can be resolved by Fwd
     if (dpasCanFwd(*curNode, *nextNode)) {
       curInst->setOptionOn(InstOpt_Fwd);
@@ -7649,13 +7661,19 @@ void G4_BB_SB::SBDDD(G4_BB *bb, LiveGRFBuckets *&LB,
     // a DPAS block At the same time, push all dependence BD to the last
     // instruction. Keeping the dependence within a DPAS block will drop
     // performance a lot.
-    if (curInst->isDpas() && !hasInternalDependenceWithinDPAS(node)) {
+    if (curInst->isDpas() &&
+        !hasInternalDependenceWithinDPAS(node, /*inFwdSeq=*/true)) {
       auto DpasRSWAInsertionPos = iInst;
       unsigned dpas_count = 0;
       if (nextInst && nextInst->isDpas()) {
         SBNode nextNode;
         // number of DPAS in a group which share the same src1
         unsigned dpasCountInLastGroupWithSameSrc1 = 1;
+        // The first dpas can only start a macro with Fwd if its dst/src0
+        // overlap is only allowed in a Fwd sequence. The following ones are
+        // checked by isLastDpas() when they're added.
+        bool firstNeedsFwd =
+            hasInternalDependenceWithinDPAS(node, /*inFwdSeq=*/false);
         while (curInst != nullptr && curInst->isDpas()) {
           // following instructions, first instruction is in node already
           if (dpas_count != 0) {
@@ -7680,7 +7698,8 @@ void G4_BB_SB::SBDDD(G4_BB *bb, LiveGRFBuckets *&LB,
           }
 
           // check if current dpas instruction can be added into the macro
-          if (isLastDpas(node, &nextNode, &dpasCountInLastGroupWithSameSrc1)) {
+          if (isLastDpas(node, &nextNode, &dpasCountInLastGroupWithSameSrc1,
+                         dpas_count == 0 && firstNeedsFwd)) {
             break;
           }
 

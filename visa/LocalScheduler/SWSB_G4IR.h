@@ -861,7 +861,7 @@ public:
   void clearKilledBucketNodeXeHP(LiveGRFBuckets *LB, int integerID, int floatID,
                                  int longID, int mathID, int s0ID);
 
-  bool hasInternalDependenceWithinDPAS(SBNode *node) const;
+  bool hasInternalDependenceWithinDPAS(SBNode *node, bool inFwdSeq) const;
   bool hasRAWDependenceBetweenDPASNodes(SBNode *node, SBNode *nextNode) const;
   bool hasRAWDependenceBetweenDPASNodes(SBNode *node, SBNode *nextNode,
                                         Gen4_Operand_Number opndNum) const;
@@ -869,8 +869,11 @@ public:
   bool dpasSrcFootPrintCache(Gen4_Operand_Number opNum, SBNode *curNode,
                              SBNode *nextNode) const;
   bool src2SameFootPrintDiffType(SBNode *curNode, SBNode *nextNode) const;
+  // curNeedsFwd: curNode's dst/src0 overlap is only allowed in a Fwd sequence,
+  // so nextNode can be added only if cur can forward to it
   bool isLastDpas(SBNode *curNode, SBNode *nextNode,
-                  unsigned *dpasCountInLastGroupWithSameSrc1);
+                  unsigned *dpasCountInLastGroupWithSameSrc1,
+                  bool curNeedsFwd);
   // check if cur dst can be forwareded to next src0 and dst
   // Instructions of curNode and nextNode must be dpas
   bool dpasCanFwd(SBNode &curNode, SBNode &nextNode) const;
