@@ -523,8 +523,7 @@ static vc::CompileOutput runCodeGen(const vc::CompileOptions &Opts,
 }
 
 // Parse global llvm cl options.
-// Parsing of cl options should not fail under any circumstances.
-static void parseLLVMOptions(const std::string &Args) {
+static Error parseLLVMOptions(const std::string &Args) {
   BumpPtrAllocator Alloc;
   StringSaver Saver{Alloc};
   SmallVector<const char *, 8> Argv{"vc-codegen"};
@@ -533,10 +532,16 @@ static void parseLLVMOptions(const std::string &Args) {
   // Reset all options to ensure that scalar part does not affect
   // vector compilation.
   cl::ResetAllOptionOccurrences();
-  cl::ParseCommandLineOptions(Argv.size(), Argv.data());
+  // With an error stream, a parse error is returned instead of exiting.
+  std::string ErrMsg;
+  raw_string_ostream Errs(ErrMsg);
+  if (!cl::ParseCommandLineOptions(Argv.size(), Argv.data(), "", &Errs))
+    return make_error<vc::OptionError>(
+        StringRef(Errs.str()).split('\n').first.trim(), /*IsInternal=*/true);
 
   // Apply after reset/parse so it is not wiped; a user value still wins.
   IGC::applyLLVMOptionDefaults();
+  return Error::success();
 }
 
 static void printLLVMStats(const vc::CompileOptions &Opts) {
@@ -602,11 +607,13 @@ Expected<vc::CompileOutput>
 vc::Compile(ArrayRef<char> Input, const vc::CompileOptions &Opts,
             const vc::ExternalData &ExtData, ArrayRef<uint32_t> SpecConstIds,
             ArrayRef<uint64_t> SpecConstValues, llvm::raw_ostream &Log) {
-  parseLLVMOptions(Opts.LLVMOptions);
-  // Reset options when everything is done here. This is needed to not
-  // interfere with subsequent translations (including scalar part).
+  // Reset options when everything is done here, also after a failed parse.
+  // This is needed to not interfere with subsequent translations (including
+  // scalar part).
   const auto ClOptGuard =
       IGCLLVM::make_scope_exit([]() { cl::ResetAllOptionOccurrences(); });
+  if (Error Err = parseLLVMOptions(Opts.LLVMOptions))
+    return std::move(Err);
 
   LLVMContext Context;
   // Must register the MC factories too: initAsmInfo() dereferences the
