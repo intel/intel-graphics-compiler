@@ -2515,6 +2515,27 @@ bool prefersSIMD16OnXE3VRT(const CodeGenContext *CTX, const llvm::Function *F, u
   return simd32Pressure > simd32High && simd16Pressure > 0 && simd16Pressure < simd16Low;
 }
 
+bool prefersSIMD16ForSLMOccupancy(const CodeGenContext *CTX, llvm::Function *F) {
+  if (IGC_IS_FLAG_DISABLED(EnableSLMOccupancySimd16Drop) || !CTX->platform.isCoreChildOf(IGFX_XE2_HPG_CORE))
+    return false;
+  const ModuleMetaData *ModMD = CTX->getModuleMetaData();
+  auto FuncInfo = ModMD->FuncMD.find(F);
+  if (FuncInfo == ModMD->FuncMD.end())
+    return false;
+  // Only the static SLM is known here, SLM kernel arguments only add to it.
+  const uint64_t SLMSize = FuncInfo->second.localSize;
+  const uint64_t WGSize = IGCMD::IGCMetaDataHelper::getThreadGroupSize(ModMD, F);
+  const uint64_t SLMPerXeCore = CTX->platform.getSlmSizePerXeCore();
+  const uint64_t EUsPerXeCore = CTX->platform.GetGTSystemInfo().MaxEuPerSubSlice;
+  if (SLMSize == 0 || WGSize == 0 || EUsPerXeCore == 0 || SLMSize > SLMPerXeCore)
+    return false;
+  // The SLM allocation granularity can only lower the number of resident work groups.
+  const uint64_t WGsPerXeCore = SLMPerXeCore / SLMSize;
+  const uint64_t Simd32Threads = WGsPerXeCore * llvm::divideCeil(WGSize, numLanes(SIMDMode::SIMD32));
+  const uint64_t Simd16Threads = WGsPerXeCore * llvm::divideCeil(WGSize, numLanes(SIMDMode::SIMD16));
+  return Simd32Threads < EUsPerXeCore && Simd16Threads > Simd32Threads;
+}
+
 #define DEBUG_TYPE "kernel-simd-resolver"
 
 KernelSIMDSizeResolver::KernelSIMDSizeResolver(CodeGenContext *Ctx, IGCMD::MetaDataUtils *MDUtils, ValidatorFn IsValid,

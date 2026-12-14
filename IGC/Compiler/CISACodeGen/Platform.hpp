@@ -414,6 +414,24 @@ public:
     return slmSizePerSsOrDss;
   }
 
+  // The SLM size of an Xe-core in bytes. Offline compiles get no SLM size from the driver, so this falls back to the
+  // size the driver reports for the product. Returns 0 for products without a listed size.
+  unsigned getSlmSizePerXeCore() const {
+    if (const unsigned slmSize = getSlmSizePerSsOrDss())
+      return slmSize;
+    constexpr unsigned KB = 1024;
+    if (m_platformInfo.eProductFamily == IGFX_BMG)
+      return 160 * KB;
+    if (isCoreXE2())
+      return 128 * KB;
+    // PTL and NVL-S have Xe3 cores. NVL-P shares the Xe3P core with CRI, so it is matched by product.
+    if (m_platformInfo.eRenderCoreFamily == IGFX_XE3_CORE || m_platformInfo.eProductFamily == IGFX_NVL)
+      return 192 * KB;
+    if (m_platformInfo.eProductFamily == IGFX_CRI)
+      return 384 * KB;
+    return 0;
+  }
+
   bool canForcePrivateToGlobal() const { return IGC_IS_FLAG_ENABLED(ForcePrivateMemoryToGlobalOnGeneric); }
 
   bool getHWTIDFromSR0() const { return isProductChildOf(IGFX_XE_HP_SDV); }

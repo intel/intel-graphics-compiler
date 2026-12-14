@@ -2832,6 +2832,10 @@ static bool shouldDropToSIMD16(uint32_t ThresholdPressure, uint32_t simd16Pressu
     return false;
   }
 
+  // Occupancy bound by SLM does not depend on the GRF number, so this goes before any GRF budget check.
+  if (IGC::prefersSIMD16ForSLMOccupancy(pCtx, F))
+    return true;
+
   bool autoGRF = pCtx->isAutoGRFSelectionEnabled(F);
 
   // Non-VRT platforms have no VRT GRF step-up: SIMD32 is only profitable when
