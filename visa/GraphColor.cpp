@@ -8969,12 +8969,10 @@ bool GraphColor::regAlloc(bool doBankConflictReduction,
     if (colorGRFs(doBankConflictReduction, highInternalConflict,
                   doBundleConflictReduction, rpe))
       return true;
-    // The recolor only pays off while the GRF can still be bumped up. With
-    // freq-based spill selection, coloring order and spill choice use freq
-    // spill costs that the recolor does not recompute.
+    // With freq-based spill selection, coloring order and spill choice use
+    // freq spill costs that the recolor does not recompute.
     bool tryLegacyCost =
         usedNewSpillCost && !isHybrid && kernel.useAutoGRFSelection() &&
-        kernel.grfMode.canUpdateMode() &&
         !builder.getFreqInfoManager().isFreqBasedSpillSelectionEnabled();
     return tryLegacyCost &&
            recolorGRFsWithLegacyCost(
@@ -9003,7 +9001,8 @@ bool GraphColor::regAlloc(bool doBankConflictReduction,
 // cost and keep that result if it is spill-free, or if the legacy set neither
 // aborts nor bumps up the GRF while the new-cost set aborts, bumps up the GRF,
 // or alone exceeds the spill threshold. Otherwise restore the new-cost result.
-// Only called while the GRF can still be bumped up.
+// At the largest GRF config neither set can bump up the GRF, so only a
+// spill-free legacy coloring is kept there.
 bool GraphColor::recolorGRFsWithLegacyCost(bool doBankConflictReduction,
                                            bool highInternalConflict,
                                            bool doBundleConflictReduction,
@@ -9022,6 +9021,17 @@ bool GraphColor::recolorGRFsWithLegacyCost(bool doBankConflictReduction,
                    lrs[i]->isSpilled(), lrs[i]->getSpillCost(),
                    lrs[i]->getDegree()};
   LIVERANGE_LIST nscSpilled = spilledLRs;
+  auto restoreNewCostColoring = [&]() {
+    resetTemporaryRegisterAssignments();
+    for (unsigned i = 0; i < numVar; i++) {
+      if (nscState[i].reg)
+        lrs[i]->setPhyReg(nscState[i].reg, nscState[i].off);
+      lrs[i]->setSpilled(nscState[i].spilled);
+      lrs[i]->setSpillCost(nscState[i].cost);
+      lrs[i]->setDegree(nscState[i].degree);
+    }
+    spilledLRs = nscSpilled;
+  };
 
   resetTemporaryRegisterAssignments();
   forceLegacySpillCost = true;
@@ -9039,6 +9049,10 @@ bool GraphColor::recolorGRFsWithLegacyCost(bool doBankConflictReduction,
                      << (legacyOK ? "succeeded" : "failed") << "\n");
   if (legacyOK)
     return true;
+  if (!kernel.grfMode.canUpdateMode()) {
+    restoreNewCostColoring();
+    return false;
+  }
 
   unsigned legacySize = gra.computeSpillSize(spilledLRs);
   unsigned legacyRefs = 0;
@@ -9085,15 +9099,7 @@ bool GraphColor::recolorGRFsWithLegacyCost(bool doBankConflictReduction,
     return false;
   }
 
-  resetTemporaryRegisterAssignments();
-  for (unsigned i = 0; i < numVar; i++) {
-    if (nscState[i].reg)
-      lrs[i]->setPhyReg(nscState[i].reg, nscState[i].off);
-    lrs[i]->setSpilled(nscState[i].spilled);
-    lrs[i]->setSpillCost(nscState[i].cost);
-    lrs[i]->setDegree(nscState[i].degree);
-  }
-  spilledLRs = nscSpilled;
+  restoreNewCostColoring();
   return false;
 }
 
