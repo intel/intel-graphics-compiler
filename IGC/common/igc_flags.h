@@ -985,6 +985,10 @@ DECLARE_IGC_REGKEY(DWORD, RedundantOpsCrossBBNumBBThreshold, 500,
                    DEBUG_ONLY)
 DECLARE_IGC_REGKEY(bool, EnableMatchDecomposedHalfExtract, true, "Reconstruct LLVM16+ decomposed half extraction",
                    DEBUG_ONLY)
+DECLARE_IGC_REGKEY(bool, EnableI64SubLanePattern, true,
+                   "Turn i64 shift+trunc lane extracts and zext+shl+or lane packing of i8/i16 lanes into vector "
+                   "bitcasts",
+                   DEBUG_ONLY)
 DECLARE_IGC_REGKEY_ENUM(EnableStateIndexAddrChainCanonicalize, 1,
                         "Surface state index address chain canonicalize pass mode", STATE_INDEX_CANON_MODES, DEBUG_ONLY)
 DECLARE_IGC_REGKEY(DWORD, StateIndexAddrChainCanonicalizeInstThreshold, 3000,

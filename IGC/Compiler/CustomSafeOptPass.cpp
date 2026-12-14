@@ -3108,7 +3108,242 @@ void GenSpecificPattern::createAddcIntrinsicPattern(Instruction &ZEI, Value *val
   addInst.replaceAllUsesWith(result);
 }
 
+// Matches lane Lane of i64 %src narrowed to T's type, with lanes as wide as Bits:
+//   trunc(lshr/ashr(%src, Bits * Lane)) to iBits, trunc(%src) to iBits for lane 0,
+//   or trunc(lshr/ashr(%src, 64 - Bits)) to a wider type for the top lane (IsSigned for ashr).
+static bool matchI64LaneExtract(TruncInst &T, unsigned Bits, Value *&Src, unsigned &Lane, bool &IsSigned) {
+  using namespace llvm::PatternMatch;
+  unsigned DstBits = T.getType()->getScalarSizeInBits();
+  if (T.getType()->isVectorTy() || !T.getSrcTy()->isIntegerTy(64) || DstBits < Bits)
+    return false;
+  Value *X = nullptr;
+  uint64_t Shift = 0;
+  IsSigned = match(T.getOperand(0), m_AShr(m_Value(X), m_ConstantInt(Shift)));
+  if (IsSigned || match(T.getOperand(0), m_LShr(m_Value(X), m_ConstantInt(Shift)))) {
+    // A result wider than a lane is a single lane only at the top, where the shift fills the rest with sign/zero.
+    if (Shift % Bits != 0 || Shift >= 64 || (DstBits > Bits && Shift != 64 - Bits))
+      return false;
+    Src = X;
+    Lane = (unsigned)(Shift / Bits);
+  } else {
+    // An unshifted trunc to a wider type also keeps bits of lane 1.
+    if (DstBits != Bits)
+      return false;
+    Src = T.getOperand(0);
+    Lane = 0;
+  }
+  // Constant sources are left to constant folding.
+  return !isa<Constant>(Src);
+}
+
+// True if Src has a lane extract other than a plain low-lane trunc.
+static bool hasShiftedI64LaneExtract(Value *Src, unsigned Bits, Type *VecTy) {
+  for (User *U : Src->users()) {
+    // An existing vector view means other lanes were already rewritten.
+    if (isa<BitCastInst>(U) && U->getType() == VecTy)
+      return true;
+    if (!isa<LShrOperator>(U) && !isa<AShrOperator>(U))
+      continue;
+    for (User *ShrUser : U->users()) {
+      Value *LaneSrc = nullptr;
+      unsigned Lane = 0;
+      bool IsSigned = false;
+      auto *T = dyn_cast<TruncInst>(ShrUser);
+      if (T && matchI64LaneExtract(*T, Bits, LaneSrc, Lane, IsSigned) && LaneSrc == Src)
+        return true;
+    }
+  }
+  return false;
+}
+
+// True if Src is already split into Bits-wide lanes by something other than Exclude.
+static bool hasNarrowI64LaneExtract(Value *Src, unsigned Bits, Type *VecTy, TruncInst *Exclude) {
+  auto isNarrow = [&](User *U) {
+    Value *LaneSrc = nullptr;
+    unsigned Lane = 0;
+    bool IsSigned = false;
+    auto *T = dyn_cast<TruncInst>(U);
+    // Only the top lane can be widened, so a widened extract here reads the same lane as Exclude.
+    return T && T != Exclude && T->getType()->getScalarSizeInBits() == Bits &&
+           matchI64LaneExtract(*T, Bits, LaneSrc, Lane, IsSigned) && LaneSrc == Src;
+  };
+  for (User *U : Src->users()) {
+    if ((isa<BitCastInst>(U) && U->getType() == VecTy) || isNarrow(U))
+      return true;
+    if ((isa<LShrOperator>(U) || isa<AShrOperator>(U)) && llvm::any_of(U->users(), isNarrow))
+      return true;
+  }
+  return false;
+}
+
+// True if every use of Src is a lane extract, so nothing needs Src as an i64.
+static bool onlyI64LaneExtractUsers(Value *Src, unsigned Bits) {
+  auto isLaneExtract = [&](User *U) {
+    Value *LaneSrc = nullptr;
+    unsigned Lane = 0;
+    bool IsSigned = false;
+    auto *T = dyn_cast<TruncInst>(U);
+    return T && matchI64LaneExtract(*T, Bits, LaneSrc, Lane, IsSigned) && LaneSrc == Src;
+  };
+  for (User *U : Src->users()) {
+    if (isLaneExtract(U))
+      continue;
+    if ((!isa<LShrOperator>(U) && !isa<AShrOperator>(U)) || !llvm::all_of(U->users(), isLaneExtract))
+      return false;
+  }
+  return true;
+}
+
+// A lone low-lane trunc is already a single move, and a lone widened top lane is cheap via the <2 x i32>
+// pattern in visitTruncInst; rewrite them only next to other lane extracts (narrow ones for the top lane).
+static bool isI64LaneExtractProfitable(TruncInst &I, Value *Src, unsigned Bits, unsigned Lane, Type *VecTy) {
+  if (I.getType()->getScalarSizeInBits() > Bits)
+    return hasNarrowI64LaneExtract(Src, Bits, VecTy, &I);
+  return Lane != 0 || hasShiftedI64LaneExtract(Src, Bits, VecTy);
+}
+
+// Returns Src as VecTy. A simple load used only for its lanes becomes a vector load: it is emitted as a
+// dword-layout message (d32x2) instead of d64, so even byte lanes get a legal region stride.
+static Value *getI64LaneVector(Value *Src, unsigned Bits, Type *VecTy, Instruction &InsertPt) {
+  auto *LI = dyn_cast<LoadInst>(Src);
+  // Volatile/atomic loads must keep their access type.
+  if (!LI || !LI->isSimple() || !onlyI64LaneExtractUsers(LI, Bits))
+    return IRBuilder<>(&InsertPt).CreateBitCast(Src, VecTy);
+  IRBuilder<> LB(LI);
+  Value *Ptr =
+      LB.CreateBitCast(LI->getPointerOperand(), IGCLLVM::PointerType::get(VecTy, LI->getPointerAddressSpace()));
+  LoadInst *NewLI = IGC::cloneLoad(LI, VecTy, Ptr);
+  NewLI->takeName(LI);
+  // !range describes the i64 value and is invalid on a vector load.
+  NewLI->setMetadata(LLVMContext::MD_range, nullptr);
+  // Remaining lane extracts of LI find the vector load through this bitcast.
+  LI->replaceAllUsesWith(LB.CreateBitCast(NewLI, LI->getType()));
+  LI->eraseFromParent();
+  return NewLI;
+}
+
+/*
+Read i16 words of i64 by regioning instead of 64-bit shifts:
+from
+    %s = lshr i64 %a, 32
+    %w = trunc i64 %s to i16
+to
+    %v = bitcast i64 %a to <4 x i16>
+    %w = extractelement <4 x i16> %v, i32 2
+An i64 load used only for its lanes is turned into a vector load.
+i8 lanes and sign/zero-extended top lanes (trunc(ashr i64 %a, 48) to i32) are handled the same way.
+*/
+static bool extractI64Lane(TruncInst &I) {
+  for (unsigned Bits : {16u, 8u}) {
+    Value *Src = nullptr;
+    unsigned Lane = 0;
+    bool IsSigned = false;
+    if (!matchI64LaneExtract(I, Bits, Src, Lane, IsSigned))
+      continue;
+    auto *VecTy = IGCLLVM::FixedVectorType::get(IntegerType::get(I.getContext(), Bits), 64 / Bits);
+    // Src may already be a bitcast of the vector, e.g. after a load rewrite or packI64Lanes.
+    auto *SrcBC = dyn_cast<BitCastInst>(Src);
+    Value *Vec = (SrcBC && SrcBC->getSrcTy() == VecTy) ? SrcBC->getOperand(0) : nullptr;
+    if (!Vec) {
+      // A trunc that matches one lane size never matches the other, so there is nothing left to try.
+      if (!isI64LaneExtractProfitable(I, Src, Bits, Lane, VecTy))
+        return false;
+      Vec = getI64LaneVector(Src, Bits, VecTy, I);
+    }
+    IRBuilder<> builder(&I);
+    Value *Res = builder.CreateExtractElement(Vec, builder.getInt32(Lane));
+    // Same-width casts fold away; only a widened top lane gets a real sext/zext.
+    Res = IsSigned ? builder.CreateSExt(Res, I.getType()) : builder.CreateZExt(Res, I.getType());
+    I.replaceAllUsesWith(Res);
+    I.eraseFromParent();
+    return true;
+  }
+  return false;
+}
+
+// Collects Lanes[k] (each Bits wide) from an i64 built as or/add of disjoint lanes:
+// zext(w0) | (zext(w1) << Bits) | ..., where a wider w must be zero above Bits unless the shift drops those bits.
+static bool collectI64Lanes(Value *V, unsigned Bits, unsigned Depth, const DataLayout &DL,
+                            SmallVectorImpl<Value *> &Lanes) {
+  using namespace llvm::PatternMatch;
+  auto *BO = dyn_cast<BinaryOperator>(V);
+  if (BO && (BO->getOpcode() == Instruction::Or || BO->getOpcode() == Instruction::Add)) {
+    // A full tree has Lanes.size() - 1 inner nodes; inner nodes must die with the root.
+    if (Depth >= Lanes.size() - 1 || (Depth > 0 && !BO->hasOneUse()))
+      return false;
+    return collectI64Lanes(BO->getOperand(0), Bits, Depth + 1, DL, Lanes) &&
+           collectI64Lanes(BO->getOperand(1), Bits, Depth + 1, DL, Lanes);
+  }
+  Value *W = nullptr;
+  uint64_t Shift = 0;
+  Constant *Lo = nullptr;
+  if (match(V, m_BitCast(m_InsertElt(m_Constant(Lo), m_Value(W), m_SpecificInt(1)))) && W->getType()->isIntegerTy(32) &&
+      Lo->getType()->isVectorTy() && Lo->getAggregateElement(0u) && Lo->getAggregateElement(0u)->isNullValue()) {
+    // visitShl already turned shl(zext(i32 w), 32) into this.
+    Shift = 32;
+  } else if (!match(V, m_Shl(m_ZExt(m_Value(W)), m_ConstantInt(Shift)))) {
+    Shift = 0;
+    if (!match(V, m_ZExt(m_Value(W))))
+      return false;
+  }
+  unsigned WBits = W->getType()->getScalarSizeInBits();
+  // Each lane is written once, so lanes are disjoint and an add tree cannot carry: it equals the or tree.
+  if (W->getType()->isVectorTy() || WBits < Bits || Shift % Bits != 0 || Shift >= 64 || Lanes[Shift / Bits])
+    return false;
+  // Bits of W above the lane would land in the next lane; only at the top lane are they shifted out.
+  if (WBits > Bits && Shift != 64 - Bits && !MaskedValueIsZero(W, APInt::getBitsSetFrom(WBits, Bits), DL))
+    return false;
+  // The trunc to the lane type makes a low-bits mask redundant.
+  Value *X = nullptr;
+  const APInt *Mask = nullptr;
+  if (match(W, m_And(m_Value(X), m_APInt(Mask))) && Mask->trunc(Bits).isMaxValue())
+    W = X;
+  Lanes[Shift / Bits] = W;
+  return true;
+}
+
+/*
+Pack i16 (or i8) lanes into i64 with narrow moves instead of 64-bit zext/shl/or (or add):
+from
+    %z0 = zext i16 %w0 to i64
+    %z1 = zext i16 %w1 to i64
+    %s1 = shl i64 %z1, 16
+    ... (%w2 << 32, %w3 << 48)
+    %r  = or i64 (or i64 %z0, %s1), (or i64 %s2, %s3)
+to
+    %v  = insertelement <4 x i16> ..., i16 %w0..%w3, i32 0..3
+    %r  = bitcast <4 x i16> %v to i64
+*/
+static bool packI64Lanes(BinaryOperator &I) {
+  using namespace llvm::PatternMatch;
+  if (!I.getType()->isIntegerTy(64))
+    return false;
+  // Only the root of a tree is packed; an inner node is part of its parent's tree.
+  if (I.hasOneUse() && match(I.user_back(), m_CombineOr(m_Or(m_Value(), m_Value()), m_Add(m_Value(), m_Value()))))
+    return false;
+  // Leaf widths decide which lane size can match; words go first as they need fewer inserts.
+  for (unsigned Bits : {16u, 8u}) {
+    SmallVector<Value *, 8> Lanes(64 / Bits, nullptr);
+    if (!collectI64Lanes(&I, Bits, 0, I.getModule()->getDataLayout(), Lanes) ||
+        !llvm::all_of(Lanes, [](Value *L) { return L != nullptr; }))
+      continue;
+    IRBuilder<> builder(&I);
+    Type *LaneTy = builder.getIntNTy(Bits);
+    Value *Vec = PoisonValue::get(IGCLLVM::FixedVectorType::get(LaneTy, Lanes.size()));
+    // A lane value may be wider than the lane; collectI64Lanes proved only its low Bits matter.
+    for (unsigned i = 0; i < Lanes.size(); ++i)
+      Vec = builder.CreateInsertElement(Vec, builder.CreateTrunc(Lanes[i], LaneTy), builder.getInt32(i));
+    I.replaceAllUsesWith(builder.CreateBitCast(Vec, I.getType()));
+    I.eraseFromParent();
+    return true;
+  }
+  return false;
+}
+
 void GenSpecificPattern::visitAdd(BinaryOperator &I) {
+  if (IGC_IS_FLAG_ENABLED(EnableI64SubLanePattern) && packI64Lanes(I))
+    return;
+
   /*
   from
       %23 = add i32 %22, 3
@@ -3385,6 +3620,9 @@ void GenSpecificPattern::visitShl(BinaryOperator &I) {
 void GenSpecificPattern::visitOr(BinaryOperator &I) {
   llvm::IRBuilder<> builder(&I);
   using namespace llvm::PatternMatch;
+
+  if (IGC_IS_FLAG_ENABLED(EnableI64SubLanePattern) && packI64Lanes(I))
+    return;
 
   /*
   llvm changes ADD to OR when possible, and this optimization changes it back and allow 2 ADDs to merge.
@@ -4014,6 +4252,9 @@ void GenSpecificPattern::visitTruncInst(llvm::TruncInst &I) {
   Value *Src = nullptr;
   Value *LHS = nullptr;
   Value *RHS = nullptr;
+
+  if (IGC_IS_FLAG_ENABLED(EnableI64SubLanePattern) && extractI64Lane(I))
+    return;
 
   /*
   from
