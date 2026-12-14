@@ -45,9 +45,9 @@ entry:
 ; CHECK-FRL1:      lifetime.start [[DST0:V[0-9]+]]
 ; CHECK-FRL1-NEXT: lifetime.start [[DST1:V[0-9]+]]
 ; CHECK-FRL1:      _test_ldraw_fusion_006__opt_resource_loop:
-; CHECK-FRL1:      (P6) lsc_load.ugm (M1, 16)  [[DST0]]:d32  bss([[BSO:V[0-9]+]])[[[ADDR:V[0-9]+]]]:a32
-; CHECK-FRL1-NEXT: or (M1, 16) [[ADDR4:V[0-9]+]](0,0)<1> [[ADDR]](0,0)<1;1,0> 0x4:d
-; CHECK-FRL1-NEXT: (P6) lsc_load.ugm (M1, 16)  [[DST1]]:d32  bss([[BSO]])[[[ADDR4]]]:a32
+; COM: both loads use one surface; the offset 4 of the second is an LSC immediate offset
+; CHECK-FRL1:      (P6) lsc_load.ugm (M1, 16)  [[DST0]]:d32  bss([[SURF:V[0-9]+]]){{\[}}[[OFF:V[0-9]+]]]:a32
+; CHECK-FRL1-NEXT: (P6) lsc_load.ugm (M1, 16)  [[DST1]]:d32  bss([[SURF]]){{\[}}[[OFF]]+0x4]:a32
 ; CHECK-FRL1-NEXT: (!P6) goto (M1, 16) _test_ldraw_fusion_006__opt_resource_loop
 ; CHECK-FRL1:      _test_ldraw_fusion_007__opt_resource_loop:
 ; CHECK-FRL1:      _test_ldraw_fusion_008__opt_resource_loop:
