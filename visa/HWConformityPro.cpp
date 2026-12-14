@@ -3202,8 +3202,10 @@ void HWConformityPro::fix3SrcInstEncodeRestriction(INST_LIST_ITER it,
           inst->setSrc(builder.createImm(value, immType), i);
           continue;
         }
-      } else if ((i == 0 || i == 2) && src->getTypeSize() <= 2) {
-        // Either src0 or src2 can be 16b imm.
+      } else if ((i == 0 || i == 2) && src->getTypeSize() <= 2 &&
+                 inst->opcode() != G4_bfi2) {
+        // Either src0 or src2 can be 16b imm. bfi2 does not allow an
+        // immediate on any source operand.
         continue;
       }
     } else if (!src->isIndirect()){

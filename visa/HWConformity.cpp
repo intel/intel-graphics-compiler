@@ -4140,6 +4140,10 @@ bool HWConformity::isGoodAlign1TernarySrc(G4_INST *inst, int srcPos,
   }
 
   if (src->isImm()) {
+    // bfi2 does not allow an immediate on any source operand.
+    if (inst->opcode() == G4_bfi2)
+      return false;
+
     if (inst->opcode() == G4_dp4a) {
       // DP4A only supports a 16-bit immediate in src0.
       if (srcPos != 0 || !canBeImm) {
