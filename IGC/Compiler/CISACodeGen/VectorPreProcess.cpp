@@ -1018,7 +1018,7 @@ Instruction *VectorPreProcess::widenSubDWordLoadToI32(Instruction *Inst) {
 
   // Bitcast result back to original type for users.
   IGCLLVM::IRBuilder<> postBuilder(Inst);
-  postBuilder.SetInsertPoint(newLI->getParent(), std::next(newLI->getIterator()));
+  IGCLLVM::setInsertPoint(postBuilder, newLI->getParent(), std::next(newLI->getIterator()));
   Value *bc = postBuilder.CreateBitCast(newLI, VTy);
 
   Inst->replaceAllUsesWith(bc);

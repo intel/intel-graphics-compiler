@@ -1576,9 +1576,9 @@ bool PrivateMemoryResolution::resolveAllocaInstructions(bool privateOnStack, boo
       }
       if (Ctx.type == ShaderType::RAYTRACING_SHADER) {
         RTBuilder rtBuilder(*m_currFunction->getParent(), Ctx);
-        rtBuilder.SetInsertPoint(entryBuilder.GetInsertBlock(), entryBuilder.GetInsertPoint());
+        IGCLLVM::setInsertPoint(rtBuilder, entryBuilder.GetInsertBlock(), entryBuilder.GetInsertPoint());
         privateBase = rtBuilder.getStatelessScratchPtr();
-        entryBuilder.SetInsertPoint(rtBuilder.GetInsertBlock(), rtBuilder.GetInsertPoint());
+        IGCLLVM::setInsertPoint(entryBuilder, rtBuilder.GetInsertBlock(), rtBuilder.GetInsertPoint());
       } else {
         Function *pFunc = GenISAIntrinsic::getDeclaration(m_currFunction->getParent(),
                                                           GenISAIntrinsic::GenISA_RuntimeValue, resultType);

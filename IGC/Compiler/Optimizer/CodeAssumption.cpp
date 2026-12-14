@@ -17,6 +17,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/IRBuilder.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/IRBuilder.h"
 #include "llvmWrapper/IR/Instructions.h"
 
 using namespace llvm;
@@ -120,7 +121,7 @@ void CodeAssumption::addAssumption(Module *M) {
 
         BasicBlock::iterator InsertBefore(CI);
         ++InsertBefore;
-        IRBuilder<> IRB(CI->getParent(), InsertBefore);
+        IRBuilder<> IRB = IGCLLVM::makeIRBuilder(CI->getParent(), InsertBefore);
 
         Constant *Zero = ConstantInt::get(CI->getType(), 0);
         Value *icmp = IRB.CreateICmpSGE(CI, Zero, "assumeCond");
@@ -134,7 +135,7 @@ void CodeAssumption::addAssumption(Module *M) {
             if (userInst && userInst->getOpcode() == Instruction::Trunc && userInst->getType()->isIntegerTy(32)) {
               BasicBlock::iterator pos(userInst);
               ++pos;
-              IRBuilder<> builder(userInst->getParent(), pos);
+              IRBuilder<> builder = IGCLLVM::makeIRBuilder(userInst->getParent(), pos);
               Value *tmp = builder.CreateICmpSGE(userInst, ConstantInt::get(userInst->getType(), 0), "assumeCond");
               (void)builder.CreateAssumption(tmp);
             }

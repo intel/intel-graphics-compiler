@@ -488,14 +488,14 @@ void PromoteInt8Type::promoteInstructions() {
       Value *newVal = nullptr;
       bool isDead = true;
       if (Inst == nullptr) { // argument
-        m_builder->SetInsertPoint(entryBB, entryIP);
+        IGCLLVM::setInsertPoint(*m_builder, entryBB, entryIP);
         newVal = createSI16Value(i8Val);
         isDead = false;
       } else {
         BasicBlock *BB = Inst->getParent();
         BasicBlock::iterator IP = Inst->getIterator();
         ++IP;
-        m_builder->SetInsertPoint(BB, IP);
+        IGCLLVM::setInsertPoint(*m_builder, BB, IP);
         Value *v0 = (Inst->getNumOperands() > 0 ? Inst->getOperand(0) : nullptr);
         Value *v1 = (Inst->getNumOperands() > 1 ? Inst->getOperand(1) : nullptr);
         IGC_ASSERT_MESSAGE(nullptr != v0, "should have at least one source operand");
@@ -606,12 +606,12 @@ void PromoteInt8Type::promoteInstructions() {
           //        promoted : otherwise (constant or marked to be promoted)
           if (vinfo && !vinfo->NeedPromote) {
             // not promote vector operand, rather promote dest (EEI).
-            m_builder->SetInsertPoint(BB, Inst->getIterator());
+            IGCLLVM::setInsertPoint(*m_builder, BB, Inst->getIterator());
             Value *nV1 = getZExtI16Value(v1);
             if (nV1 != v1) {
               Inst->setOperand(1, nV1);
             }
-            m_builder->SetInsertPoint(BB, IP);
+            IGCLLVM::setInsertPoint(*m_builder, BB, IP);
             newVal = m_builder->CreateSExt(Inst, i16Ty, "b2s");
             isDead = false;
           } else {
@@ -671,7 +671,7 @@ void PromoteInt8Type::promoteInstructions() {
     if (Instruction *Inst = dyn_cast<Instruction>(Val)) {
       BasicBlock *BB = Inst->getParent();
       BasicBlock::iterator IP = Inst->getIterator();
-      m_builder->SetInsertPoint(BB, IP);
+      IGCLLVM::setInsertPoint(*m_builder, BB, IP);
       Value *newVal = nullptr;
 
       // per-instruction replacement

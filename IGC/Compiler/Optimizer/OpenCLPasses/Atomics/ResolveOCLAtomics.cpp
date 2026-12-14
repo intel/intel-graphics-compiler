@@ -285,7 +285,7 @@ void ResolveOCLAtomics::generateLockInitilization(Function *F) {
   auto &C = m_pModule->getContext();
 
   BasicBlock *entryBB = &F->getEntryBlock();
-  m_builder->SetInsertPoint(entryBB, entryBB->getFirstInsertionPt());
+  IGCLLVM::setInsertPoint(*m_builder, entryBB, entryBB->getFirstInsertionPt());
 
   // generate calls to __builtin_IB_get_local_id_x/y/z to
   // execute SLM initialization only by first (0,0,0) work item in the work group
@@ -323,7 +323,7 @@ void ResolveOCLAtomics::generateLockInitilization(Function *F) {
   Value *groupScopeValue = m_builder->getInt32(LSC_SCOPE_GROUP);
   Value *localMemFenceArgs[] = {trueValue,  falseValue, falseValue, falseValue,     falseValue,
                                 falseValue, trueValue,  falseValue, groupScopeValue};
-  m_builder->SetInsertPoint(initSpinLockEndBB, initSpinLockEndBB->getFirstInsertionPt());
+  IGCLLVM::setInsertPoint(*m_builder, initSpinLockEndBB, initSpinLockEndBB->getFirstInsertionPt());
   Function *localMemFence = GenISAIntrinsic::getDeclaration(m_pModule, GenISAIntrinsic::GenISA_memoryfence);
   m_builder->CreateCall(localMemFence, localMemFenceArgs, "");
   Function *threadGroupBarrier = GenISAIntrinsic::getDeclaration(m_pModule, GenISAIntrinsic::GenISA_threadgroupbarrier);

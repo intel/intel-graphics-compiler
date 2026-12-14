@@ -339,6 +339,26 @@ inline llvm::PointerType *getInt8PtrTy(llvm::IRBuilderBase &Builder, unsigned Ad
   return IGCLLVM::getPtrTy(Builder, AddrSpace);
 }
 
+inline void setInsertPoint(llvm::IRBuilderBase &Builder, llvm::BasicBlock *TheBB, llvm::BasicBlock::iterator IP) {
+#if LLVM_VERSION_MAJOR >= 24
+  (void)TheBB;
+  Builder.SetInsertPoint(IP);
+#else
+  Builder.SetInsertPoint(TheBB, IP);
+#endif
+}
+
+template <typename FolderTy = llvm::ConstantFolder, typename InserterTy = llvm::IRBuilderDefaultInserter>
+inline llvm::IRBuilder<FolderTy, InserterTy> makeIRBuilder(llvm::BasicBlock *TheBB, llvm::BasicBlock::iterator IP,
+                                                           FolderTy Folder = FolderTy()) {
+#if LLVM_VERSION_MAJOR >= 24
+  (void)TheBB;
+  return llvm::IRBuilder<FolderTy, InserterTy>(IP, Folder);
+#else
+  return llvm::IRBuilder<FolderTy, InserterTy>(TheBB, IP, Folder);
+#endif
+}
+
 inline llvm::Constant *CreateGlobalStringPtr(llvm::IRBuilderBase &Builder, llvm::StringRef Str,
                                              const llvm::Twine &Name = "", unsigned AddressSpace = 0,
                                              llvm::Module *M = nullptr) {

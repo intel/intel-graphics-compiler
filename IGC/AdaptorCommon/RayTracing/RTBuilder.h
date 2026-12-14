@@ -198,7 +198,7 @@ public:
     init();
     this->setDefaultFPMathTag(FPMathTag);
     this->setDefaultOperandBundles(OpBundles);
-    this->SetInsertPoint(TheBB, IP);
+    IGCLLVM::setInsertPoint(*this, TheBB, IP);
   }
 
   ~RTBuilder() {}

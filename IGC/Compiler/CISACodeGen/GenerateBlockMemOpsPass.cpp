@@ -242,7 +242,7 @@ bool GenerateBlockMemOpsPass::runOnFunction(Function &F) {
     OldLatchCmp->setOperand(1, NewLimitFisrtLoop);
 
     // Calculate the induction variable initial value for the the new loop.
-    Builder.SetInsertPoint(SeparatorBasicBlock, SeparatorBasicBlock->getFirstInsertionPt());
+    IGCLLVM::setInsertPoint(Builder, SeparatorBasicBlock, SeparatorBasicBlock->getFirstInsertionPt());
     Value *OffsetForNewLoop = processOffset(NewLimitFisrtLoop);
 
     Value *NewIncInductiveVar = Builder.CreateAdd(OldIncomingIndV, OffsetForNewLoop);

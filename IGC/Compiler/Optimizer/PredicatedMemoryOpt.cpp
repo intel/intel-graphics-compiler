@@ -27,6 +27,7 @@ SPDX-License-Identifier: MIT
 #include "Compiler/IGCPassSupport.h"
 #include "GenISAIntrinsics/GenIntrinsicInst.h"
 #include "llvmWrapper/Analysis/InstructionSimplify.h"
+#include "llvmWrapper/IR/IRBuilder.h"
 #include "llvmWrapper/IR/Instructions.h"
 #include "Probe/Assertion.h"
 
@@ -334,10 +335,10 @@ Value *FreezeInserter::freezeValue(Value *V) {
   IGCLLVM::IRBuilder<> Builder(*F.getParent());
   if (auto *I = dyn_cast<Instruction>(V)) {
     BasicBlock::iterator AfterDef = *IGCLLVM::getInsertionPointAfterDef(I);
-    Builder.SetInsertPoint(AfterDef->getParent(), AfterDef);
+    IGCLLVM::setInsertPoint(Builder, AfterDef->getParent(), AfterDef);
   } else {
     // An argument is defined at the function entry.
-    Builder.SetInsertPoint(&F.getEntryBlock(), F.getEntryBlock().getFirstInsertionPt());
+    IGCLLVM::setInsertPoint(Builder, &F.getEntryBlock(), F.getEntryBlock().getFirstInsertionPt());
   }
 
   auto *FI = cast<FreezeInst>(Builder.CreateFreeze(V, V->getName() + ".fr"));
@@ -1036,7 +1037,7 @@ Value *ShrinkLoadPredicateImpl::createMask(Value *Pred, const UsePredicate &Use,
   if (Instruction *Def = laterDefinition(Pred, Use.Cond)) {
     std::optional<BasicBlock::iterator> AfterDef = IGCLLVM::getInsertionPointAfterDef(Def);
     IGC_ASSERT_MESSAGE(AfterDef.has_value(), "the mask insertion point is checked before the shrink starts");
-    Builder.SetInsertPoint((*AfterDef)->getParent(), *AfterDef);
+    IGCLLVM::setInsertPoint(Builder, (*AfterDef)->getParent(), *AfterDef);
   }
   Value *Cond = Negated ? Builder.CreateNot(Use.Cond, "predload.usepred.not") : Use.Cond;
   // An unconditional predicate shrinks to the condition itself, with nothing to AND.

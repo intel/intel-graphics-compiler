@@ -556,7 +556,7 @@ void ReductionCandidateGroup::reduceToPreheader(IGCLLVM::IRBuilder<> &IRB, SCEVE
     SmallVector<BasicBlock *, 4> Latches;
     L->getLoopLatches(Latches);
 
-    IRB.SetInsertPoint(L->getHeader(), L->getHeader()->begin());
+    IGCLLVM::setInsertPoint(IRB, L->getHeader(), L->getHeader()->begin());
     PHINode *Phi = IRB.CreatePHI(Pointer->getType(), Latches.size() + 1);
 
     Phi->addIncoming(Pointer, LPH);
