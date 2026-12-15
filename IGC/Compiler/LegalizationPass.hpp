@@ -89,6 +89,7 @@ protected:
   llvm::Value *addFCmpWithORD(llvm::FCmpInst &FC);
   llvm::Value *addFCmpWithUNO(llvm::FCmpInst &FC);
   llvm::Value *findInsert(llvm::Value *vector, unsigned int index);
+  void sinkBoolShufflesIntoCmps(llvm::Function &F);
   llvm::Type *LegalAllocaType(llvm::Type *type) const;
   llvm::Type *LegalStructAllocaType(llvm::Type *type) const;
 

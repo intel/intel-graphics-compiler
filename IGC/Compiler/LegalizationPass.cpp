@@ -95,6 +95,7 @@ bool Legalization::runOnFunction(Function &F) {
   // recalculate this field
   m_ctx->m_instrTypes.numInsts = 0;
 
+  sinkBoolShufflesIntoCmps(F);
   visit(F);
   foldBoolVectorBitCastPairs();
 
@@ -1584,6 +1585,34 @@ void Legalization::visitInsertElementInst(InsertElementInst &I) {
     unsigned int nbElement = (unsigned)cast<IGCLLVM::FixedVectorType>(I.getOperand(0)->getType())->getNumElements();
     Value *newVec = UndefValue::get(IGCLLVM::FixedVectorType::get(m_builder->getInt8Ty(), nbElement));
     PromoteInsertElement(&I, newVec);
+  }
+}
+
+// Shuffle the compared operands: the emitter cannot insert into a <N x i1> predicate register.
+// Runs before the visit, which may rewrite the compare into logic of compares.
+void Legalization::sinkBoolShufflesIntoCmps(Function &F) {
+  for (Instruction &I : make_early_inc_range(instructions(F))) {
+    auto *Shuffle = dyn_cast<ShuffleVectorInst>(&I);
+    if (!Shuffle || !Shuffle->getType()->getScalarType()->isIntegerTy(1))
+      continue;
+    auto *Cmp = dyn_cast<CmpInst>(Shuffle->getOperand(0));
+    // A shuffle of i1 compare operands would be the same unsupported shuffle.
+    if (!Cmp || !isa<PoisonValue>(Shuffle->getOperand(1)) ||
+        Cmp->getOperand(0)->getType()->getScalarType()->isIntegerTy(1))
+      continue;
+
+    m_builder->SetInsertPoint(Shuffle);
+    SmallVector<Value *, 2> ShuffledOperands;
+    for (Value *Operand : Cmp->operands())
+      ShuffledOperands.push_back(m_builder->CreateShuffleVector(Operand, Shuffle->getShuffleMask()));
+    Value *NewCmp =
+        m_builder->CreateCmp(Cmp->getPredicate(), ShuffledOperands[0], ShuffledOperands[1], Shuffle->getName());
+    if (auto *NewCmpInst = dyn_cast<Instruction>(NewCmp))
+      NewCmpInst->copyIRFlags(Cmp);
+    Shuffle->replaceAllUsesWith(NewCmp);
+    Shuffle->eraseFromParent();
+    if (Cmp->use_empty())
+      Cmp->eraseFromParent();
   }
 }
 
