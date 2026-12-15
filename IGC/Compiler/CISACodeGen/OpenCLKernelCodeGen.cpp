@@ -1896,10 +1896,13 @@ void COpenCLKernel::setOCLThreadPayloadLocalIDs(KernelArgs &args) {
       switch (arg.getArgType()) {
       case KernelArg::ArgType::IMPLICIT_LOCAL_ID_Z:
         m_kernelInfo.m_threadPayload.HasLocalIDz = true;
+        [[fallthrough]];
       case KernelArg::ArgType::IMPLICIT_LOCAL_ID_Y:
         m_kernelInfo.m_threadPayload.HasLocalIDy = true;
+        [[fallthrough]];
       case KernelArg::ArgType::IMPLICIT_LOCAL_ID_X:
         m_kernelInfo.m_threadPayload.HasLocalIDx = true;
+        [[fallthrough]];
       default:
         break;
       }
