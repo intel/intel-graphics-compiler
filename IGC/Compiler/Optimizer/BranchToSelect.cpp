@@ -570,20 +570,37 @@ int BranchToSelect::foldPressureDelta(BasicBlock *P, BasicBlock *MB, BasicBlock 
   return Delta;
 }
 
-// With loads speculated, a hoisted value can reach a load address on lanes the branch guard excluded. Drop what only
-// held on the guarded path: poison-generating flags (inbounds, nsw/nuw, exact) and load metadata asserting the result.
-static void dropSpeculationUB(Instruction *I) {
-  IGCLLVM::dropPoisonGeneratingAnnotations(I);
-  if (isa<LoadInst>(I)) {
+// A hoisted load now runs on lanes the branch guard excluded. Drop what only held on the guarded path: load metadata
+// asserting the result, and the poison-generating flags (inbounds, nsw/nuw, exact) of the hoisted instructions that
+// compute its address. Other hoisted values only feed a select, so they keep their flags.
+static void dropSpeculationUB(const SmallPtrSetImpl<Instruction *> &Hoisted) {
+  SmallVector<Instruction *, 8> Work;
+  SmallPtrSet<Instruction *, 8> Seen;
+  for (Instruction *I : Hoisted) {
+    if (!isa<LoadInst>(I))
+      continue;
     for (unsigned Kind :
          {LLVMContext::MD_nonnull, LLVMContext::MD_range, LLVMContext::MD_align, LLVMContext::MD_dereferenceable,
           LLVMContext::MD_dereferenceable_or_null, LLVMContext::MD_noundef})
       I->setMetadata(Kind, nullptr);
+    Work.push_back(I);
+  }
+  while (!Work.empty()) {
+    Instruction *I = Work.pop_back_val();
+    if (!Seen.insert(I).second)
+      continue;
+    if (!isa<LoadInst>(I))
+      IGCLLVM::dropPoisonGeneratingAnnotations(I);
+    for (Value *Op : I->operands())
+      if (auto *OpI = dyn_cast<Instruction>(Op))
+        if (Hoisted.contains(OpI))
+          Work.push_back(OpI);
   }
 }
 
 void BranchToSelect::hoistInto(BasicBlock *Blk, BasicBlock *P) {
   Instruction *InsertPt = P->getTerminator();
+  SmallPtrSet<Instruction *, 16> Hoisted;
   for (auto II = Blk->begin(), IE = Blk->end(); II != IE;) {
     Instruction *I = &*II++;
     if (I->isTerminator())
@@ -597,9 +614,10 @@ void BranchToSelect::hoistInto(BasicBlock *Blk, BasicBlock *P) {
       continue;
     }
     IGCLLVM::moveBefore(I, InsertPt);
-    if (m_speculateSLMLoads)
-      dropSpeculationUB(I);
+    Hoisted.insert(I);
   }
+  if (m_speculateSLMLoads)
+    dropSpeculationUB(Hoisted);
 }
 
 bool BranchToSelect::tryConvert(BasicBlock *P) {
