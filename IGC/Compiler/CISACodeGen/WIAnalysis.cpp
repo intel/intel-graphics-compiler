@@ -2316,6 +2316,8 @@ WIAnalysis::WIDependancy WIAnalysisRunner::calculate_dep(const AllocaInst *inst)
   for (auto *SI : depIt->second.lifetimes) {
     auto BB = SI->getParent();
     IGC_ASSERT(BB);
+    if (!DT->isReachableFromEntry(BB))
+      continue;
     if (!CommonDomBB)
       CommonDomBB = BB;
     else
