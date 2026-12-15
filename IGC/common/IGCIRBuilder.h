@@ -42,22 +42,17 @@ namespace llvm {
 template <typename T = ConstantFolder, typename InserterTy = IRBuilderDefaultInserter>
 class IGCIRBuilder : public IGCLLVM::IRBuilder<T, InserterTy> {
 public:
-  IGCIRBuilder(LLVMContext &C, const T &F, InserterTy I = InserterTy(), MDNode *FPMathTag = nullptr,
-               ArrayRef<OperandBundleDef> OpBundles = {})
-      : IGCLLVM::IRBuilder<T, InserterTy>(C, F, I, FPMathTag, OpBundles) {}
+  IGCIRBuilder(LLVMContext &C, const T &F, InserterTy I = InserterTy()) : IGCLLVM::IRBuilder<T, InserterTy>(C, F, I) {}
 
-  explicit IGCIRBuilder(LLVMContext &C, MDNode *FPMathTag = nullptr, ArrayRef<OperandBundleDef> OpBundles = {})
-      : IGCLLVM::IRBuilder<T, InserterTy>(C, FPMathTag, OpBundles) {}
+  explicit IGCIRBuilder(LLVMContext &C) : IGCLLVM::IRBuilder<T, InserterTy>(C) {}
 
   IGCIRBuilder(Module &M, const T &F, InserterTy I = InserterTy()) : IGCLLVM::IRBuilder<T, InserterTy>(M, F, I) {}
 
   explicit IGCIRBuilder(Module &M) : IGCLLVM::IRBuilder<T, InserterTy>(M) {}
 
-  explicit IGCIRBuilder(BasicBlock *TheBB, MDNode *FPMathTag = nullptr)
-      : IGCLLVM::IRBuilder<T, InserterTy>(TheBB, FPMathTag) {}
+  explicit IGCIRBuilder(BasicBlock *TheBB) : IGCLLVM::IRBuilder<T, InserterTy>(TheBB) {}
 
-  explicit IGCIRBuilder(Instruction *IP, MDNode *FPMathTag = nullptr, ArrayRef<OperandBundleDef> OpBundles = {})
-      : IGCLLVM::IRBuilder<T, InserterTy>(IP, FPMathTag, OpBundles) {}
+  explicit IGCIRBuilder(Instruction *IP) : IGCLLVM::IRBuilder<T, InserterTy>(IP) {}
 
   CallInst *CreateCall2(Value *Callee, Value *Arg1, Value *Arg2, const Twine &Name = "") {
     IGC_UNUSED(Name);

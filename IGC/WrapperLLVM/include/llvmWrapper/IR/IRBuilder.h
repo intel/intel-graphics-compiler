@@ -23,28 +23,18 @@ namespace IGCLLVM {
 template <typename T = llvm::ConstantFolder, typename InserterTy = llvm::IRBuilderDefaultInserter>
 class IRBuilder : public llvm::IRBuilder<T, InserterTy> {
 public:
-  IRBuilder(llvm::LLVMContext &C, const T &F, InserterTy I = InserterTy(), llvm::MDNode *FPMathTag = nullptr,
-            llvm::ArrayRef<llvm::OperandBundleDef> OpBundles = llvm::ArrayRef<llvm::OperandBundleDef>())
-      : llvm::IRBuilder<T, InserterTy>(C, F, I, FPMathTag, OpBundles) {}
+  IRBuilder(llvm::LLVMContext &C, const T &F, InserterTy I = InserterTy()) : llvm::IRBuilder<T, InserterTy>(C, F, I) {}
 
-  explicit IRBuilder(llvm::LLVMContext &C, llvm::MDNode *FPMathTag = nullptr,
-                     llvm::ArrayRef<llvm::OperandBundleDef> OpBundles = llvm::ArrayRef<llvm::OperandBundleDef>())
-      : llvm::IRBuilder<T, InserterTy>(C, FPMathTag, OpBundles) {}
+  explicit IRBuilder(llvm::LLVMContext &C) : llvm::IRBuilder<T, InserterTy>(C) {}
 
-  explicit IRBuilder(llvm::BasicBlock *TheBB, llvm::MDNode *FPMathTag = nullptr)
-      : llvm::IRBuilder<T, InserterTy>(TheBB, FPMathTag) {}
+  explicit IRBuilder(llvm::BasicBlock *TheBB) : llvm::IRBuilder<T, InserterTy>(TheBB) {}
 
-  explicit IRBuilder(llvm::Instruction *IP, llvm::MDNode *FPMathTag = nullptr,
-                     llvm::ArrayRef<llvm::OperandBundleDef> OpBundles = llvm::ArrayRef<llvm::OperandBundleDef>())
-      : llvm::IRBuilder<T, InserterTy>(IP, FPMathTag, OpBundles) {}
+  explicit IRBuilder(llvm::Instruction *IP) : llvm::IRBuilder<T, InserterTy>(IP) {}
 
-  IRBuilder(llvm::BasicBlock *TheBB, llvm::BasicBlock::iterator IP, const T &F, llvm::MDNode *FPMathTag = nullptr,
-            llvm::ArrayRef<llvm::OperandBundleDef> OpBundles = llvm::ArrayRef<llvm::OperandBundleDef>())
-      : llvm::IRBuilder<T, InserterTy>(TheBB, IP, F, FPMathTag, OpBundles) {}
+  IRBuilder(llvm::BasicBlock *TheBB, llvm::BasicBlock::iterator IP, const T &F)
+      : llvm::IRBuilder<T, InserterTy>(TheBB, IP, F) {}
 
-  IRBuilder(llvm::BasicBlock *TheBB, llvm::BasicBlock::iterator IP, llvm::MDNode *FPMathTag = nullptr,
-            llvm::ArrayRef<llvm::OperandBundleDef> OpBundles = llvm::ArrayRef<llvm::OperandBundleDef>())
-      : llvm::IRBuilder<T, InserterTy>(TheBB, IP, FPMathTag, OpBundles) {}
+  IRBuilder(llvm::BasicBlock *TheBB, llvm::BasicBlock::iterator IP) : llvm::IRBuilder<T, InserterTy>(TheBB, IP) {}
 
 #if LLVM_VERSION_MAJOR >= 24
   IRBuilder(llvm::Module &M, const T &F, InserterTy I = InserterTy()) : llvm::IRBuilder<T, InserterTy>(M, F, I) {}

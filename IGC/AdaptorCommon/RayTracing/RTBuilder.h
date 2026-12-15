@@ -181,23 +181,19 @@ public:
     init();
   }
 
-  explicit RTBuilder(BasicBlock *TheBB, const IGC::CodeGenContext &Ctx, MDNode *FPMathTag = nullptr)
-      : IGCIRBuilder<>(TheBB, FPMathTag), Ctx(Ctx), SysInfo(Ctx.platform.GetGTSystemInfo()) {
+  explicit RTBuilder(BasicBlock *TheBB, const IGC::CodeGenContext &Ctx)
+      : IGCIRBuilder<>(TheBB), Ctx(Ctx), SysInfo(Ctx.platform.GetGTSystemInfo()) {
     init();
   }
 
-  explicit RTBuilder(Instruction *IP, const IGC::CodeGenContext &Ctx, MDNode *FPMathTag = nullptr,
-                     ArrayRef<OperandBundleDef> OpBundles = ArrayRef<OperandBundleDef>())
-      : IGCIRBuilder<>(IP, FPMathTag, OpBundles), Ctx(Ctx), SysInfo(Ctx.platform.GetGTSystemInfo()) {
+  explicit RTBuilder(Instruction *IP, const IGC::CodeGenContext &Ctx)
+      : IGCIRBuilder<>(IP), Ctx(Ctx), SysInfo(Ctx.platform.GetGTSystemInfo()) {
     init();
   }
 
-  RTBuilder(BasicBlock *TheBB, BasicBlock::iterator IP, const IGC::CodeGenContext &Ctx, MDNode *FPMathTag = nullptr,
-            ArrayRef<OperandBundleDef> OpBundles = ArrayRef<OperandBundleDef>())
+  RTBuilder(BasicBlock *TheBB, BasicBlock::iterator IP, const IGC::CodeGenContext &Ctx)
       : IGCIRBuilder<>(*TheBB->getModule()), Ctx(Ctx), SysInfo(Ctx.platform.GetGTSystemInfo()) {
     init();
-    this->setDefaultFPMathTag(FPMathTag);
-    this->setDefaultOperandBundles(OpBundles);
     IGCLLVM::setInsertPoint(*this, TheBB, IP);
   }
 
