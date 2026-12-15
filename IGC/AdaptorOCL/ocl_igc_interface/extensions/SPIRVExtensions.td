@@ -413,12 +413,18 @@ def SPV_INTEL_bindless_images : ExperimentalExtension<
   AllOf<[isCoreChildOf<IGFX_XE_HPG_CORE>, Not<ExactPlatform<IGFX_PVC>>, Not<ExactPlatform<IGFX_CRI>>]>
 >;
 
-def SPV_EXT_float8 : ExperimentalExtension<
+def SPV_EXT_float8 : Extension<
   "SPV_EXT_float8",
-  [ Capability<"Float8EXT">,
-    Capability<"Float8CooperativeMatrixEXT"> ],
+  [ Capability<"Float8EXT", isCoreChildOf<IGFX_XE3P_CORE>> ],
   "https://github.khronos.org/SPIRV-Registry/extensions/EXT/SPV_EXT_float8.html",
-  isCoreChildOf<IGFX_XE3P_CORE>
+  InheritFromCapabilities
+>;
+
+def SPV_EXT_float8_experimental : ExperimentalExtension<
+  "SPV_EXT_float8",
+  [ Capability<"Float8CooperativeMatrixEXT", isCoreChildOf<IGFX_XE3P_CORE>> ],
+  "https://github.khronos.org/SPIRV-Registry/extensions/EXT/SPV_EXT_float8.html",
+  InheritFromCapabilities
 >;
 
 def SPV_EXT_shader_atomic_float16_add : Extension<
