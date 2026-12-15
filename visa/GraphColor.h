@@ -553,7 +553,6 @@ private:
                                      std::vector<unsigned char> &mask,
                                      const G4_SendgDesc *unifiedDesc);
   void updateDstMask(G4_INST *inst, bool checkCmodOnly);
-  static unsigned getByteSizeFromMask(AugmentationMasks type);
   bool isDefaultMaskDcl(G4_Declare *dcl, unsigned simdSize,
                         AugmentationMasks type);
   bool isDefaultMaskSubDeclare(unsigned char *mask, unsigned lb, unsigned rb,

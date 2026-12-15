@@ -3050,6 +3050,20 @@ void GlobalRA::updateSubRegAlignment(G4_SubReg_Align subAlign) {
   }
 }
 
+static unsigned getByteSizeFromMask(AugmentationMasks mask,
+                                    unsigned fallback = 0) {
+  switch (mask) {
+  case AugmentationMasks::Default16Bit:
+    return 2;
+  case AugmentationMasks::Default32Bit:
+    return 4;
+  case AugmentationMasks::Default64Bit:
+    return 8;
+  default:
+    return fallback;
+  }
+}
+
 int GlobalRA::getAlignFromAugBucket(G4_Declare *dcl) {
   if (GlobalRA::useGenericAugAlign(builder.getPlatformGeneration())) {
     // Return 0 if no special alignment is needed
@@ -3064,15 +3078,11 @@ int GlobalRA::getAlignFromAugBucket(G4_Declare *dcl) {
 
     if (!areAllDefsNoMask(topdcl) && !topdcl->getIsPartialDcl() &&
         topdclAugMask != AugmentationMasks::NonDefault) {
-      auto elemSizeToUse = topdcl->getElemSize();
-      if (elemSizeToUse < 4 && topdclAugMask == AugmentationMasks::Default32Bit)
-        // :uw with hstride 2 can also be Default32Bit and hence needs even
-        // alignment
-        elemSizeToUse = 4;
-      else if (elemSizeToUse < 8 &&
-               topdclAugMask == AugmentationMasks::Default64Bit)
-        elemSizeToUse = 8;
-
+      // A packed word in a word root already has 2-byte lane spacing.
+      // A stride-2 word and a packed dword alias of a qword root both have
+      // 4-byte lane spacing, which the augmentation mask records.
+      auto elemSizeToUse =
+          getByteSizeFromMask(topdclAugMask, topdcl->getElemSize());
       auto totalByteSize = elemSizeToUse * kernelSimdSizeToUse;
       auto bucketSpans2GRFs = [&]() {
         return totalByteSize > (unsigned)kernel.numEltPerGRF<Type_UB>() &&
@@ -3739,37 +3749,12 @@ void Augmentation::updateDstMask(G4_INST *inst, bool checkCmodOnly) {
   }
 }
 
-unsigned Augmentation::getByteSizeFromMask(AugmentationMasks type) {
-  if (type == AugmentationMasks::Default16Bit) {
-    return 2;
-  } else if (type == AugmentationMasks::Default32Bit) {
-    return 4;
-  } else if (type == AugmentationMasks::Default64Bit) {
-    return 8;
-  }
-
-  vISA_ASSERT_UNREACHABLE("Unexpected type of mask");
-
-  return 0;
-}
-
 AugmentationMasks
 GlobalRA::adjustAugMaskForSubDcl(const G4_Declare *subDcl,
                                  AugmentationMasks m) const {
-  unsigned byteSize = 0;
-  switch (m) {
-  case AugmentationMasks::Default16Bit:
-    byteSize = 2;
-    break;
-  case AugmentationMasks::Default32Bit:
-    byteSize = 4;
-    break;
-  case AugmentationMasks::Default64Bit:
-    byteSize = 8;
-    break;
-  default:
+  unsigned byteSize = getByteSizeFromMask(m);
+  if (!byteSize)
     return m;
-  }
 
   unsigned simdSize = kernel.getSimdSize();
   // treat simd32 as simd16 when the program is split in to 2 simd16.
@@ -3796,6 +3781,7 @@ bool Augmentation::isDefaultMaskDcl(G4_Declare *dcl, unsigned simdSize,
   auto &mask = gra.getMask(dcl);
 
   unsigned byteSize = getByteSizeFromMask(type);
+  vISA_ASSERT(byteSize, "Unexpected type of mask");
 
   // treat simd32 as simd16 when the program is split in to 2 simd16.
   // when a simd32 program is not split in to 2 simd16, but some sends
