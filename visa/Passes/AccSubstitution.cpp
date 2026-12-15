@@ -906,6 +906,8 @@ struct AccAssignment {
   // The latencies of the cross pipeline reads of an acc. nullptr means no
   // restriction on reusing an acc.
   const LatencyTable *LT = nullptr;
+  int expiredSrcAcc = -1; // Acc just freed by a direct source of current inst
+  bool expiredSrcIsPair = false; // The expired source uses both accs
 
   AccAssignment(int numGeneralAcc, IR_Builder &m_builder, bool initToTrue,
                 int issueCycles_, const LatencyTable *lt)
@@ -955,12 +957,46 @@ struct AccAssignment {
     return stall;
   }
 
+  // Return true if a read of the last value of accID before interval is in
+  // another pipeline, so that SWSB resolves the WAR from it to interval with a
+  // distance dependence.
+  bool hasCrossPipeRead(int accID, const AccInterval *interval) const {
+    const AccInterval *prev = lastExpired[accID];
+    if (!prev) {
+      return false;
+    }
+    G4_INST *writeInst = interval->inst;
+    for (auto I = prev->inst->use_begin(), E = prev->inst->use_end(); I != E;
+         ++I) {
+      G4_INST *readInst = I->first;
+      if (readInst->getLocalId() < writeInst->getLocalId() &&
+          isCrossPipeWAR(readInst, writeInst)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   // expire all intervals that end before the given interval
   void expireIntervals(AccInterval *interval) {
+    expiredSrcAcc = -1;
+    expiredSrcIsPair = false;
     for (auto iter = activeIntervals.begin(), iterEnd = activeIntervals.end();
          iter != iterEnd;) {
       AccInterval *active = *iter;
       if (active->lastUse <= interval->inst->getLocalId()) {
+        if (expiredSrcAcc < 0 &&
+            active->lastUse == interval->inst->getLocalId()) {
+          for (auto UI = active->inst->use_begin(),
+                    UE = active->inst->use_end();
+               UI != UE; ++UI) {
+            if (UI->first == interval->inst) {
+              expiredSrcAcc = active->assignedAcc;
+              expiredSrcIsPair = builder.needBothAcc(active->inst->getDst());
+              break;
+            }
+          }
+        }
         vISA_ASSERT(!freeAccs[active->assignedAcc],
                "active interval's acc should not be free");
         const AccInterval *expired = active->isPreAssigned ? nullptr : active;
@@ -1074,6 +1110,16 @@ struct AccAssignment {
     return bestAcc;
   }
 
+  // Assign acc (and acc + 1 if needed) to interval and make it active.
+  void setAcc(AccInterval *interval, int acc) {
+    interval->assignedAcc = acc;
+    freeAccs[acc] = false;
+    if (builder.needBothAcc(interval->inst->getDst())) {
+      freeAccs[acc + 1] = false;
+    }
+    activeIntervals.push_back(interval);
+  }
+
   // pick a free acc for this interval
   // returns true if a free acc is found, false otherwise
   bool assignAcc(AccInterval *interval) {
@@ -1117,6 +1163,29 @@ struct AccAssignment {
       endReg = (int)freeAccs.size();
     }
 
+    // In round-robin mode, prefer reusing an accumulator that just expired as a
+    // direct source of this instruction (in-place chain update). Keeping a
+    // single dependent chain on one accumulator leaves the next round-robin
+    // accumulator free so PI_localSchedule can interleave independent chains.
+    // Skip the reuse if an earlier read of the acc is in another pipeline,
+    // since it would add a short WAR dependence from that read to this
+    // instruction. A pair is only reused from a pair, so that both accs hold
+    // the value read by this instruction and only its reads need checking.
+    if (builder.doRoundRobinAccSub() && expiredSrcAcc >= 0 &&
+        expiredSrcAcc < endReg && (step != 2 || expiredSrcIsPair) &&
+        !hasCrossPipeRead(expiredSrcAcc, interval)) {
+      // findAcc checks the acc is free and allowed for the type. The round
+      // robin cursor is not advanced.
+      int srcStall = 0;
+      int srcAcc = findAcc(interval, expiredSrcAcc,
+                           std::min(expiredSrcAcc + step, endReg), step,
+                           forbidden, srcStall);
+      if (srcAcc != -1) {
+        setAcc(interval, srcAcc);
+        return true;
+      }
+    }
+
     // apply pair restriction in round robin.
     if (step == 2 && startReg % 2) {
       startReg++;
@@ -1140,12 +1209,7 @@ struct AccAssignment {
       return false;
     }
 
-    interval->assignedAcc = acc;
-    freeAccs[acc] = false;
-    if (builder.needBothAcc(interval->inst->getDst())) {
-      freeAccs[acc + 1] = false;
-    }
-    activeIntervals.push_back(interval);
+    setAcc(interval, acc);
 
     if (builder.doRoundRobinAccSub() || curAcc != 0) {
       curAcc = acc + step;  // Assign to next start
