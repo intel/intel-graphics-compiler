@@ -284,12 +284,14 @@ bool isAllowedStub(Instruction *I) {
 }
 
 bool IGCVectorizer::isSafeToVectorizeSIMD32(Instruction *I) {
-  bool IsExtract = llvm::isa<ExtractElementInst>(I);
-  // only insert elements with a constant index are supported, a variable
-  // index has no constant lane to map into the generated vector
-  bool IsInsert = llvm::isa<InsertElementInst>(I) && llvm::isa<ConstantInt>(I->getOperand(2));
-  bool Result = isPHISafe(I) || IsExtract || IsInsert;
-  return Result;
+  if (!IGC_IS_FLAG_ENABLED(VectorizerAllowSIMD32)) {
+    bool IsExtract = llvm::isa<ExtractElementInst>(I);
+    bool IsInsert = llvm::isa<InsertElementInst>(I) && llvm::isa<ConstantInt>(I->getOperand(2));
+    return isPHISafe(I) || IsExtract || IsInsert;
+  }
+  if (isAllowedStub(I) || llvm::isa<BitCastInst>(I))
+    return false;
+  return isSafeToVectorizeSIMD16(I);
 }
 
 bool IGCVectorizer::isSafeToVectorizeSIMD16(Instruction *I) {
@@ -852,6 +854,11 @@ bool IGCVectorizer::handleCMPInstruction(VecArr &Slice) {
 
   if (!IsSliceUniform) {
     PRINT_LOG_NL("Select is stub vectorized, not uniform");
+    return true;
+  }
+
+  if (Slice.size() > SIMDSize) {
+    PRINT_LOG_NL("Select is stub vectorized, predicate is wider than supported, stub vectorized");
     return true;
   }
 

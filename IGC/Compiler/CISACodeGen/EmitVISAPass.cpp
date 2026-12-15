@@ -4985,34 +4985,13 @@ void EmitPass::FPTrunc(const SSource sources[2], const DstModifier &modifier) {
   src[0] = GetSrcVariable(sources[0]);
   if (IGC_IS_FLAG_ENABLED(EnableVectorEmitter) && sources[0].value->getType()->isVectorTy()) {
 
-    if (!isTaggedSimpleAluVectorized(m_currentEmitInst))
-      IGC_ASSERT_EXIT_MESSAGE(numLanes(m_encoder->GetSimdSize()) == 16,
-                              "As of now Vector Emission is only supported for SIMD16");
     unsigned VectorSize = getVectorSize(sources[0].value);
 
-    // float is 4 bytes --> divide by 4
-    unsigned NumberOfFloatsThatFitInRegister = m_currShader->getGRFSize() / 4;
     for (unsigned i = 0; i < VectorSize; ++i) {
-
-      // this is FPTrunc we move from 32bits to 16 this gives us factor of 2
-      unsigned row = i / 2;
-      // now we can fit twice as many half floats into the same register:
-      // .decl vector331 v_type=G type=f num_elts=128 align=wordx32
-      // .decl vectorized_cast v_type=G type=hf num_elts=128 align=wordx32
-      // mov (M1, 16) vectorized_cast(0,0 <-- this is odd col)<1>
-      // vector331(0,0)<1;1,0> mov (M1, 16) vectorized_cast(0,16 <-- this is
-      // even col)<1> vector331(1,0)<1;1,0>
-      unsigned col = (i % 2) * NumberOfFloatsThatFitInRegister;
       SetSourceModifiers(0, sources[0]);
       setVectorSrcElement(0, src[0], i);
       m_encoder->SetDstModifier(modifier);
-
-      if (src[0]->IsUniform() && m_destination->IsUniform())
-        m_encoder->SetDstSubReg(i);
-      else {
-        m_encoder->SetDstSubVar(row);
-        m_encoder->SetDstSubReg(col);
-      }
+      setVectorDstElement(m_destination, i);
 
       m_encoder->Cast(m_destination, src[0]);
       m_encoder->Push();
@@ -5031,16 +5010,12 @@ void EmitPass::Sub(const SSource sources[2], const DstModifier &modifier) {
 
   if (IGC_IS_FLAG_ENABLED(EnableVectorEmitter) && IsPossible) {
 
-    if (!isTaggedSimpleAluVectorized(m_currentEmitInst))
-      IGC_ASSERT_MESSAGE(m_encoder->GetSimdSize() == lanesToSIMDMode(16),
-                         "As of now Vector Emission is only supported for SIMD16");
-
     unsigned VectorSize = getVectorSize(sources[0].value);
     IGC_ASSERT_MESSAGE(VectorSize == getVectorSize(sources[1].value), "operands must have same vector types");
 
     bool AllUniform = src[0]->IsUniform() && src[1]->IsUniform() && m_destination->IsUniform();
 
-    bool CanEmitThisSize = (VectorSize <= 16) && isPowerOf2_32(VectorSize);
+    bool CanEmitThisSize = (VectorSize <= numLanes(m_currShader->m_SIMDSize)) && isPowerOf2_32(VectorSize);
 
     if (IGC_IS_FLAG_ENABLED(VectorizerUniformValueVectorizationEnabled) && AllUniform) {
       if (CanEmitThisSize) {
@@ -5086,10 +5061,7 @@ void EmitPass::Sub(const SSource sources[2], const DstModifier &modifier) {
       setVectorSrcElement(0, src[0], i);
       setVectorSrcElement(1, src[1], i);
 
-      if (src[0]->IsUniform() && src[1]->IsUniform())
-        m_encoder->SetDstSubReg(i);
-      else
-        m_encoder->SetDstSubVar(i);
+      setVectorDstElement(m_destination, i);
 
       m_encoder->Add(m_destination, src[0], src[1]);
       m_encoder->Push();
@@ -5140,10 +5112,13 @@ bool EmitPass::isVectorEmissionPossible(const SSource sources[2], CVariable *src
 // a uniform vector keeps its elements packed, element Elem is a subregister,
 // a non-uniform vector keeps every element in its own SIMD row
 void EmitPass::setVectorSrcElement(unsigned SrcNum, CVariable *Src, unsigned Elem) {
-  if (Src->IsUniform())
-    m_encoder->SetSrcSubReg(SrcNum, Elem);
-  else
-    m_encoder->SetSrcSubVar(SrcNum, Elem);
+  unsigned Stride = Src->IsUniform() ? 1 : numLanes(m_currShader->m_SIMDSize);
+  m_encoder->SetSrcSubReg(SrcNum, Elem * Stride);
+}
+
+void EmitPass::setVectorDstElement(CVariable *Dst, unsigned Elem) {
+  unsigned Stride = Dst->IsUniform() ? 1 : numLanes(m_currShader->m_SIMDSize);
+  m_encoder->SetDstSubReg(Elem * Stride);
 }
 
 void EmitPass::Add(const SSource sources[2], const DstModifier &modifier) {
@@ -5155,10 +5130,6 @@ void EmitPass::Add(const SSource sources[2], const DstModifier &modifier) {
   bool IsPossible = isVectorEmissionPossible(sources, src);
 
   if (IGC_IS_FLAG_ENABLED(EnableVectorEmitter) && IsPossible) {
-
-    if (!isTaggedSimpleAluVectorized(m_currentEmitInst))
-      IGC_ASSERT_EXIT_MESSAGE(numLanes(m_encoder->GetSimdSize()) == 16,
-                              "As of now Vector Emission is only supported for SIMD16");
 
     bool AllUniform = src[0]->IsUniform() && src[1]->IsUniform() && m_destination->IsUniform();
     // cannot emit 16 SIMD if SIMD SIZE is set to 8, but can emit 4
@@ -5212,10 +5183,7 @@ void EmitPass::Add(const SSource sources[2], const DstModifier &modifier) {
       setVectorSrcElement(0, src[0], i);
       setVectorSrcElement(1, src[1], i);
 
-      if (src[0]->IsUniform() && src[1]->IsUniform())
-        m_encoder->SetDstSubReg(i);
-      else
-        m_encoder->SetDstSubVar(i);
+      setVectorDstElement(m_destination, i);
 
       m_encoder->Add(m_destination, src[0], src[1]);
       m_encoder->Push();
@@ -5237,9 +5205,6 @@ void EmitPass::Mul(const SSource sources[2], const DstModifier &modifier) {
 
   if (IGC_IS_FLAG_ENABLED(EnableVectorEmitter) && IsPossible) {
 
-    if (!isTaggedSimpleAluVectorized(m_currentEmitInst))
-      IGC_ASSERT_EXIT_MESSAGE(numLanes(m_encoder->GetSimdSize()) == 16,
-                              "As of now Vector Emission is only supported for SIMD16");
     unsigned VectorSize = getVectorSize(sources[0].value);
     IGC_ASSERT_MESSAGE(VectorSize == getVectorSize(sources[1].value), "operands must have same vector types");
 
@@ -5291,10 +5256,7 @@ void EmitPass::Mul(const SSource sources[2], const DstModifier &modifier) {
 
       setVectorSrcElement(0, src[0], i);
       setVectorSrcElement(1, src[1], i);
-      if (src[0]->IsUniform() && src[1]->IsUniform())
-        m_encoder->SetDstSubReg(i);
-      else
-        m_encoder->SetDstSubVar(i);
+      setVectorDstElement(m_destination, i);
 
       m_encoder->Mul(m_destination, src[0], src[1]);
       m_encoder->Push();
@@ -5320,10 +5282,6 @@ void EmitPass::Shl(const SSource sources[2], const DstModifier &modifier) {
   bool IsPossible = isVectorEmissionPossible(sources, src);
 
   if (IGC_IS_FLAG_ENABLED(EnableVectorEmitter) && IsPossible) {
-
-    if (!isTaggedSimpleAluVectorized(m_currentEmitInst))
-      IGC_ASSERT_EXIT_MESSAGE(numLanes(m_encoder->GetSimdSize()) == 16,
-                              "As of now Vector Emission is only supported for SIMD16");
 
     bool AllUniform = src[0]->IsUniform() && src[1]->IsUniform() && m_destination->IsUniform();
 
@@ -5375,10 +5333,7 @@ void EmitPass::Shl(const SSource sources[2], const DstModifier &modifier) {
       setVectorSrcElement(0, src[0], i);
       setVectorSrcElement(1, src[1], i);
 
-      if (src[0]->IsUniform() && src[1]->IsUniform())
-        m_encoder->SetDstSubReg(i);
-      else
-        m_encoder->SetDstSubVar(i);
+      setVectorDstElement(m_destination, i);
 
       m_encoder->Shl(m_destination, src[0], src[1]);
       m_encoder->Push();
@@ -5407,9 +5362,6 @@ void EmitPass::Div(const SSource sources[2], const DstModifier &modifier) {
   if (IGC_IS_FLAG_ENABLED(EnableVectorEmitter) && sources[0].value->getType()->isVectorTy() &&
       sources[1].value->getType()->isVectorTy()) {
 
-    if (!isTaggedSimpleAluVectorized(m_currentEmitInst))
-      IGC_ASSERT_EXIT_MESSAGE(numLanes(m_encoder->GetSimdSize()) == 16,
-                              "As of now Vector Emission is only supported for SIMD16");
     unsigned VectorSize = getVectorSize(sources[0].value);
     bool AllUniform = src[0]->IsUniform() && src[1]->IsUniform() && m_destination->IsUniform();
     bool CanEmitThisSize = (VectorSize <= numLanes(m_currShader->m_SIMDSize)) && isPowerOf2_32(VectorSize);
@@ -5431,10 +5383,7 @@ void EmitPass::Div(const SSource sources[2], const DstModifier &modifier) {
 
       setVectorSrcElement(0, src[0], i);
       setVectorSrcElement(1, src[1], i);
-      if (src[0]->IsUniform() && src[1]->IsUniform())
-        m_encoder->SetDstSubReg(i);
-      else
-        m_encoder->SetDstSubVar(i);
+      setVectorDstElement(m_destination, i);
 
       m_encoder->Div(m_destination, src[0], src[1]);
       m_encoder->Push();
@@ -5453,9 +5402,6 @@ void EmitPass::Inv(const SSource sources[2], const DstModifier &modifier) {
     // that's why we are in INV
     src[0] = GetSrcVariable(sources[1]);
 
-    if (!isTaggedSimpleAluVectorized(m_currentEmitInst))
-      IGC_ASSERT_EXIT_MESSAGE(numLanes(m_encoder->GetSimdSize()) == 16,
-                              "As of now Vector Emission is only supported for SIMD16");
     unsigned VectorSize = getVectorSize(sources[0].value);
 
     bool AllUniform = src[0]->IsUniform() && m_destination->IsUniform();
@@ -5474,10 +5420,7 @@ void EmitPass::Inv(const SSource sources[2], const DstModifier &modifier) {
       SetSourceModifiers(0, sources[1]);
 
       setVectorSrcElement(0, src[0], i);
-      if (src[0]->IsUniform())
-        m_encoder->SetDstSubReg(i);
-      else
-        m_encoder->SetDstSubVar(i);
+      setVectorDstElement(m_destination, i);
       m_encoder->Inv(m_destination, src[0]);
       m_encoder->Push();
     }
@@ -5494,9 +5437,6 @@ void EmitPass::MaxNum(const SSource sources[2], const DstModifier &modifier) {
   if (IGC_IS_FLAG_ENABLED(EnableVectorEmitter) && sources[0].value->getType()->isVectorTy() &&
       sources[1].value->getType()->isVectorTy()) {
 
-    if (!isTaggedSimpleAluVectorized(m_currentEmitInst))
-      IGC_ASSERT_EXIT_MESSAGE(numLanes(m_encoder->GetSimdSize()) == 16,
-                              "As of now Vector Emission is only supported for SIMD16");
     unsigned VectorSize = getVectorSize(sources[0].value);
 
     bool AllUniform = src[0]->IsUniform() && src[1]->IsUniform() && m_destination->IsUniform();
@@ -5524,10 +5464,7 @@ void EmitPass::MaxNum(const SSource sources[2], const DstModifier &modifier) {
       setVectorSrcElement(0, src[0], i);
       setVectorSrcElement(1, src[1], i);
 
-      if (src[0]->IsUniform() && src[1]->IsUniform())
-        m_encoder->SetDstSubReg(i);
-      else
-        m_encoder->SetDstSubVar(i);
+      setVectorDstElement(m_destination, i);
 
       m_encoder->Max(m_destination, src[0], src[1]);
       m_encoder->Push();
@@ -5542,10 +5479,6 @@ void EmitPass::MaxNum(const SSource sources[2], const DstModifier &modifier) {
 void EmitPass::Exp2(const SSource sources[2], const DstModifier &modifier) {
 
   if (IGC_IS_FLAG_ENABLED(EnableVectorEmitter) && sources[0].value->getType()->isVectorTy()) {
-
-    if (!isTaggedSimpleAluVectorized(m_currentEmitInst))
-      IGC_ASSERT_MESSAGE(m_encoder->GetSimdSize() == lanesToSIMDMode(16),
-                         "As of now Vector Emission is only supported for SIMD16");
 
     unsigned VectorSize = getVectorSize(sources[0].value);
 
@@ -5566,10 +5499,7 @@ void EmitPass::Exp2(const SSource sources[2], const DstModifier &modifier) {
       SetSourceModifiers(0, sources[0]);
 
       setVectorSrcElement(0, src[0], i);
-      if (AllUniform)
-        m_encoder->SetDstSubReg(i);
-      else
-        m_encoder->SetDstSubVar(i);
+      setVectorDstElement(m_destination, i);
       m_encoder->Exp(m_destination, src[0]);
       m_encoder->Push();
     }
@@ -5617,11 +5547,7 @@ void EmitPass::VectorMad(const SSource sources[3], const DstModifier &modifier) 
     setVectorSrcElement(0, src[0], i);
     setVectorSrcElement(1, src[1], i);
     setVectorSrcElement(2, src[2], i);
-
-    if (AllUniform)
-      m_encoder->SetDstSubReg(i);
-    else
-      m_encoder->SetDstSubVar(i);
+    setVectorDstElement(m_destination, i);
 
     m_encoder->Mad(m_destination, src[0], src[1], src[2]);
     m_encoder->Push();
@@ -5636,10 +5562,6 @@ void EmitPass::FDiv(const SSource sources[2], const DstModifier &modifier) {
   bool IsPossible = isVectorEmissionPossible(sources, src);
 
   if (IGC_IS_FLAG_ENABLED(EnableVectorEmitter) && IsPossible) {
-
-    if (!isTaggedSimpleAluVectorized(m_currentEmitInst))
-      IGC_ASSERT_EXIT_MESSAGE(numLanes(m_encoder->GetSimdSize()) == 16,
-                              "As of now Vector Emission is only supported for SIMD16");
     if (isVectorOfOnes(sources[0].value))
       Inv(sources, modifier);
     else
@@ -5698,9 +5620,6 @@ void EmitPass::VectorCMP(llvm::CmpInst::Predicate pred, const SSource sources[2]
     dst = m_currShader->BitCast(m_destination, src[0]->GetType());
   }
 
-  if (!isTaggedSimpleAluVectorized(m_currentEmitInst))
-    IGC_ASSERT_EXIT_MESSAGE(numLanes(m_encoder->GetSimdSize()) == 16,
-                            "As of now Vector Emission is only supported for SIMD16");
   unsigned VectorSize = getVectorSize(sources[0].value);
 
   bool AllUniform = src[0]->IsUniform() && src[1]->IsUniform() && m_destination->IsUniform();
@@ -5971,11 +5890,7 @@ void EmitPass::VectorSelect(const SSource sources[3], const DstModifier &modifie
     SetSourceModifiers(1, sources[2]);
     setVectorSrcElement(0, src[1], i);
     setVectorSrcElement(1, src[2], i);
-
-    if (AllUniform)
-      m_encoder->SetDstSubReg(i);
-    else
-      m_encoder->SetDstSubVar(i);
+    setVectorDstElement(m_destination, i);
 
     m_encoder->SetDstModifier(modifier);
     m_encoder->SetPredicateMode(modifier.predMode);
@@ -6549,12 +6464,8 @@ void EmitPass::emitSplat(llvm::Instruction *Inst) {
 
   unsigned NumElem = cast<IGCLLVM::FixedVectorType>(Inst->getType())->getNumElements();
 
-  auto SIMD = m_currShader->m_State.m_dispatchSize;
-  const bool IsSimd16 = (SIMD == SIMDMode::SIMD16);
   const bool IsTypeAllowed = isVectorTypeAllowed(Inst);
 
-  if (!IsSimd16)
-    IGC_ASSERT_EXIT_MESSAGE(0, "emit splat: only simd 16 supported");
   if (!IsTypeAllowed)
     IGC_ASSERT_EXIT_MESSAGE(0, "emit splat: only 32 bit types supported");
 
@@ -6569,10 +6480,7 @@ void EmitPass::emitSplat(llvm::Instruction *Inst) {
   }
 
   for (unsigned i = 0; i < NumElem; ++i) {
-    if (m_destination->IsUniform())
-      m_encoder->SetDstSubReg(i);
-    else
-      m_encoder->SetDstSubVar(i);
+    setVectorDstElement(m_destination, i);
     m_encoder->Copy(m_destination, Src);
     m_encoder->Push();
   }

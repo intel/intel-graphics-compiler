@@ -1,30 +1,47 @@
 ; UNSUPPORTED: system-windows
 ; REQUIRES: regkeys
 
-; RUN: igc_opt -S -dce -platformmtl -igc-emit-visa --regkey=DumpVISAASMToConsole=1 -simd-mode 16 < %s | FileCheck %s
-; RUN: igc_opt -S -dce -platformpvc -igc-emit-visa --regkey=DumpVISAASMToConsole=1 -simd-mode 16 < %s | FileCheck %s
-; RUN: igc_opt -S -dce -platformbmg -igc-emit-visa --regkey=DumpVISAASMToConsole=1 -simd-mode 16 < %s | FileCheck %s
-; RUN: igc_opt -S -dce -platformPtl -igc-emit-visa --regkey=DumpVISAASMToConsole=1 -simd-mode 16 < %s | FileCheck %s
+; RUN: igc_opt -S -dce -platformmtl -igc-emit-visa --regkey=DumpVISAASMToConsole=1 -simd-mode 16 < %s | FileCheck %s --check-prefixes=CHECK,GRF32
+; RUN: igc_opt -S -dce -platformpvc -igc-emit-visa --regkey=DumpVISAASMToConsole=1 -simd-mode 16 < %s | FileCheck %s --check-prefixes=CHECK,GRF64
+; RUN: igc_opt -S -dce -platformbmg -igc-emit-visa --regkey=DumpVISAASMToConsole=1 -simd-mode 16 < %s | FileCheck %s --check-prefixes=CHECK,GRF64
+; RUN: igc_opt -S -dce -platformPtl -igc-emit-visa --regkey=DumpVISAASMToConsole=1 -simd-mode 16 < %s | FileCheck %s --check-prefixes=CHECK,GRF64
 
 ; CHECK: .decl vector331 v_type=G type=f num_elts=128
 ; CHECK: .decl vectorized_cast v_type=G type=hf num_elts=128
 
-; CHECK: exp (M1, 16) vectorized_intrinsic(0,0)<1> vector331(0,0)<1;1,0>
-; CHECK: exp (M1, 16) vectorized_intrinsic(1,0)<1> vector331(1,0)<1;1,0>
-; CHECK: exp (M1, 16) vectorized_intrinsic(2,0)<1> vector331(2,0)<1;1,0>
-; CHECK: exp (M1, 16) vectorized_intrinsic(3,0)<1> vector331(3,0)<1;1,0>
-; CHECK: exp (M1, 16) vectorized_intrinsic(4,0)<1> vector331(4,0)<1;1,0>
-; CHECK: exp (M1, 16) vectorized_intrinsic(5,0)<1> vector331(5,0)<1;1,0>
-; CHECK: exp (M1, 16) vectorized_intrinsic(6,0)<1> vector331(6,0)<1;1,0>
-; CHECK: exp (M1, 16) vectorized_intrinsic(7,0)<1> vector331(7,0)<1;1,0>
-; CHECK:  max (M1, 16) vectorized_intrinsic2(0,0)<1> vectorized_intrinsic(0,0)<1;1,0> vector331(0,0)<1;1,0>
-; CHECK:  max (M1, 16) vectorized_intrinsic2(1,0)<1> vectorized_intrinsic(1,0)<1;1,0> vector331(1,0)<1;1,0>
-; CHECK:  max (M1, 16) vectorized_intrinsic2(2,0)<1> vectorized_intrinsic(2,0)<1;1,0> vector331(2,0)<1;1,0>
-; CHECK:  max (M1, 16) vectorized_intrinsic2(3,0)<1> vectorized_intrinsic(3,0)<1;1,0> vector331(3,0)<1;1,0>
-; CHECK:  max (M1, 16) vectorized_intrinsic2(4,0)<1> vectorized_intrinsic(4,0)<1;1,0> vector331(4,0)<1;1,0>
-; CHECK:  max (M1, 16) vectorized_intrinsic2(5,0)<1> vectorized_intrinsic(5,0)<1;1,0> vector331(5,0)<1;1,0>
-; CHECK:  max (M1, 16) vectorized_intrinsic2(6,0)<1> vectorized_intrinsic(6,0)<1;1,0> vector331(6,0)<1;1,0>
-; CHECK:  max (M1, 16) vectorized_intrinsic2(7,0)<1> vectorized_intrinsic(7,0)<1;1,0> vector331(7,0)<1;1,0>
+; GRF64: exp (M1, 16) vectorized_intrinsic(0,0)<1> vector331(0,0)<1;1,0>
+; GRF64: exp (M1, 16) vectorized_intrinsic(1,0)<1> vector331(1,0)<1;1,0>
+; GRF64: exp (M1, 16) vectorized_intrinsic(2,0)<1> vector331(2,0)<1;1,0>
+; GRF64: exp (M1, 16) vectorized_intrinsic(3,0)<1> vector331(3,0)<1;1,0>
+; GRF64: exp (M1, 16) vectorized_intrinsic(4,0)<1> vector331(4,0)<1;1,0>
+; GRF64: exp (M1, 16) vectorized_intrinsic(5,0)<1> vector331(5,0)<1;1,0>
+; GRF64: exp (M1, 16) vectorized_intrinsic(6,0)<1> vector331(6,0)<1;1,0>
+; GRF64: exp (M1, 16) vectorized_intrinsic(7,0)<1> vector331(7,0)<1;1,0>
+; GRF64:  max (M1, 16) vectorized_intrinsic2(0,0)<1> vectorized_intrinsic(0,0)<1;1,0> vector331(0,0)<1;1,0>
+; GRF64:  max (M1, 16) vectorized_intrinsic2(1,0)<1> vectorized_intrinsic(1,0)<1;1,0> vector331(1,0)<1;1,0>
+; GRF64:  max (M1, 16) vectorized_intrinsic2(2,0)<1> vectorized_intrinsic(2,0)<1;1,0> vector331(2,0)<1;1,0>
+; GRF64:  max (M1, 16) vectorized_intrinsic2(3,0)<1> vectorized_intrinsic(3,0)<1;1,0> vector331(3,0)<1;1,0>
+; GRF64:  max (M1, 16) vectorized_intrinsic2(4,0)<1> vectorized_intrinsic(4,0)<1;1,0> vector331(4,0)<1;1,0>
+; GRF64:  max (M1, 16) vectorized_intrinsic2(5,0)<1> vectorized_intrinsic(5,0)<1;1,0> vector331(5,0)<1;1,0>
+; GRF64:  max (M1, 16) vectorized_intrinsic2(6,0)<1> vectorized_intrinsic(6,0)<1;1,0> vector331(6,0)<1;1,0>
+; GRF64:  max (M1, 16) vectorized_intrinsic2(7,0)<1> vectorized_intrinsic(7,0)<1;1,0> vector331(7,0)<1;1,0>
+
+; GRF32: exp (M1, 16) vectorized_intrinsic(0,0)<1> vector331(0,0)<1;1,0>
+; GRF32: exp (M1, 16) vectorized_intrinsic(2,0)<1> vector331(2,0)<1;1,0>
+; GRF32: exp (M1, 16) vectorized_intrinsic(4,0)<1> vector331(4,0)<1;1,0>
+; GRF32: exp (M1, 16) vectorized_intrinsic(6,0)<1> vector331(6,0)<1;1,0>
+; GRF32: exp (M1, 16) vectorized_intrinsic(8,0)<1> vector331(8,0)<1;1,0>
+; GRF32: exp (M1, 16) vectorized_intrinsic(10,0)<1> vector331(10,0)<1;1,0>
+; GRF32: exp (M1, 16) vectorized_intrinsic(12,0)<1> vector331(12,0)<1;1,0>
+; GRF32: exp (M1, 16) vectorized_intrinsic(14,0)<1> vector331(14,0)<1;1,0>
+; GRF32:  max (M1, 16) vectorized_intrinsic2(0,0)<1> vectorized_intrinsic(0,0)<1;1,0> vector331(0,0)<1;1,0>
+; GRF32:  max (M1, 16) vectorized_intrinsic2(2,0)<1> vectorized_intrinsic(2,0)<1;1,0> vector331(2,0)<1;1,0>
+; GRF32:  max (M1, 16) vectorized_intrinsic2(4,0)<1> vectorized_intrinsic(4,0)<1;1,0> vector331(4,0)<1;1,0>
+; GRF32:  max (M1, 16) vectorized_intrinsic2(6,0)<1> vectorized_intrinsic(6,0)<1;1,0> vector331(6,0)<1;1,0>
+; GRF32:  max (M1, 16) vectorized_intrinsic2(8,0)<1> vectorized_intrinsic(8,0)<1;1,0> vector331(8,0)<1;1,0>
+; GRF32:  max (M1, 16) vectorized_intrinsic2(10,0)<1> vectorized_intrinsic(10,0)<1;1,0> vector331(10,0)<1;1,0>
+; GRF32:  max (M1, 16) vectorized_intrinsic2(12,0)<1> vectorized_intrinsic(12,0)<1;1,0> vector331(12,0)<1;1,0>
+; GRF32:  max (M1, 16) vectorized_intrinsic2(14,0)<1> vectorized_intrinsic(14,0)<1;1,0> vector331(14,0)<1;1,0>
 
 define spir_kernel void @_attn_fwd(half addrspace(1)* %0, half addrspace(1)* %1, half addrspace(1)* %2, float %3, i8 addrspace(1)* %4, float addrspace(1)* %5, <8 x i32> %r0, <8 x i32> %payloadHeader, i8* %privateBase, i32 %bufferOffset, i32 %bufferOffset1, i32 %bufferOffset2, i32 %bufferOffset3, i32 %bufferOffset4) {
   br label %._crit_edge

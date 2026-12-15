@@ -88,6 +88,7 @@ public:
 
   bool isVectorEmissionPossible(const SSource sources[2], CVariable *src[2]);
   void setVectorSrcElement(unsigned SrcNum, CVariable *Src, unsigned Elem);
+  void setVectorDstElement(CVariable *Dst, unsigned Elem);
 
   void Frc(const SSource &source, const DstModifier &modifier);
   void Floor(const SSource &source, const DstModifier &modifier);

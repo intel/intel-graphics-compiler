@@ -7,11 +7,20 @@
 ;============================ end_copyright_notice =============================
 
 ; REQUIRES: regkeys, llvm-16-plus
-; RUN: igc_opt -S  --igc-vectorizer -dce --regkey=VectorizerLog=1 --regkey=VectorizerLogToErr=1 --platformbmg < %s 2>&1 | FileCheck %s
+; RUN: igc_opt -S  --igc-vectorizer -dce --platformbmg --regkey=VectorizerLog=1 --regkey=VectorizerLogToErr=1 < %s 2>&1 | FileCheck %s --check-prefix=DEFAULT
+; RUN: igc_opt -S  --igc-vectorizer -dce --platformbmg --regkey=VectorizerAllowSIMD32=1 < %s 2>&1 | FileCheck %s
 
-; CHECK: SIMD Size: 32
-; CHECK: Operand [1]:  First:   %17 = fmul fast float %9, %1
-; CHECK-NEXT: Not safe to vectorize
+; DEFAULT: SIMD Size: 32
+; DEFAULT: Operand [1]:  First:   %17 = fmul fast float %9, %1
+; DEFAULT-NEXT: Not safe to vectorize
+; DEFAULT-NOT: vectorized_binary
+
+; CHECK-LABEL: @quux(
+; CHECK: %vectorized_phi = phi <8 x float> [ zeroinitializer, %0 ], [ [[DPAS:%.*]], %._crit_edge ]
+; CHECK: %vectorized_intrinsic = call <8 x float> @llvm.exp2.v8f32(<8 x float> zeroinitializer)
+; CHECK: %vectorized_binary = fmul fast <8 x float> %vectorized_intrinsic, %vectorized_phi
+; CHECK: [[FIRST:%.*]] = call <8 x float> @llvm.genx.GenISA.sub.group.dpas.v8f32.v8f32.v8i16.v8i32(<8 x float> %vectorized_binary,
+; CHECK: [[DPAS]] = call <8 x float> @llvm.genx.GenISA.sub.group.dpas.v8f32.v8f32.v8i16.v8i32(<8 x float> [[FIRST]],
 
 target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
 target triple = "spir64-unknown-unknown"
