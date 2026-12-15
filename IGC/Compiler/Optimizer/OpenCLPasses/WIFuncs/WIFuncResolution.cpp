@@ -894,8 +894,9 @@ void LowerImplicitArgIntrinsics::visitCallInst(CallInst &CI) {
         // Compute offset to current lane
         auto Expr2 = Builder.CreateMul(SimdLaneId, ConstantInt::get(SimdLaneId->getType(), 2));
 
-        Result = Builder.CreateAdd(Builder.CreateZExt(Expr1, LocalIDBase->getType()),
-                                   Builder.CreateZExt(Expr2, LocalIDBase->getType()));
+        auto *LaneOffset = Builder.CreateZExt(Expr2, LocalIDBase->getType());
+        auto *ComponentOffset = Builder.CreateZExt(Expr1, LocalIDBase->getType());
+        Result = Builder.CreateAdd(ComponentOffset, LaneOffset);
 
         Result = Builder.CreateAdd(Result, ThreadBaseOffset);
       }
