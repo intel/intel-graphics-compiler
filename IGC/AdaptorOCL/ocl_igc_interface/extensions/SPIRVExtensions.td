@@ -456,11 +456,11 @@ def SPV_EXT_bfloat16_arithmetic : Extension<
   AllPlatformsWithBF16Support
 >;
 
-def SPV_INTEL_int4 : ExperimentalExtension<
+def SPV_INTEL_int4 : Extension<
   "SPV_INTEL_int4",
   [ Capability<"Int4TypeINTEL", isCoreChildOf<IGFX_XE3P_CORE>>,
     Capability<"Int4CooperativeMatrixINTEL", NotSupported> ],
-  "https://github.com/KhronosGroup/SPIRV-Registry/blob/main/extensions/INTEL/SPV_INTEL_int4.asciidoc",
+  "https://github.khronos.org/SPIRV-Registry/extensions/INTEL/SPV_INTEL_int4.html",
   InheritFromCapabilities
 >;
 

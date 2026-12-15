@@ -332,14 +332,14 @@ This document lists all SPIR-V extensions supported by IGC and their platform re
 
 ## SPV_INTEL_int4
 
-**Specification**: https://github.com/KhronosGroup/SPIRV-Registry/blob/main/extensions/INTEL/SPV_INTEL_int4.asciidoc
+**Specification**: https://github.khronos.org/SPIRV-Registry/extensions/INTEL/SPV_INTEL_int4.html
 
 **Capabilities**:
 
 - **Int4TypeINTEL**
-  > **Experimentally supported on**: XE3P+ (NVL P, CRI)
+  > **Supported On**: XE3P+ (NVL P, CRI)
 - **Int4CooperativeMatrixINTEL**
-  > **Experimentally supported on**: Not supported
+  > **Supported On**: Not supported
 
 ---
 
