@@ -61,8 +61,7 @@ SPDX-License-Identifier: MIT
 // RUN: -DCACHE_CONTROL=read_cache_control_l1_iar_l3_cached_intel" \
 // RUN: -internal_options "-cl-ext=-all,+cl_intel_subgroup_extended_block_read_cacheopts" | FileCheck %s --check-prefix=CHECK-IAR-CA
 
-// CHECK-IAR-CA: lsc_load_block2d.ugm.ri.ca
-
+// CHECK-IAR-CA: lsc_load_block2d.ugm.ca.ca
 
 __attribute__((intel_reqd_sub_group_size(16))) kernel void
 test(global INPUT_TYPE *input, const global int2 *coord,

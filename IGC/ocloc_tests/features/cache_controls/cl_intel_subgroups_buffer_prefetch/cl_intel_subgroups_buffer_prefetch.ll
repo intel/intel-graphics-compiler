@@ -501,67 +501,67 @@ define spir_kernel void @test_iar_cached(i8 addrspace(1)* %uc_in ,i16 addrspace(
 entry:
 
   %decorated_uc_ptr = getelementptr inbounds i8, i8 addrspace(1)* %uc_in, i32 0, !spirv.Decorations !18
-; CHECK: lsc_load.ugm.ri.ca (M1_NM, 1)  %null:d32x4t  flat[{{.*}}]:a64
+; CHECK: lsc_load.ugm.ca.ca (M1_NM, 1)  %null:d32x4t  flat[{{.*}}]:a64
   call spir_func void @_Z33intel_sub_group_block_prefetch_ucPU3AS1Kh(i8 addrspace(1)* %decorated_uc_ptr)
 
-; CHECK: lsc_load.ugm.ri.ca (M1_NM, 1)  %null:d32x8t  flat[{{.*}}]:a64
+; CHECK: lsc_load.ugm.ca.ca (M1_NM, 1)  %null:d32x8t  flat[{{.*}}]:a64
   call spir_func void @_Z34intel_sub_group_block_prefetch_uc2PU3AS1Kh(i8 addrspace(1)* %decorated_uc_ptr)
 
-; CHECK: lsc_load.ugm.ri.ca (M1_NM, 1)  %null:d32x16t  flat[{{.*}}]:a64
+; CHECK: lsc_load.ugm.ca.ca (M1_NM, 1)  %null:d32x16t  flat[{{.*}}]:a64
   call spir_func void @_Z34intel_sub_group_block_prefetch_uc4PU3AS1Kh(i8 addrspace(1)* %decorated_uc_ptr)
 
-; CHECK: lsc_load.ugm.ri.ca (M1_NM, 1)  %null:d32x32t  flat[{{.*}}]:a64
+; CHECK: lsc_load.ugm.ca.ca (M1_NM, 1)  %null:d32x32t  flat[{{.*}}]:a64
   call spir_func void @_Z34intel_sub_group_block_prefetch_uc8PU3AS1Kh(i8 addrspace(1)* %decorated_uc_ptr)
 
-; CHECK: lsc_load.ugm.ri.ca (M1_NM, 1)  %null:d32x64t  flat[{{.*}}]:a64
+; CHECK: lsc_load.ugm.ca.ca (M1_NM, 1)  %null:d32x64t  flat[{{.*}}]:a64
   call spir_func void @_Z35intel_sub_group_block_prefetch_uc16PU3AS1Kh(i8 addrspace(1)* %decorated_uc_ptr)
 
 
   %decorated_us_ptr = getelementptr inbounds i16, i16 addrspace(1)* %us_in, i32 0, !spirv.Decorations !18
-; CHECK: lsc_load.ugm.ri.ca (M1_NM, 1)  %null:d32x8t  flat[{{.*}}]:a64
+; CHECK: lsc_load.ugm.ca.ca (M1_NM, 1)  %null:d32x8t  flat[{{.*}}]:a64
   call spir_func void @_Z33intel_sub_group_block_prefetch_usPU3AS1Kt(i16 addrspace(1)* %decorated_us_ptr)
 
-; CHECK: lsc_load.ugm.ri.ca (M1_NM, 1)  %null:d32x16t  flat[{{.*}}]:a64
+; CHECK: lsc_load.ugm.ca.ca (M1_NM, 1)  %null:d32x16t  flat[{{.*}}]:a64
   call spir_func void @_Z34intel_sub_group_block_prefetch_us2PU3AS1Kt(i16 addrspace(1)* %decorated_us_ptr)
 
-; CHECK: lsc_load.ugm.ri.ca (M1_NM, 1)  %null:d32x32t  flat[{{.*}}]:a64
+; CHECK: lsc_load.ugm.ca.ca (M1_NM, 1)  %null:d32x32t  flat[{{.*}}]:a64
   call spir_func void @_Z34intel_sub_group_block_prefetch_us4PU3AS1Kt(i16 addrspace(1)* %decorated_us_ptr)
 
-; CHECK: lsc_load.ugm.ri.ca (M1_NM, 1)  %null:d32x64t  flat[{{.*}}]:a64
+; CHECK: lsc_load.ugm.ca.ca (M1_NM, 1)  %null:d32x64t  flat[{{.*}}]:a64
   call spir_func void @_Z34intel_sub_group_block_prefetch_us8PU3AS1Kt(i16 addrspace(1)* %decorated_us_ptr)
 
-; CHECK: lsc_load.ugm.ri.ca (M1_NM, 1)  %null:d32x64t  flat[{{.*}}]:a64
-; CHECK: lsc_load.ugm.ri.ca (M1_NM, 1)  %null:d32x64t  flat[{{.*}}+0x100]:a64
+; CHECK: lsc_load.ugm.ca.ca (M1_NM, 1)  %null:d32x64t  flat[{{.*}}]:a64
+; CHECK: lsc_load.ugm.ca.ca (M1_NM, 1)  %null:d32x64t  flat[{{.*}}+0x100]:a64
   call spir_func void @_Z35intel_sub_group_block_prefetch_us16PU3AS1Kt(i16 addrspace(1)* %decorated_us_ptr)
 
 
   %decorated_ui_ptr = getelementptr inbounds i32, i32 addrspace(1)* %ui_in, i32 0, !spirv.Decorations !18
-; CHECK: lsc_load.ugm.ri.ca (M1_NM, 1)  %null:d32x16t  flat[{{.*}}]:a64
+; CHECK: lsc_load.ugm.ca.ca (M1_NM, 1)  %null:d32x16t  flat[{{.*}}]:a64
   call spir_func void @_Z33intel_sub_group_block_prefetch_uiPU3AS1Kj(i32 addrspace(1)* %decorated_ui_ptr)
 
-; CHECK: lsc_load.ugm.ri.ca (M1_NM, 1)  %null:d32x32t  flat[{{.*}}]:a64
+; CHECK: lsc_load.ugm.ca.ca (M1_NM, 1)  %null:d32x32t  flat[{{.*}}]:a64
   call spir_func void @_Z34intel_sub_group_block_prefetch_ui2PU3AS1Kj(i32 addrspace(1)* %decorated_ui_ptr)
 
-; CHECK: lsc_load.ugm.ri.ca (M1_NM, 1)  %null:d32x64t  flat[{{.*}}]:a64
+; CHECK: lsc_load.ugm.ca.ca (M1_NM, 1)  %null:d32x64t  flat[{{.*}}]:a64
   call spir_func void @_Z34intel_sub_group_block_prefetch_ui4PU3AS1Kj(i32 addrspace(1)* %decorated_ui_ptr)
 
-; CHECK: lsc_load.ugm.ri.ca (M1_NM, 1)  %null:d32x64t  flat[{{.*}}]:a64
-; CHECK: lsc_load.ugm.ri.ca (M1_NM, 1)  %null:d32x64t  flat[{{.*}}+0x100]:a64
+; CHECK: lsc_load.ugm.ca.ca (M1_NM, 1)  %null:d32x64t  flat[{{.*}}]:a64
+; CHECK: lsc_load.ugm.ca.ca (M1_NM, 1)  %null:d32x64t  flat[{{.*}}+0x100]:a64
   call spir_func void @_Z34intel_sub_group_block_prefetch_ui8PU3AS1Kj(i32 addrspace(1)* %decorated_ui_ptr)
 
 
   %decorated_ul_ptr = getelementptr inbounds i64, i64 addrspace(1)* %ul_in, i32 0, !spirv.Decorations !18
-; CHECK: lsc_load.ugm.ri.ca (M1_NM, 1)  %null:d64x16t  flat[{{.*}}]:a64
+; CHECK: lsc_load.ugm.ca.ca (M1_NM, 1)  %null:d64x16t  flat[{{.*}}]:a64
   call spir_func void @_Z33intel_sub_group_block_prefetch_ulPU3AS1Km(i64 addrspace(1)* %decorated_ul_ptr)
 
-; CHECK: lsc_load.ugm.ri.ca (M1_NM, 1)  %null:d64x32t  flat[{{.*}}]:a64
+; CHECK: lsc_load.ugm.ca.ca (M1_NM, 1)  %null:d64x32t  flat[{{.*}}]:a64
   call spir_func void @_Z34intel_sub_group_block_prefetch_ul2PU3AS1Km(i64 addrspace(1)* %decorated_ul_ptr)
 
-; CHECK: lsc_load.ugm.ri.ca (M1_NM, 1)  %null:d64x64t  flat[{{.*}}]:a64
+; CHECK: lsc_load.ugm.ca.ca (M1_NM, 1)  %null:d64x64t  flat[{{.*}}]:a64
   call spir_func void @_Z34intel_sub_group_block_prefetch_ul4PU3AS1Km(i64 addrspace(1)* %decorated_ul_ptr)
 
-; CHECK: lsc_load.ugm.ri.ca (M1_NM, 1)  %null:d64x64t  flat[{{.*}}]:a64
-; CHECK: lsc_load.ugm.ri.ca (M1_NM, 1)  %null:d64x64t  flat[{{.*}}+0x200]:a64
+; CHECK: lsc_load.ugm.ca.ca (M1_NM, 1)  %null:d64x64t  flat[{{.*}}]:a64
+; CHECK: lsc_load.ugm.ca.ca (M1_NM, 1)  %null:d64x64t  flat[{{.*}}+0x200]:a64
   call spir_func void @_Z34intel_sub_group_block_prefetch_ul8PU3AS1Km(i64 addrspace(1)* %decorated_ul_ptr)
 
   ret void

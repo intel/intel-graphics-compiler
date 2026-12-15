@@ -63,6 +63,12 @@ std::optional<unsigned> GetOperandCacheControlIndex(GenISAIntrinsic::ID Id) {
   case GenISAIntrinsic::GenISA_LSCPrefetch:
   case GenISAIntrinsic::GenISA_LSCLoadStatus:
     return 4;
+  case GenISAIntrinsic::GenISA_LSCSimdBlockPrefetch:
+    return 3;
+  case GenISAIntrinsic::GenISA_LSC2DBlockPrefetchAddrPayload:
+    return 9;
+  case GenISAIntrinsic::GenISA_LSC2DBlockPrefetch:
+    return 12;
   case GenISAIntrinsic::GenISA_LSCAtomicInts:
   case GenISAIntrinsic::GenISA_LSCAtomicFP32:
   case GenISAIntrinsic::GenISA_LSCAtomicFP64:
@@ -361,12 +367,13 @@ bool LSCCacheHints::TryApplyRovOrForceList(const ModuleMetaData *ModMD, llvm::In
 // cache-control decisions are resolved here:
 //   - GenISA_LSCLoad / LSCLoadWithSideEffects / LSCLoadBlock:
 //       constant-buffer load override.
-//   - GenISA_LSCPrefetch / LSCLoadStatus:
+//   - GenISA_LSCPrefetch / LSCLoadStatus / LSCSimdBlockPrefetch /
+//     LSC2DBlockPrefetch / LSC2DBlockPrefetchAddrPayload:
 //       prefetch validation (read-invalidate / PVC-XL-A0 default).
 //   - GenISA_LSCAtomic{Ints,FP32,FP64,BF16}:
 //       LscAtomicCacheControlOverride.
-// Pure-read operand intrinsics (LSCLoadCmask, store family, LSC2DBlock*) carry
-// no decision today, so they are intentionally NOT listed: leaving their
+// Pure-read operand intrinsics (LSCLoadCmask, store family, other LSC2DBlock*)
+// carry no decision today, so they are intentionally NOT listed: leaving their
 // frontend operand untouched still propagates to downstream consumers unchanged.
 bool LSCCacheHints::IsOperandChannelIntrinsic(const llvm::Instruction &I) {
   const GenIntrinsicInst *II = dyn_cast<GenIntrinsicInst>(&I);
@@ -382,9 +389,7 @@ bool LSCCacheHints::ResolveOperandCacheControl(llvm::Instruction &I) {
     return false;
   CodeGenContext *pContext = getAnalysis<CodeGenContextWrapper>().getCodeGenContext();
 
-  // Operand index of the immediate cache control for each intrinsic family.
-  //   load/prefetch -> op4
-  //   atomic        -> op5
+  // Operand index of the immediate cache control.
   const std::optional<unsigned> CacheOpIdx = GetOperandCacheControlIndex(II->getIntrinsicID());
   if (!CacheOpIdx)
     return false;
@@ -409,19 +414,38 @@ bool LSCCacheHints::ResolveOperandCacheControl(llvm::Instruction &I) {
       FinalEnum = static_cast<unsigned>(*CbEnum);
     break;
 
-  // (B) Prefetch validation. Check the resolved cache opts and, when an invalid
-  // state is detected, rewrite the operand to LSC_L1C_WT_L3C_WB (enum 4), which
-  // resolves to {CACHED,CACHED}. Valid inputs are left untouched.
+  // (B) Prefetch validation. Invalidate-after-read in L1 is not allowed for
+  // prefetch: rewrite it to LSC_L1C_WT_L3C_WB (enum 4), which resolves to
+  // {CACHED,CACHED}, or, when L2 is invalidate-after-read too, to
+  // LSC_LDCC_L1C_L2C_L3C.
+  // PVC XL A0 does not allow {DEFAULT,DEFAULT}: rewrite it to enum 4 too.
+  // Valid inputs are left untouched.
   case GenISAIntrinsic::GenISA_LSCPrefetch:
+  case GenISAIntrinsic::GenISA_LSCSimdBlockPrefetch:
+  case GenISAIntrinsic::GenISA_LSC2DBlockPrefetch:
+  case GenISAIntrinsic::GenISA_LSC2DBlockPrefetchAddrPayload:
   case GenISAIntrinsic::GenISA_LSCLoadStatus: {
     const LSC_CACHE_OPTS opts = IGC::translateLSCCacheControlsEnum(static_cast<LSC_L1_L3_CC>(CurEnum),
                                                                    /*isLoad=*/true, &I, *pContext);
-    const bool RIInvalid = (opts.l1 == LSC_CACHING_READINVALIDATE && opts.l3 == LSC_CACHING_CACHED);
+    const bool RIInvalid = (opts.l1 == LSC_CACHING_READINVALIDATE);
     const auto &PI = pContext->platform.getPlatformInfo();
     const bool PvcXlA0DefaultInvalid = (opts.l1 == LSC_CACHING_DEFAULT && opts.l3 == LSC_CACHING_DEFAULT &&
                                         PI.eProductFamily == IGFX_PVC && PI.usRevId < REVISION_B);
-    if (RIInvalid || PvcXlA0DefaultInvalid)
+    if (RIInvalid) {
+      pContext->EmitWarning("InvalidateAfterRead cache control is not supported for prefetch. "
+                            "Applying cached configuration.",
+                            &I);
+      switch (opts.l2) {
+      case LSC_CACHING_READINVALIDATE:
+        FinalEnum = static_cast<unsigned>(LSC_LDCC_L1C_L2C_L3C);
+        break;
+      default:
+        FinalEnum = static_cast<unsigned>(LSC_L1C_WT_L3C_WB);
+        break;
+      }
+    } else if (PvcXlA0DefaultInvalid) {
       FinalEnum = static_cast<unsigned>(LSC_L1C_WT_L3C_WB);
+    }
     break;
   }
 

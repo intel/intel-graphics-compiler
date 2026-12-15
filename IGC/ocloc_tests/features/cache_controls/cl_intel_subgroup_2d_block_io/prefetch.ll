@@ -105,7 +105,7 @@ entry:
 define spir_kernel void @test_iar_cached(i8 addrspace(1)* %input, <2 x i32> %coord) !intel_reqd_sub_group_size !24 {
 entry:
   %decorated_ptr = getelementptr inbounds i8, i8 addrspace(1)* %input, i32 0, !spirv.Decorations !18
-; CHECK: lsc_load_block2d.ugm.ri.ca (M1, 1)  %null:d8.64x32nn  flat[{{.*}},0x1FF,0x2D,0x1FF,{{.*}},{{.*}}]
+; CHECK: lsc_load_block2d.ugm.ca.ca (M1, 1)  %null:d8.64x32nn  flat[{{.*}},0x1FF,0x2D,0x1FF,{{.*}},{{.*}}]
   call spir_func void @_Z45intel_sub_group_2d_block_prefetch_8b_32r16x4cPU3AS1viiiDv2_i(i8 addrspace(1)* %decorated_ptr, i32 512, i32 46, i32 512, <2 x i32> %coord)
   ret void
 }
