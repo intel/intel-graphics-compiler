@@ -73,7 +73,7 @@ private:
   Instruction *CreateSubGroup2DBlockOperation(llvm::CallInst &CI, llvm::StringRef funcName, bool isRead);
 
   /// LSC Fence intrinsics call method
-  Instruction *CreateLSCFenceIntrinsicCallInst();
+  Instruction *CreateLSCFenceIntrinsicCallInst(CallInst &CI);
 
   Instruction *CreateLSCFenceEvictToMemory();
 
@@ -380,7 +380,7 @@ void LSCFuncsResolution::visitCallInst(CallInst &CI) {
     lscCall = CreateLSCFenceEvictToMemory();
   } else if (IGCLLVM::starts_with(FN, LSCFuncsResolution::PREFIX_LSC_FENCE)) {
     // LSC fence
-    lscCall = CreateLSCFenceIntrinsicCallInst();
+    lscCall = CreateLSCFenceIntrinsicCallInst(CI);
   } else {
     // not an LSC message, bail silently
     return;
@@ -1339,7 +1339,7 @@ Instruction *LSCFuncsResolution::CreateLSCStoreCmaskIntrinsicCallInst(bool isLoc
   return lscCall;
 }
 
-Instruction *LSCFuncsResolution::CreateLSCFenceIntrinsicCallInst() {
+Instruction *LSCFuncsResolution::CreateLSCFenceIntrinsicCallInst(CallInst &CI) {
   LSC_SFID memPort = decodeSfidFromName();
 
   auto context = m_pCtx;
@@ -1358,13 +1358,31 @@ Instruction *LSCFuncsResolution::CreateLSCFenceIntrinsicCallInst() {
           : getImmediateEnum(1, LSC_FENCE_OP_NONE, LSC_FENCE_OP_FLUSHL3) // immediate flush type
   };
 
+  auto scope = dyn_cast<ConstantInt>(args[1]);
+
+  if (scope && (scope->getZExtValue() == LSC_SCOPE_SYSACQ || scope->getZExtValue() == LSC_SCOPE_SYSREL)) {
+    if (context->platform.isIntegratedGraphics() || context->platform.isCoreXE2()) {
+      // Global memory fences are not needed on integrated devices or on Xe2 platforms.
+      m_instsToErase.insert(&CI);
+      return nullptr;
+    }
+    if (!context->platform.supportSystemFence()) {
+      reportError("platform does not support system fence");
+    }
+    if (memPort != LSC_UGM && memPort != LSC_TGM) {
+      reportError("LSC system scope is available for UGM data-port only");
+    }
+  }
+
   Function *lscFunc =
       GenISAIntrinsic::getDeclaration(m_pCurrInstFunc->getParent(), GenISAIntrinsic::GenISA_LSCFence, {});
   Instruction *lscCall = CallInst::Create(lscFunc, args, "", IGCLLVM::insertPosition(m_pCurrInst));
   return lscCall;
 }
 
-// Resolve __builtin_IB_lsc_fence_evict_to_memory(): a system release fence, plus flush_l3 on XE_HPG.
+// Resolve __builtin_IB_lsc_fence_evict_to_memory() builtin.
+// For XE platforms it is represented by the sequence of
+// evict followed by lush_l3 calls.
 Instruction *LSCFuncsResolution::CreateLSCFenceEvictToMemory() {
   auto context = m_pCtx;
 
@@ -1372,9 +1390,16 @@ Instruction *LSCFuncsResolution::CreateLSCFenceEvictToMemory() {
     return nullptr;
   }
 
+  LSC_SCOPE scope = LSC_SCOPE_GPU;
+
+  if (context->platform.isCoreChildOf(IGFX_XE3_CORE) ||
+      (context->platform.getPlatformInfo().eProductFamily == IGFX_LUNARLAKE)) {
+    scope = LSC_SCOPE_SYSREL;
+  }
+
   Value *args[3]{
-      getConstantInt32(LSC_UGM),          // immediate sfid
-      getConstantInt32(LSC_SCOPE_SYSREL), // immediate scope of the fence
+      getConstantInt32(LSC_UGM), // immediate sfid
+      getConstantInt32(scope),   // immediate scope of the fence
       (context->platform.getPlatformInfo().eRenderCoreFamily == IGFX_XE_HPC_CORE)
           ? getConstantInt32(LSC_FENCE_OP_NONE)
           : getConstantInt32(LSC_FENCE_OP_EVICT) // immediate flush type

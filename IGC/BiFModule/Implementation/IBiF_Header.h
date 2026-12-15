@@ -41,7 +41,6 @@ SPDX-License-Identifier: MIT
 extern __constant int __SVML;
 
 void __intel_workgroup_barrier(int Memory, int Semantics);
-void __intel_global_barrier(bool systemScope);
 
 OVERLOADABLE int __intel_relaxed_isnan(float x);
 OVERLOADABLE int __intel_relaxed_isinf(float x);
