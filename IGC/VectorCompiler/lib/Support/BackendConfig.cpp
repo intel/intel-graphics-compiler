@@ -576,7 +576,6 @@ void GenXBackendOptions::applyLLVMOptions(StringRef Args) {
   if (!cl::ExpandResponseFiles(Saver, RspTokenizer, Argv))
     return;
 #endif
-  const auto &Registered = cl::getRegisteredOptions();
 
   for (std::size_t I = 0; I < Argv.size(); ++I) {
     StringRef Name, Val;
@@ -641,10 +640,10 @@ void GenXBackendOptions::applyLLVMOptions(StringRef Args) {
       continue;
     // Like cl::ParseCommandLineOptions, skip the value of any other option
     // that requires one: in "-filter-print-funcs -enable-mad=false" the second
-    // token is a value. Other tokens are ignored: vc::Compile() has already
-    // passed the same string to cl::ParseCommandLineOptions, which reports
+    // token is a value. Other tokens come only from user -llvm-options, which
+    // vc::Compile() also passes to cl::ParseCommandLineOptions; that reports
     // invalid options.
-    if (cl::Option *Opt = Registered.lookup(Name);
+    if (cl::Option *Opt = cl::getRegisteredOptions().lookup(Name);
         Opt && Opt->getValueExpectedFlag() == cl::ValueRequired)
       TakeValue();
   }

@@ -151,8 +151,18 @@ using namespace IGC;
 namespace TC {
 
 static std::mutex llvm_mutex;
+static thread_local bool LLVMMutexHeld = false;
 
-void UnlockMutex() { llvm_mutex.unlock(); }
+// Called after a crash was caught on this thread, when scope guards were skipped.
+void UnlockMutex() {
+  if (LLVMMutexHeld) {
+    LLVMMutexHeld = false;
+    llvm_mutex.unlock();
+  }
+#if defined(IGC_VC_ENABLED)
+  vc::releaseGlobalState();
+#endif // defined(IGC_VC_ENABLED)
+}
 
 bool ProcessElfInput(STB_TranslateInputArgs &InputArgs, STB_TranslateOutputArgs &OutputArgs,
                      IGC::OpenCLProgramContext &Context, PLATFORM &platform, const TB_DATA_FORMAT &outType,
@@ -1045,7 +1055,9 @@ bool TranslateBuildSPMD(const STB_TranslateInputArgs *pInputArgs, STB_TranslateO
   // Setting mutex to ensure that single thread will enter and setup this flag.
   {
     const std::lock_guard<std::mutex> lock(llvm_mutex);
+    LLVMMutexHeld = true;
     IGC::applyLLVMOptionDefaults(IGC::LLVMOptionScope::OCL);
+    LLVMMutexHeld = false;
   }
 
   if (IGC_IS_FLAG_ENABLED(QualityMetricsEnable)) {
@@ -1411,13 +1423,8 @@ bool TranslateBuildVC(const STB_TranslateInputArgs *pInputArgs, STB_TranslateOut
   IGC_ASSERT(pInputArgs->pOptions &&
              (strstr(pInputArgs->pOptions, "-vc-codegen") || strstr(pInputArgs->pOptions, "-cmc")));
 
-  // Currently, VC compiler effectively uses global variables to store
-  // some configuration information. This may lead to problems
-  // during multi-threaded compilations. The mutex below serializes
-  // the whole compilation process.
-  // This is a temporary measure till a proper re-design is done.
-  const std::lock_guard<std::mutex> lock(llvm_mutex);
-
+  // Without user -llvm-options vc::Compile() doesn't write LLVM options, so VC
+  // compilations may run concurrently.
   std::error_code status =
       vc::translateBuild(pInputArgs, pOutputArgs, inputDataFormatTemp, IGCPlatform, profilingTimerResolution);
   return !status;
@@ -1460,6 +1467,7 @@ bool TranslateBuild(const STB_TranslateInputArgs *pInputArgs, STB_TranslateOutpu
 
 #if defined(IGC_VC_ENABLED)
   // if VC option was specified, go to VC compilation directly.
+  // VC takes no llvm_mutex, so it can still race with OpenCL compiles in this process.
   if (pInputArgs->pOptions && (strstr(pInputArgs->pOptions, "-vc-codegen") || strstr(pInputArgs->pOptions, "-cmc"))) {
     return TranslateBuildVC(pInputArgs, pOutputArgs, inputDataFormatTemp, IGCPlatform, profilingTimerResolution,
                             inputShHash);
