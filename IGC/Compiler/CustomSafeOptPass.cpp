@@ -2166,13 +2166,22 @@ void CustomSafeOptPass::visitBinaryOperator(BinaryOperator &I) {
       if (src0imm || src1imm) {
         llvm::Instruction *nextInst = llvm::dyn_cast<llvm::Instruction>(*(I.user_begin()));
         if (nextInst && nextInst->getOpcode() == Instruction::Add) {
-          bool IBothFlags = isa<OverflowingBinaryOperator>(I) && I.hasNoSignedWrap() && I.hasNoUnsignedWrap();
+          bool INSW = isa<OverflowingBinaryOperator>(I) && I.hasNoSignedWrap();
+          bool IBothFlags = INSW && I.hasNoUnsignedWrap();
           bool NextBothFlags = nextInst->hasNoSignedWrap() && nextInst->hasNoUnsignedWrap();
           bool PreserveNSW = IBothFlags && NextBothFlags;
+          // MemOpt needs nsw on both adds to prove sign-extended GEP indices adjacent:
+          // sext((x - 1) + w) and sext(x + w) are provably adjacent, sext((x + w) - 1) and sext(x + w) are not.
+          auto IsSExtGEPIndex = [](User *U) {
+            return isa<SExtInst>(U) && llvm::any_of(U->users(), [](User *UU) { return isa<GetElementPtrInst>(UU); });
+          };
+          bool KeepNSWForGEPIndex =
+              INSW && nextInst->hasNoSignedWrap() && !PreserveNSW && llvm::any_of(nextInst->users(), IsSExtGEPIndex);
           ConstantInt *secondSrc0imm = dyn_cast<ConstantInt>(nextInst->getOperand(0));
           ConstantInt *secondSrc1imm = dyn_cast<ConstantInt>(nextInst->getOperand(1));
           // found 2 add instructions to swap srcs
-          if (!secondSrc0imm && !secondSrc1imm && nextInst->getOperand(0) != nextInst->getOperand(1)) {
+          if (!KeepNSWForGEPIndex && !secondSrc0imm && !secondSrc1imm &&
+              nextInst->getOperand(0) != nextInst->getOperand(1)) {
             for (int i = 0; i < 2; i++) {
               if (nextInst->getOperand(i) == &I) {
                 Value *newAdd =
