@@ -65,6 +65,7 @@ set(IGC_WrapperLLVM_HDR
     "${CMAKE_CURRENT_SOURCE_DIR}/include/llvmWrapper/IR/LLVMContext.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/llvmWrapper/IR/Module.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/llvmWrapper/IR/Operator.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/llvmWrapper/IR/PassInstrumentation.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/llvmWrapper/IR/PatternMatch.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/llvmWrapper/IR/Type.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/llvmWrapper/IR/User.h"

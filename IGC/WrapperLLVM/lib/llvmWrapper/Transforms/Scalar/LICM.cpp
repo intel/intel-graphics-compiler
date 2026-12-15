@@ -29,6 +29,7 @@ SPDX-License-Identifier: MIT
 
 #include "llvmWrapper/Analysis/LPMAABridge.h"
 #include "llvmWrapper/Analysis/TargetLibraryInfo.h"
+#include "llvmWrapper/IR/PassInstrumentation.h"
 #include "llvmWrapper/Transforms/Scalar/LICM.h"
 #include "llvmWrapper/Transforms/InitializePasses.h"
 #include "Compiler/IGCPassSupport.h"
@@ -59,9 +60,9 @@ bool LICMLegacyPassWrapper::runOnFunction(Function &F) {
   // loops would fail the assertion yet be skipped by LICMPass::run() anyway.
   // Returning false marks them as skipped, suppressing the assertion.
   PassInstrumentationCallbacks PIC;
-  PIC.registerShouldRunOptionalPassCallback([](StringRef, Any IR) -> bool {
-    const Loop *const *LPtr = any_cast<const Loop *>(&IR);
-    return !LPtr || !*LPtr || (*LPtr)->isLoopSimplifyForm();
+  PIC.registerShouldRunOptionalPassCallback([](StringRef, PassIRUnitRef IR) -> bool {
+    const Loop *L = getPassIRUnit<Loop>(IR);
+    return !L || L->isLoopSimplifyForm();
   });
 
   LoopAnalysisManager LAM;

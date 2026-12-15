@@ -15,6 +15,7 @@ SPDX-License-Identifier: MIT
 #include "common/Stats.hpp"
 #include "common/igc_regkeys.hpp"
 #include "llvmWrapper/ADT/StringRef.h"
+#include "llvmWrapper/IR/PassInstrumentation.h"
 
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/IR/Module.h>
@@ -75,14 +76,6 @@ bool igcIsPrintAfter(StringRef PN) {
   return false;
 }
 
-// Dump callbacks operate on module IR. Function passes run via a module adaptor and
-// reuse the adaptor's module callback, remapped to the configured inner pass name.
-const Module *igcUnwrapModule(const Any &IR) {
-  if (const Module *const *M = any_cast<const Module *>(&IR))
-    return *M;
-  return nullptr;
-}
-
 // Dump the module IR to an IGC dump (file, or console when PrintToConsole is set),
 // mirroring IGCPassManager::addPrintPass. IGC metadata is serialized into the module
 // first so it appears in the dump, matching SerializePrintMetaDataPass.
@@ -112,8 +105,8 @@ void igcDumpModuleIR(CodeGenContext *ctx, StringRef pmName, const Module &M, Str
 
 } // namespace
 
-std::string IGCNewPassManager::remapPassIDBefore(StringRef passID, const Any &IR) {
-  if (passID != "ModuleToFunctionPassAdaptor" || !igcUnwrapModule(IR))
+std::string IGCNewPassManager::remapPassIDBefore(StringRef passID) {
+  if (passID != "ModuleToFunctionPassAdaptor")
     return passID.str();
 
   if (m_NextModuleToFunctionPassName >= m_ModuleToFunctionPassNames.size())
@@ -123,8 +116,8 @@ std::string IGCNewPassManager::remapPassIDBefore(StringRef passID, const Any &IR
   return *m_ActiveModuleToFunctionPassName;
 }
 
-std::string IGCNewPassManager::remapPassIDAfter(StringRef passID, const Any &IR) {
-  if (passID != "ModuleToFunctionPassAdaptor" || !igcUnwrapModule(IR) || !m_ActiveModuleToFunctionPassName)
+std::string IGCNewPassManager::remapPassIDAfter(StringRef passID) {
+  if (passID != "ModuleToFunctionPassAdaptor" || !m_ActiveModuleToFunctionPassName)
     return passID.str();
 
   std::string remappedPassID = *m_ActiveModuleToFunctionPassName;
@@ -170,11 +163,14 @@ IGCNewPassManager::IGCNewPassManager(CodeGenContext *ctx, const char *name, cons
   CodeGenContext *pCtx = m_pContext;
   const std::string pmName = m_name;
 
-  m_PIC.registerBeforeNonSkippedPassCallback([this, pCtx, pmName](StringRef PassID, Any IR) {
-    const Module *M = igcUnwrapModule(IR);
+  // Dump callbacks operate on module IR. Function passes run via a module adaptor and
+  // reuse the adaptor's module callback, remapped to the configured inner pass name.
+  using IGCLLVM::PassIRUnitRef;
+  m_PIC.registerBeforeNonSkippedPassCallback([this, pCtx, pmName](StringRef PassID, PassIRUnitRef IR) {
+    const Module *M = IGCLLVM::getPassIRUnit<Module>(IR);
     if (!M)
       return;
-    std::string RemappedPassID = remapPassIDBefore(PassID, IR);
+    std::string RemappedPassID = remapPassIDBefore(PassID);
     StringRef FinalPassID(RemappedPassID);
     if (IGC_REGKEY_OR_FLAG_ENABLED(DumpTimeStatsPerPass, TIME_STATS_PER_PASS))
       COMPILER_TIME_PASS_START(pCtx, pmName + "_" + FinalPassID.str());
@@ -183,11 +179,11 @@ IGCNewPassManager::IGCNewPassManager(CodeGenContext *ctx, const char *name, cons
       igcDumpModuleIR(pCtx, pmName, *M, FinalPassID, /*isBefore=*/true);
   });
 
-  m_PIC.registerAfterPassCallback([this, pCtx, pmName](StringRef PassID, Any IR, const PreservedAnalyses &) {
-    const Module *M = igcUnwrapModule(IR);
+  m_PIC.registerAfterPassCallback([this, pCtx, pmName](StringRef PassID, PassIRUnitRef IR, const PreservedAnalyses &) {
+    const Module *M = IGCLLVM::getPassIRUnit<Module>(IR);
     if (!M)
       return;
-    std::string RemappedPassID = remapPassIDAfter(PassID, IR);
+    std::string RemappedPassID = remapPassIDAfter(PassID);
     StringRef FinalPassID(RemappedPassID);
     StringRef AliasID = toggleAliasFor(FinalPassID);
     if (igcIsPrintAfter(FinalPassID) || (!AliasID.empty() && igcIsPrintAfter(AliasID)))
