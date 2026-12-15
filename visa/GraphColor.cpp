@@ -7431,6 +7431,14 @@ void GraphColor::determineColorOrdering() {
 
   bool isStackCall = kernel.fg.getIsStackCallFunc();
   bool allowRRInFF = kernel.getOption(vISA_GCRRInFF);
+  // At the largest GRF config a first-iteration failure cannot be solved by a
+  // VRT bump, so apply RR-in-FF from the first iteration as well. The flag is
+  // set before the round-robin attempt, so it also affects sub-GRF placement
+  // there (findGRFSubReg). Limited to Xe3+.
+  bool rrInFFAtMaxGRF =
+      kernel.getOption(vISA_GCRRInFFFirstIter) &&
+      kernel.getPlatform() >= Xe3 &&
+      kernel.getNumRegTotal() == kernel.grfMode.getMaxGRF();
 
   for (unsigned i = 0; i < numUnassignedVar; i++) {
     LiveRange *lr = sorted[i];
@@ -7440,15 +7448,17 @@ void GraphColor::determineColorOrdering() {
     if (lr->getDegree() + lr->getNumRegNeeded() <= availColor) {
       unconstrainedWorklist.push_back(lr);
       lr->setActive(false);
-      if (!isStackCall && allowRRInFF && (lr->getRegKind() & G4_GRF) &&
-          gra.getIterNo() > 0) {
+      if (!isStackCall && allowRRInFF && (lr->getRegKind() & G4_GRF)) {
         // Mark current lr as unconstrained, which means RR algorithm can always
         // be applied to the variable. We should not apply this for stackcall
         // functions because if we do RR, we may end up using GRFs from callee
         // saved partition, requiring save/restore.
         //
-        // Currently we apply this only in spill iteration.
-        lr->setUnconstrained(true);
+        // Such ranges are pushed to colorOrder first and so colored last, after
+        // every constrained range already holds a register; their degree
+        // guarantees a free slot wherever the search starts.
+        if (gra.getIterNo() > 0 || rrInFFAtMaxGRF)
+          lr->setUnconstrained(true);
       }
     } else {
       constrainedWorklist.push_back(lr);
@@ -8297,6 +8307,17 @@ bool GraphColor::assignColors(ColorHeuristic colorHeuristicGRF,
         if ((heuristic == ROUND_ROBIN ||
              (doBankConflict && !kernel.getOption(vISA_forceBCR))) &&
             (lr->getRegKind() == G4_GRF || lr->getRegKind() == G4_FLAG)) {
+          RA_TRACE(std::cout << "\t--" << (heuristic == ROUND_ROBIN ? "RR" : "FF")
+                             << " coloring failed at " << dcl->getName()
+                             << " rows=" << dcl->getNumRows()
+                             << " elems=" << dcl->getNumElems()
+                             << " degree=" << lr->getDegree()
+                             << " forbidden=" << lr->getNumForbidden()
+                             << " spillCost=" << lr->getSpillCost()
+                             << " evenAlign="
+                             << gra.isEvenAligned(dcl)
+                             << " quadAlign=" << gra.isQuadAligned(dcl)
+                             << "\n");
           return false;
         } else if (kernel.fg.isPseudoDcl(dcl)) {
           // these pseudo dcls are not (and cannot be) spilled, but instead
@@ -8327,8 +8348,12 @@ bool GraphColor::assignColors(ColorHeuristic colorHeuristicGRF,
     bool ret = assignColor(lr);
 
     // early exit
-    if (!ret)
+    if (!ret) {
+      RA_TRACE(std::cout << "\t--failed at color order position "
+                         << (iter - colorOrder.rbegin()) << " of "
+                         << colorOrder.size() << "\n");
       return false;
+    }
   }
 
   // Block-local scan; the state and the pass itself are at the end of this
