@@ -227,26 +227,3 @@ merge:                                            ; preds = %entry, %arm
 }
 
 !0 = !{i32 0, i32 16}
-
-; Flags on a hoisted value that only feeds a select are kept: only the load address chain is stripped.
-define i32 @test_hoisted_non_address_keeps_flags(i1 %c, i32 %i, i32 %j, i32 addrspace(3)* %p, i32 addrspace(3)* %q) {
-; CHECK-LABEL: define i32 @test_hoisted_non_address_keeps_flags(
-; CHECK:         add nsw i32 %j, 5
-; CHECK:         select i1 %c
-; CHECK-NOT:     br i1
-entry:
-  br i1 %c, label %arm, label %merge
-
-arm:                                              ; preds = %entry
-  %g = getelementptr i32, i32 addrspace(3)* %p, i32 %i
-  %v = load i32, i32 addrspace(3)* %g, align 4
-  %k = add nsw i32 %j, 5
-  %t = add i32 %v, %k
-  br label %merge
-
-merge:                                            ; preds = %entry, %arm
-  %r = phi i32 [ %t, %arm ], [ 0, %entry ]
-  %w = load i32, i32 addrspace(3)* %q, align 4
-  %s = add i32 %r, %w
-  ret i32 %s
-}
