@@ -84,6 +84,7 @@ SPDX-License-Identifier: MIT
 #include "Compiler/CISACodeGen/helper.h"
 #include "Compiler/IGCPassSupport.h"
 #include "Compiler/MetaDataUtilsWrapper.h"
+#include "DebugInfo/DbgVariableTypes.hpp"
 #include "GenISAIntrinsics/GenIntrinsicInst.h"
 #include "Probe/Assertion.h"
 #include "common/igc_regkeys.hpp"
@@ -235,16 +236,16 @@ static bool isScalarI64Equality(const Instruction *I) {
 //
 // The result is always legal at P's terminator, with no dominator-tree query:
 //   - a PHI's incoming for predecessor P must dominate P's terminator (SSA), and
-//   - a value not defined in the pad had to dominate the pad's end, which dominates
-//     P's end too since P is a predecessor of the pad.
+//   - a value not defined in the pad had to dominate the pad, so it dominates P's
+//     end too, since P is a predecessor of the pad.
 static Value *resolvePadIncoming(Value *V, BasicBlock *Pad, BasicBlock *P) {
   auto *Phi = dyn_cast<PHINode>(V);
   if (!Phi || Phi->getParent() != Pad)
     return V;
 
   Value *In = Phi->getIncomingValueForBlock(P);
-  // One step always suffices: In has to dominate P's terminator, which a PHI in the
-  // pad cannot do (the pad does not dominate P).
+  // One step always suffices: classifySuccessor admits a pad only if its PHIs are read
+  // solely by merge PHIs, so In cannot be another PHI of the same pad.
   IGC_ASSERT_MESSAGE(!isa<PHINode>(In) || cast<PHINode>(In)->getParent() != Pad,
                      "pad PHI chained to another PHI in the same pad");
   return In;
@@ -453,16 +454,25 @@ BranchToSelect::SuccessorKind BranchToSelect::classifySuccessor(BasicBlock *S, B
   //
   // PHIs are allowed. The value such a pad feeds the merge PHI may be one of the pad's own PHIs, which the peel
   // resolves to the incoming for P's edge -- legal at the end of P without a dominator query (see resolvePadIncoming).
+  // Each pad PHI may be read only by a merge PHI over the pad's edge: after the peel P's path skips the pad, so any
+  // other reader (possible only when P->pad is a loop backedge) would see a stale value.
   // Any other instruction is rejected: the pad's remaining predecessors still need it, so it would have to be cloned
   // into P rather than moved, and this pass does not duplicate code (JumpThreading already tail-duplicates where it
   // pays off).
+  BasicBlock *MB = S->getSingleSuccessor();
   for (Instruction &I : *S) {
     if (I.isTerminator())
       break;
     if (isa<DbgInfoIntrinsic>(&I))
       continue;
-    if (isa<PHINode>(&I))
+    if (isa<PHINode>(&I)) {
+      for (const Use &U : I.uses()) {
+        const auto *UserPhi = dyn_cast<PHINode>(U.getUser());
+        if (!UserPhi || UserPhi->getParent() != MB || UserPhi->getIncomingBlock(U) != S)
+          return SuccessorKind::None;
+      }
       continue;
+    }
     return SuccessorKind::None;
   }
 
@@ -823,8 +833,15 @@ bool BranchToSelect::tryConvert(BasicBlock *P) {
   // Erasing the terminator drops P's edge to a peeled pad but does not fix up the
   // pad's PHIs, so drop P's incoming from each of them by hand. A shared pad keeps
   // predecessors besides P, so none of these PHIs is left empty.
+  //
+  // Debug users are not in Phi.uses(), so classifySuccessor ignores them. P's path no
+  // longer updates the pad PHI, so kill them all rather than show a stale value.
   auto DropPadIncoming = [P](BasicBlock *Pad) {
     for (PHINode &Phi : Pad->phis()) {
+      SmallVector<DbgVarInstEntry *, 4> DbgUsers;
+      IGC::findDbgUsers(DbgUsers, &Phi);
+      for (DbgVarInstEntry *E : DbgUsers)
+        IGC::dbgVarSetKillLocation(E);
       Phi.removeIncomingValue(P, /*DeletePHIIfEmpty*/ false);
       IGC_ASSERT_MESSAGE(Phi.getNumIncomingValues() > 0, "peeled pad PHI left with no incoming value");
     }
