@@ -68,6 +68,14 @@ public:
         !platform.supports512GRFPerThread()) {
       EmitError("512-grf-per-thread option is not supported on this platform", NoIRContext);
     }
+
+    // vISA keeps the default GRF mode for a size that is not one of the platform's
+    // modes, so a size above the default would allocate past the register file.
+    const uint32_t expGRFSize = getExpGRFSize();
+    if (expGRFSize > DEFAULT_TOTAL_GRF_NUM && !llvm::is_contained(platform.getSupportedGRFSizes(), expGRFSize)) {
+      std::string msg = "exp-register-file-size " + std::to_string(expGRFSize) + " is not supported on this platform";
+      EmitError(msg.c_str(), NoIRContext);
+    }
   }
 
   bool isSPIRV() const;
