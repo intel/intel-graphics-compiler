@@ -1380,7 +1380,8 @@ bool CloneAddressArithmetic::prefersSIMD16OnVRT(Function &F) {
 // (SIMD16Pressure, measured before rematerialization) from over the kernel's SIMD16 GRF number to within it, since
 // without them the SIMD16 compile would spill. First-compile rematerialization at SIMD32 that lowers the pressure
 // enough for the XE3 VRT SIMD16 drop is undone too: the kernel would not keep SIMD32, and the clones would only shrink
-// the SIMD16 register allocation. Otherwise the transaction is committed.
+// the SIMD16 register allocation. First-compile rematerialization without a budget that does not lower the pressure
+// is undone as well. Otherwise the transaction is committed.
 void CloneAddressArithmetic::commitIfBudgetReached(Function &F, IRTransaction &Remat, unsigned int Budget,
                                                    unsigned int SIMD16Pressure) {
   const unsigned int Pressure = measurePressure(F);
@@ -1393,8 +1394,13 @@ void CloneAddressArithmetic::commitIfBudgetReached(Function &F, IRTransaction &R
                                        << NewSIMD16Pressure);
     OverBudget = NewSIMD16Pressure > SIMD16NumGRF;
   }
-  if (OverBudget || (m_firstCompile && prefersSIMD16OnVRT(F))) {
-    PRINT_LOG_NL((OverBudget ? "Budget not reached" : "SIMD16 drop after rematerialization") << ", rolling back");
+  // Without a budget, first-compile clones only pay off by lowering the pressure.
+  const bool NoReduction = m_firstCompile && !Budget && Pressure >= MaxPressure;
+  if (OverBudget || NoReduction || (m_firstCompile && prefersSIMD16OnVRT(F))) {
+    PRINT_LOG_NL((OverBudget    ? "Budget not reached"
+                  : NoReduction ? "No pressure reduction"
+                                : "SIMD16 drop after rematerialization")
+                 << ", rolling back");
     Remat.rollback();
     RPE->rerunLivenessAnalysis(F);
     return;
