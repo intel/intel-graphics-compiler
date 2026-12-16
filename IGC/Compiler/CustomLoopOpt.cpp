@@ -1983,6 +1983,10 @@ bool LoopAllocaUpperbound::runOnLoop(Loop *L, LPPassManager &LPM) {
   if (isa<ConstantInt>(LoopSize))
     return false;
 
+  // LoopCond is moved after the loop body, so it must have no other users and LoopSize must be loop invariant
+  if (!LoopCond->hasOneUse() || !L->isLoopInvariant(LoopSize))
+    return false;
+
   // Form ST/LD list
   std::vector<const Instruction *> MemRefList;
   for (const Instruction &I : *Header) {
@@ -2062,6 +2066,7 @@ bool LoopAllocaUpperbound::runOnLoop(Loop *L, LPPassManager &LPM) {
   LoopBranch->replaceUsesOfWith(LoopCond, NewCMP);
 
   // Update Phi to preserve LCSSA form
+  auto IsOutsideLoop = [&](Use &U) { return !L->contains(cast<Instruction>(U.getUser())); };
   IRB.SetInsertPoint(InductionInc);
   for (Instruction &I : *Header) {
     auto *PI = dyn_cast<PHINode>(&I);
@@ -2070,13 +2075,32 @@ bool LoopAllocaUpperbound::runOnLoop(Loop *L, LPPassManager &LPM) {
         continue;
       PHINode *PN = IRB.CreatePHI(I.getType(), 2, PI->getName() + ".cont.phi");
       if (PN) {
-        PI->replaceUsesOutsideBlock(PN, IfCondBB);
-        PN->addIncoming(PI, Header);
         auto *U = PI->getIncomingValueForBlock(ContinueBB);
-        U->replaceUsesOutsideBlock(PN, IfCondBB);
+        PN->addIncoming(PI, Header);
         PN->addIncoming(U, IfCondBB);
+        PI->setIncomingValueForBlock(ContinueBB, PN);
+        auto *UI = dyn_cast<Instruction>(U);
+        if (UI && UI->getParent() == IfCondBB)
+          UI->replaceUsesWithIf(PN, IsOutsideLoop);
       }
     }
+  }
+
+  // Other uses after the loop need the value from the last iteration that ran IfCondBB
+  for (Instruction *I : llvm::findDefsUsedOutsideOfLoop(L)) {
+    if (I->getParent() == ContinueBB)
+      continue;
+    IRB.SetInsertPoint(InductionPhi);
+    PHINode *Prev = IRB.CreatePHI(I->getType(), 2, I->getName() + ".prev");
+    IRB.SetInsertPoint(InductionInc);
+    PHINode *Last = IRB.CreatePHI(I->getType(), 2, I->getName() + ".last");
+
+    // Carry the last value from IfCondBB across skipped iterations (iter 0 always runs IfCondBB)
+    Prev->addIncoming(PoisonValue::get(I->getType()), Incoming);
+    Prev->addIncoming(Last, ContinueBB);
+    Last->addIncoming(Prev, Header);
+    Last->addIncoming(I, IfCondBB);
+    I->replaceUsesWithIf(Last, IsOutsideLoop);
   }
   return true;
 }
