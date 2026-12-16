@@ -11,6 +11,7 @@ SPDX-License-Identifier: MIT
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <string>
 
@@ -52,38 +53,30 @@ float ConvertQuarterToFloatGEN(uint8_t u8);
 // Various raw accessors to convert between bits and float
 static inline uint16_t FloatToBits(uint16_t f) { return f; }
 static inline uint64_t FloatToBits(double f) {
-  union {
-    double f;
-    uint64_t i;
-  } u;
-  u.f = f;
-  return u.i;
+  static_assert(sizeof(double) == sizeof(uint64_t), "size mismatch");
+  uint64_t i;
+  std::memcpy(&i, &f, sizeof(i));
+  return i;
 }
 static inline uint32_t FloatToBits(float f) {
-  union {
-    float f;
-    uint32_t i;
-  } u;
-  u.f = f;
-  return u.i;
+  static_assert(sizeof(float) == sizeof(uint32_t), "size mismatch");
+  uint32_t i;
+  std::memcpy(&i, &f, sizeof(i));
+  return i;
 }
 
 static inline uint16_t FloatFromBits(uint16_t f) { return f; }
 static inline float FloatFromBits(uint32_t f) {
-  union {
-    float f;
-    uint32_t i;
-  } u;
-  u.i = f;
-  return u.f;
+  static_assert(sizeof(float) == sizeof(uint32_t), "size mismatch");
+  float r;
+  std::memcpy(&r, &f, sizeof(r));
+  return r;
 }
 static inline double FloatFromBits(uint64_t f) {
-  union {
-    double f;
-    uint64_t i;
-  } u;
-  u.i = f;
-  return u.f;
+  static_assert(sizeof(double) == sizeof(uint64_t), "size mismatch");
+  double r;
+  std::memcpy(&r, &f, sizeof(r));
+  return r;
 }
 
 bool IsNaN(uint16_t u16);

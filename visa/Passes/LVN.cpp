@@ -10,6 +10,7 @@ SPDX-License-Identifier: MIT
 #include "PointsToAnalysis.h"
 #include "../Timer.h"
 
+#include <cstring>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -97,20 +98,19 @@ bool LVN::getDstData(int64_t srcImm, G4_Type srcType, int64_t &dstImm,
       dstImm &= andMask;
       dstImmValid = true;
     } else if (dstType == Type_F) {
-      union {
-        int32_t i;
-        float f;
-      } ftod;
       int32_t intSrc = (int32_t)srcImm;
-      ftod.f = (float)intSrc;
-      dstImm = (int64_t)ftod.i;
+      float fData = (float)intSrc;
+      int32_t fBits;
+      static_assert(sizeof(fBits) == sizeof(fData), "size mismatch");
+      std::memcpy(&fBits, &fData, sizeof(fBits));
+      dstImm = (int64_t)fBits;
       dstImm &= andMask;
 
       // Now ensure the int is within representable
       // precision range of float. So reverse
       // convert and compare with original data.
       int32_t reverseInt;
-      reverseInt = (int32_t)ftod.f;
+      reverseInt = (int32_t)fData;
       if (reverseInt == intSrc) {
         dstImmValid = true;
       }
@@ -795,34 +795,46 @@ void LVN::removeRedefs(G4_INST *inst) {
     }
   }
 }
-int64_t LVN::getNegativeRepresentation(int64_t imm, G4_Type type) {
-  union {
-    double ddata;
-    float fdata;
-    char bdata;
-    short wdata;
-    int dwdata;
-    int64_t lldata;
-  } d;
-  d.lldata = imm;
+// Reinterpret the low sizeof(T) bytes of imm as a T (little endian, same as the
+// union overlay this replaces), without type punning through a union.
+template <typename T> static T readLowBytes(int64_t imm) {
+  T v;
+  static_assert(sizeof(T) <= sizeof(int64_t), "T too large");
+  std::memcpy(&v, &imm, sizeof(T));
+  return v;
+}
 
+// Store v into the low sizeof(T) bytes of imm; the upper bytes are preserved.
+template <typename T> static int64_t writeLowBytes(int64_t imm, T v) {
+  static_assert(sizeof(T) <= sizeof(int64_t), "T too large");
+  std::memcpy(&imm, &v, sizeof(T));
+  return imm;
+}
+
+int64_t LVN::getNegativeRepresentation(int64_t imm, G4_Type type) {
   if (type == Type_B || type == Type_UB) {
-    d.bdata = -d.bdata;
+    char b = readLowBytes<char>(imm);
+    return writeLowBytes<char>(imm, (char)-b);
   } else if (type == Type_W || type == Type_UW) {
-    d.wdata = -d.wdata;
+    short w = readLowBytes<short>(imm);
+    return writeLowBytes<short>(imm, (short)-w);
   } else if (type == Type_D || type == Type_UD) {
-    d.dwdata = -d.dwdata;
+    int dw = readLowBytes<int>(imm);
+    // negate in the unsigned type: -INT_MIN is undefined behavior
+    return writeLowBytes<int>(imm, (int)(0u - (uint32_t)dw));
   } else if (type == Type_Q || type == Type_UQ) {
-    d.lldata = -d.lldata;
+    // negate in the unsigned type: -INT64_MIN is undefined behavior
+    return (int64_t)(0ull - (uint64_t)imm);
   } else if (type == Type_F) {
-    d.fdata = -d.fdata;
+    return writeLowBytes<float>(imm, -readLowBytes<float>(imm));
   } else if (type == Type_DF) {
-    d.ddata = -d.ddata;
+    return writeLowBytes<double>(imm, -readLowBytes<double>(imm));
   } else if (type == Type_HF) {
-    d.wdata = d.wdata ^ (1 << 15);
+    short w = readLowBytes<short>(imm);
+    return writeLowBytes<short>(imm, (short)(w ^ (1 << 15)));
   }
 
-  return d.lldata;
+  return imm;
 }
 
 const char *LVN::getModifierStr(G4_SrcModifier srcMod) {
