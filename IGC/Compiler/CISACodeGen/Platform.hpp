@@ -610,7 +610,10 @@ public:
 
   bool hasFP64DPAS() const { return isCoreChildOf(IGFX_XE3P_CORE) && IGC_IS_FLAG_ENABLED(EnableFP64Dpas); }
 
-  bool hasFP4DPAS() const { return isCoreChildOf(IGFX_XE3P_CORE) && IGC_IS_FLAG_ENABLED(EnableFP4Dpas); }
+  bool hasFP4DPAS() const {
+    return isCoreChildOf(IGFX_XE3P_CORE) && m_platformInfo.eProductFamily != IGFX_NVL &&
+           IGC_IS_FLAG_ENABLED(EnableFP4Dpas);
+  }
 
   bool hasFP8Dpas() const { return isCoreChildOf(IGFX_XE3P_CORE); }
 

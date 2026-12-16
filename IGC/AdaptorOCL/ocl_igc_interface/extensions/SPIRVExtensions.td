@@ -393,7 +393,7 @@ def SPV_INTEL_subgroup_matrix_multiply_accumulate_float4 : ExperimentalExtension
   [ Capability<"MatrixAPackedFloat4E2M1INTEL">,
     Capability<"MatrixBPackedFloat4E2M1INTEL"> ],
   "https://github.com/intel/llvm/blob/sycl/sycl/doc/design/spirv-extensions/SPV_INTEL_subgroup_matrix_multiply_accumulate_float4.asciidoc",
-  isCoreChildOf<IGFX_XE3P_CORE>
+  AllOf<[isCoreChildOf<IGFX_XE3P_CORE>, Not<ExactPlatform<IGFX_NVL>>]>
 >;
 
 def SPV_INTEL_subgroup_matrix_multiply_accumulate_float8 : ExperimentalExtension<

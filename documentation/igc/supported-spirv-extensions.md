@@ -525,7 +525,7 @@ This document lists all SPIR-V extensions supported by IGC and their platform re
 
 **Specification**: https://github.com/intel/llvm/blob/sycl/sycl/doc/design/spirv-extensions/SPV_INTEL_subgroup_matrix_multiply_accumulate_float4.asciidoc
 
-> **Experimentally supported on**: XE3P+ (NVL P, CRI)
+> **Experimentally supported on**: XE3P+ except NVL P (CRI)
 
 **Capabilities**:
 
