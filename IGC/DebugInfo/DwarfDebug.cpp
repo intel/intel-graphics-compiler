@@ -515,6 +515,23 @@ bool DwarfDebug::isLexicalScopeDIENull(LexicalScope *Scope) {
   return false;
 }
 
+DIE *DwarfDebug::getOrCreateLexicalScopeDIE(LexicalScope *Scope) {
+  auto Entry = LexicalScopeDIEMap.try_emplace(Scope, nullptr);
+  if (Entry.second)
+    Entry.first->second = new DIE(dwarf::DW_TAG_lexical_block);
+  return Entry.first->second;
+}
+
+DIE *DwarfDebug::getOrCreateLexicalBlockDIE(const DILexicalBlockBase *LB) {
+  const DILocalScope *Block = LB->getNonLexicalBlockFileScope();
+  LexicalScope *Scope = LScopes.findLexicalScope(Block);
+  if (!Scope)
+    Scope = LScopes.findAbstractScope(Block);
+  if (!Scope || isLexicalScopeDIENull(Scope))
+    return nullptr;
+  return getOrCreateLexicalScopeDIE(Scope);
+}
+
 // Construct new DW_TAG_lexical_block for this scope and attach
 // DW_AT_low_pc/DW_AT_high_pc labels as well as DW_AT_INTEL_simd_width.
 // Also add DW_AT_abstract_origin when lexical scope is from inlined code.
@@ -522,7 +539,7 @@ DIE *DwarfDebug::constructLexicalScopeDIE(CompileUnit *TheCU, LexicalScope *Scop
   if (isLexicalScopeDIENull(Scope))
     return 0;
 
-  DIE *ScopeDIE = new DIE(dwarf::DW_TAG_lexical_block);
+  DIE *ScopeDIE = getOrCreateLexicalScopeDIE(Scope);
   if (Scope->isAbstractScope()) {
     AbsLexicalScopeDIEMap.insert(std::make_pair(Scope, ScopeDIE));
     return ScopeDIE;
@@ -800,7 +817,8 @@ DIE *DwarfDebug::constructScopeDIE(CompileUnit *TheCU, LexicalScope *Scope) {
     ObjectPointer = createScopeChildrenDIE(TheCU, Scope, Children);
     ChildrenCreated = true;
 
-    if (Children.empty())
+    // Remember skipped blocks so late type lookups use the enclosing scope.
+    if (Children.empty() && !LexicalScopeDIEMap.try_emplace(Scope, nullptr).first->second)
       return NULL;
     ScopeDIE = constructLexicalScopeDIE(TheCU, Scope);
     IGC_ASSERT_MESSAGE(ScopeDIE, "Scope DIE should not be null.");
@@ -2693,6 +2711,7 @@ void DwarfDebug::endFunction(const Function *MF) {
   UserVariables.clear();
   DbgValues.clear();
   AbstractVariables.clear();
+  LexicalScopeDIEMap.clear();
   SameIATInsts.clear();
 #if LLVM_VERSION_MAJOR >= 22
   VisaOffInstsByIAT.clear();

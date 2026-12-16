@@ -491,6 +491,9 @@ private:
 
   llvm::DenseMap<LexicalScope *, DIE *> AbsLexicalScopeDIEMap;
 
+  llvm::DenseMap<LexicalScope *, DIE *> LexicalScopeDIEMap;
+  DIE *getOrCreateLexicalScopeDIE(::IGC::LexicalScope *Scope);
+
   // AbsVar may be NULL.
   DbgVariable *createDbgVariable(const llvm::DILocalVariable *V, const llvm::DILocation *IA = nullptr,
                                  DbgVariable *AV = nullptr);
@@ -776,6 +779,11 @@ public:
 
   void insertDIE(const llvm::MDNode *TypeMD, DIE *Die) { MDTypeNodeToDieMap.insert(std::make_pair(TypeMD, Die)); }
   DIE *getDIE(const llvm::MDNode *TypeMD) { return MDTypeNodeToDieMap.lookup(TypeMD); }
+
+  /// Return the DW_TAG_lexical_block DIE of the given block in the current
+  /// function, creating it ahead of constructLexicalScopeDIE() if needed.
+  /// Return nullptr if the block does not get a DIE.
+  DIE *getOrCreateLexicalBlockDIE(const llvm::DILexicalBlockBase *LB);
 
   /// \brief Emit all Dwarf sections that should come prior to the content.
   void beginModule();

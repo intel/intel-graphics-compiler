@@ -621,6 +621,11 @@ IGC::DIE *CompileUnit::getOrCreateContextDIE(DIScope *Context) {
     return getOrCreateSubprogramDIE(SP);
   if (auto *MD = dyn_cast<DIModule>(Context))
     return getOrCreateModuleDIE(MD);
+  if (auto *LB = dyn_cast<DILexicalBlockBase>(Context)) {
+    if (DIE *BlockDIE = DD->getOrCreateLexicalBlockDIE(LB))
+      return BlockDIE;
+    return getOrCreateContextDIE(LB->getScope());
+  }
 
   return getDIE(Context);
 }
