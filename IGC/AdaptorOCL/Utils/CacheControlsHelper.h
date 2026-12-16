@@ -343,10 +343,23 @@ CacheControlFromMDNodes resolveCacheControlFromMDNodes(CodeGenContext *ctx,
     result.isEmpty = true;
     return result;
   }
+  // Defaults -1 (no default), 0 and 16 do not set the cache levels, they all come from state.
+  const bool isStateDefault = cacheDefault == -1 || cacheDefault == LSC_L1DEF_L3DEF ||
+                              cacheDefault == LSC_LDCC_L1_L2_L3_DEF || cacheDefault == LSC_STCC_L1_L2_L3_DEF;
 
-  // A default in the new encoding fills in any level that is not given.
+  // In the new encoding a legacy pair becomes L1, L2 from level 1 and L3 uncached. A two-level pair that the
+  // legacy encoding does not have (e.g. L1 streaming with const cached, L1 write-back with uncached) is given
+  // the same levels here, so the new encoding path below takes it.
+  if (ctx->platform.hasNewLSCCacheEncoding() && isStateDefault && L1CacheControl && L3CacheControl &&
+      !nextCacheControl && mapToLSCCacheControl(L1CacheControl.value(), L3CacheControl.value()) == LSC_CC_INVALID) {
+    L2CacheControl = L3CacheControl;
+    L3CacheControl = T::Uncached;
+  }
+
+  // A default in the new encoding fills in any level that is not given. A state default has no levels to
+  // fill in, so a decoration without all three levels takes the legacy path below.
   if (ctx->platform.hasNewLSCCacheEncoding() &&
-      ((L1CacheControl && L2CacheControl && L3CacheControl) || cacheDefault > LSC_CC_INVALID)) {
+      ((L1CacheControl && L2CacheControl && L3CacheControl) || (cacheDefault > LSC_CC_INVALID && !isStateDefault))) {
     if (!L2CacheControl) {
       // Case when only cacheDefault from compOpt has new enum encoding value.
       // Workaround to have L1 L3 settings in L1/L2CacheControl.
@@ -421,9 +434,20 @@ CacheControlFromMDNodes resolveCacheControlFromMDNodes(CodeGenContext *ctx,
     return result;
   }
 
-  // The default is only needed for a level that is not given; 0 and -1 have no SPIR-V mapping.
+  // With the new encoding, level 2 is L3, so a missing level 1 leaves L2 to the default, which a state default
+  // cannot fill.
+  if (ctx->platform.hasNewLSCCacheEncoding() && isStateDefault && nextCacheControl && !L2CacheControl) {
+    result.isInvalid = true;
+    return result;
+  }
+
+  // The default is only needed for a level that is not given; a state default has no SPIR-V mapping.
   SeparateCacheControlsL1L3<T> L1L3Default = {T::Invalid, T::Invalid};
   if (!L1CacheControl || !L3CacheControl) {
+    if (isStateDefault) {
+      result.isInvalid = true;
+      return result;
+    }
     L1L3Default = mapToSPIRVCacheControl<T>(static_cast<LSC_L1_L3_CC>(cacheDefault));
     IGC_ASSERT(L1L3Default.L1 != T::Invalid && L1L3Default.L3 != T::Invalid);
   }
