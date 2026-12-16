@@ -2367,6 +2367,7 @@ private:
   std::tuple<bool, unsigned int, unsigned int>
   abortOnSpill(unsigned int GRFSpillFillCount, unsigned int spillSize,
                GraphColor &coloring);
+  bool inputsFillRegisterFile() const;
   void verifyNoInfCostSpill(GraphColor &coloring, bool reserveSpillReg);
   void setupA0Dot2OnSpill(bool hasStackCall, unsigned int nextSpillOffset,
                           int globalScratchOffset);

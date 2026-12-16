@@ -12724,6 +12724,15 @@ bool GlobalRA::spillSpaceCompression(int spillSize,
   return true;
 }
 
+// Kernel inputs are precolored, so when the highest of them comes within a few
+// GRFs of the end of the register file, allocation can fail however small the
+// remaining ranges are. That's a property of the kernel rather than an internal
+// error, and allocation reports it with VISA_SPILL. The margin is the heuristic
+// GRFMode::setModeByRegPressure applies to the highest input register.
+bool GlobalRA::inputsFillRegisterFile() const {
+  return kernel.getLargestInputRegister() + 8 > kernel.getNumRegTotal();
+}
+
 void GlobalRA::verifyNoInfCostSpill(GraphColor& coloring, bool reserveSpillReg)
 {
   vISA_ASSERT(std::all_of(coloring.getSpilledLiveRanges().begin(),
@@ -12736,6 +12745,12 @@ void GlobalRA::verifyNoInfCostSpill(GraphColor& coloring, bool reserveSpillReg)
                             if (isEOTSpillWithFailSafeRA(builder, spilledLR,
                                                          reserveSpillReg) &&
                                 !builder.getOption(vISA_NewFailSafeRA))
+                              return true;
+                            // Inputs that fill the register file can leave
+                            // no room even for these. Without fail-safe RA,
+                            // spill insertion then either spills them or
+                            // fails, and allocation returns VISA_SPILL.
+                            if (!reserveSpillReg && inputsFillRegisterFile())
                               return true;
                             return spilledLR->getSpillCost() != MAXSPILLCOST;
                           }),
@@ -13391,7 +13406,8 @@ int GlobalRA::coloringRegAlloc() {
       }
     }
 
-    vISA_ASSERT(false, "%d GRF registers are NOT enough to compile kernel %s \
+    vISA_ASSERT(inputsFillRegisterFile(),
+                "%d GRF registers are NOT enough to compile kernel %s \
         The maximum register pressure in the kernel is higher than the available \
         physical registers in hardware (even with spill code). Please consider \
         rewriting the kernel. Compiling with the symbolic register option and \
