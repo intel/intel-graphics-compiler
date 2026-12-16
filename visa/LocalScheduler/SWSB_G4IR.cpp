@@ -6988,6 +6988,11 @@ bool G4_BB_SB::isLastGroupGoodInDpasMacroForSrc1RsWA(
   const SBFootprint *fpSrc1 = firstFpSrc1;
   const SBFootprint *fpSrc2 = curNode->getFirstFootprint(Opnd_src2);
   while (dpasCountInLastGroupWithSameSrc1--) {
+    // Each b2b dpas in the group contributes one footprint per operand; the
+    // footprint chains must cover the whole group.
+    if (!fpSrc1 || !fpSrc2)
+      return false;
+
     // src1 must be the same
     vISA_ASSERT(fpSrc1->LeftB == firstFpSrc1->LeftB &&
            fpSrc1->RightB == firstFpSrc1->RightB,
@@ -6995,6 +7000,8 @@ bool G4_BB_SB::isLastGroupGoodInDpasMacroForSrc1RsWA(
 
     G4_INST *curInst = fpSrc1->inst;
     if (!curInst->getSrc(0)->isNullReg()) {
+      if (!fpSrc0)
+        return false;
       unsigned leftBSrc0 = fpSrc0->LeftB / builder.numEltPerGRF<Type_UB>();
       unsigned rightBSrc0 = fpSrc0->RightB / builder.numEltPerGRF<Type_UB>();
       cachedGRFSrc0.set(leftBSrc0, rightBSrc0);

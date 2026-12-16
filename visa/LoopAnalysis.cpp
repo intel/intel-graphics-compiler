@@ -815,7 +815,7 @@ void LoopDetection::addLoop(Loop *newLoop, Loop *aParent) {
   // add new sibling to current level
   newLoop->parent = siblings[0]->parent;
   if (newLoop->parent) {
-    siblings[0]->parent->immNested.push_back(newLoop);
+    newLoop->parent->immNested.push_back(newLoop);
   } else {
     topLoops.push_back(newLoop);
   }

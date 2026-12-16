@@ -569,10 +569,10 @@ void LVN::removeVirtualVarRedefs(G4_DstRegRegion *dst) {
         for (auto use : potentialRedef->uses) {
           use->active = false;
         }
-      } else {
+      } else if (potentialRedef->inst) {
         for (unsigned int i = 0, numSrc = potentialRedef->inst->getNumSrc();
              i < numSrc; i++) {
-          if (potentialRedef->inst && potentialRedef->inst->getSrc(i) &&
+          if (potentialRedef->inst->getSrc(i) &&
               potentialRedef->inst->getSrc(i)->getTopDcl() == dstTopDcl &&
               IS_VAR_REDEFINED(dst, potentialRedef->inst->getSrc(i))) {
             potentialRedef->active = false;

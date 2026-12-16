@@ -836,11 +836,18 @@ static std::string printInstructionCommon(const print_format_provider_t *header,
 
           if (curOpnd.getOperandClass() == OPERAND_GENERAL) {
             uint32_t numPredefined = Get_CISA_PreDefined_Var_Count();
-            VISA_Type type =
-                opnd_index < numPredefined
-                    ? getPredefinedVarType(
-                          mapExternalToInternalPreDefVar(opnd_index))
-                    : header->getVar(opnd_index - numPredefined)->getType();
+            VISA_Type type = ISA_TYPE_UD;
+            if (opnd_index < numPredefined) {
+              // mapExternalToInternalPreDefVar returns VAR_LAST (one past the
+              // last table entry) for an unknown id; don't index with it.
+              auto internalId = mapExternalToInternalPreDefVar(opnd_index);
+              vISA_ASSERT_INPUT(internalId != PreDefinedVarsInternal::VAR_LAST,
+                                "unknown predefined variable id");
+              if (internalId != PreDefinedVarsInternal::VAR_LAST)
+                type = getPredefinedVarType(internalId);
+            } else {
+              type = header->getVar(opnd_index - numPredefined)->getType();
+            }
             sstr << "&" << printVariableDeclName(header, opnd_index, opt);
             int offset = curOpnd.opnd_val.gen_opnd.col_offset *
                              CISATypeTable[type].typeSize +
