@@ -156,7 +156,7 @@ class PhyRegUsage {
   PhyReg findGRFSubReg(const BitSet *forbidden, bool callerSaveBias,
                        bool callerSaverBias, BankAlign align,
                        G4_SubReg_Align subAlign, unsigned nwords,
-                       bool isUnconstrained);
+                       bool isUnconstrained, unsigned exactSlots = 0);
 
   void findGRFSubRegFromRegs(int startReg, int endReg, int step, PhyReg *phyReg,
                              G4_SubReg_Align subAlign, unsigned nwords,
@@ -174,7 +174,8 @@ class PhyRegUsage {
   bool findContiguousNoWrapGRF(bool availRegs[], const BitSet *forbidden,
                                unsigned short occupiedBundles, BankAlign align,
                                unsigned numRegNeeded, unsigned startPos,
-                               unsigned endPos, unsigned &idx);
+                               unsigned endPos, unsigned &idx,
+                               unsigned exactSlots = 0);
 
   bool findContiguousNoWrapAddrFlag(bool availRegs[], const BitSet *forbidden,
                                     G4_SubReg_Align subAlign,
@@ -328,6 +329,7 @@ private:
                                   unsigned &idx, bool oneGRFBankDivision);
 
   unsigned short getOccupiedBundle(const G4_Declare *dcl) const;
+  unsigned getExactBundleSlots(const G4_Declare *dcl) const;
 
   // find contiguous free words in a registers
   int findContiguousWords(uint32_t words, G4_SubReg_Align alignment,
@@ -336,7 +338,8 @@ private:
                          unsigned occupiedBundles, BankAlign align,
                          unsigned numRegNeeded, unsigned maxRegs,
                          unsigned &startPos, unsigned &idx,
-                         bool isCalleeSaveBias, bool isEOTSrc);
+                         bool isCalleeSaveBias, bool isEOTSrc,
+                         unsigned exactSlots = 0);
 };
 } // namespace vISA
 #endif // __PHYREGUSAGE_H__

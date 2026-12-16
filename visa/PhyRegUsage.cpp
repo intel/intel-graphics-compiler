@@ -144,6 +144,8 @@ unsigned short PhyRegUsage::getOccupiedBundle(const G4_Declare *dcl) const {
     unsigned reg = -1;
     int offset = 0;
 
+    if (conflict.exact)
+      continue;
     offset = conflict.offset;
     const G4_RegVar *regVar = conflict.dcl->getRegVar();
     if (regVar->isPhyRegAssigned() && regVar->isGreg()) {
@@ -170,6 +172,29 @@ unsigned short PhyRegUsage::getOccupiedBundle(const G4_Declare *dcl) const {
   }
 
   return occupiedBundles;
+}
+
+// Bank-bundle slots (GlobalRA::get_bank_bundle_slot) of the exact conflicts of
+// dcl whose partner has a GRF.
+unsigned PhyRegUsage::getExactBundleSlots(const G4_Declare *dcl) const {
+  unsigned slots = 0;
+  if (!avoidBundleConflict || !builder.doPreAssignedBankBCR())
+    return 0;
+  for (const BundleConflict &conflict : gra.getBundleConflicts(dcl)) {
+    if (!conflict.exact)
+      continue;
+    const G4_RegVar *regVar = conflict.dcl->getRegVar();
+    const G4_VarBase *preg = nullptr;
+    if (regVar->isPhyRegAssigned() && regVar->isGreg()) {
+      preg = regVar->getPhyReg();
+    } else if (regVar->getId() < lrs.size() && lrs[regVar->getId()]) {
+      preg = lrs[regVar->getId()]->getPhyReg();
+    }
+    if (preg && preg->isGreg())
+      slots |= 1u << gra.get_bank_bundle_slot(preg->asGreg()->getRegNum(),
+                                              conflict.offset);
+  }
+  return slots;
 }
 
 // returns the starting word index if we find enough free contiguous words
@@ -202,7 +227,8 @@ bool PhyRegUsage::findContiguousGRF(bool availRegs[], const BitSet *forbidden,
                                     unsigned occupiedBundles, BankAlign align,
                                     unsigned numRegNeeded, unsigned maxRegs,
                                     unsigned &startPos, unsigned &idx,
-                                    bool forceCalleeSaveOnly, bool isEOTSrc) {
+                                    bool forceCalleeSaveOnly, bool isEOTSrc,
+                                    unsigned exactSlots) {
   unsigned startPosRunOne = startPos;
   unsigned endPosRunOne = maxRegs;
 
@@ -211,9 +237,9 @@ bool PhyRegUsage::findContiguousGRF(bool availRegs[], const BitSet *forbidden,
   } else {
     vISA_ASSERT(startPosRunOne < maxRegs, ERROR_UNKNOWN);
   }
-  bool found =
-      findContiguousNoWrapGRF(availRegs, forbidden, occupiedBundles, align,
-                              numRegNeeded, startPosRunOne, endPosRunOne, idx);
+  bool found = findContiguousNoWrapGRF(availRegs, forbidden, occupiedBundles,
+                                       align, numRegNeeded, startPosRunOne,
+                                       endPosRunOne, idx, exactSlots);
 
   if (startPosRunOne > 0 && !found &&
       (!isEOTSrc || !builder.hasEOTGRFBinding()) && !forceCalleeSaveOnly) {
@@ -223,7 +249,7 @@ bool PhyRegUsage::findContiguousGRF(bool availRegs[], const BitSet *forbidden,
     vISA_ASSERT(endPosRunTwo > 0 && endPosRunTwo <= maxRegs, ERROR_UNKNOWN);
     found = findContiguousNoWrapGRF(availRegs, forbidden, occupiedBundles,
                                     align, numRegNeeded, startPosRunTwo,
-                                    endPosRunTwo, idx);
+                                    endPosRunTwo, idx, exactSlots);
   }
 
   if (found) {
@@ -408,7 +434,7 @@ bool PhyRegUsage::isOverlapValid(unsigned int reg, unsigned int numRegs) {
 bool PhyRegUsage::findContiguousNoWrapGRF(
     bool availRegs[], const BitSet *forbidden, unsigned short occupiedBundles,
     BankAlign align, unsigned numRegNeeded, unsigned startPos, unsigned endPos,
-    unsigned &idx) {
+    unsigned &idx, unsigned exactSlots) {
   unsigned i = startPos;
   while (i < endPos) {
     if (((i & 0x1) &&
@@ -441,7 +467,8 @@ bool PhyRegUsage::findContiguousNoWrapGRF(
       if (overlapTest && !isOverlapValid(i, numRegNeeded)) {
         i++;
       } else if (occupiedBundles & (1 << gra.get_bundle(i, 0)) ||
-                 occupiedBundles & (1 << gra.get_bundle(i, 1))) {
+                 occupiedBundles & (1 << gra.get_bundle(i, 1)) ||
+                 exactSlots & (1u << gra.get_bank_bundle_slot(i, 0))) {
         i++;
       } else {
         for (; j < i + numRegNeeded && availRegs[j] && (!forbidden || !forbidden->isSet(j));
@@ -724,7 +751,7 @@ PhyRegUsage::PhyReg
 PhyRegUsage::findGRFSubReg(const BitSet *forbidden, bool calleeSaveBias,
                            bool callerSaveBias, BankAlign align,
                            G4_SubReg_Align subAlign, unsigned nwords,
-                           bool isUnconstrained) {
+                           bool isUnconstrained, unsigned exactSlots) {
   int startReg = 0, endReg = totalGRFNum;
   PhyReg phyReg = {-1, -1};
 
@@ -735,12 +762,16 @@ PhyRegUsage::findGRFSubReg(const BitSet *forbidden, bool calleeSaveBias,
   }
   int step = align == BankAlign::Even ? 2 : 1;
 
-  auto findSubGRFAlloc = [step, forbidden, this, subAlign,
-                          nwords](unsigned int startReg, unsigned int endReg) {
+  auto findSubGRFAlloc = [step, forbidden, this, subAlign, nwords, exactSlots](
+                             unsigned int startReg, unsigned int endReg) {
     PhyReg phyReg = {-1, -1};
     for (auto idx = startReg; idx < endReg; idx += step) {
       // forbidden GRF is not an allocation candidate
       if (forbidden && forbidden->isSet(idx)) {
+        continue;
+      }
+
+      if (exactSlots & (1u << gra.get_bank_bundle_slot(idx, 0))) {
         continue;
       }
 
@@ -911,11 +942,23 @@ bool PhyRegUsage::assignRegs(bool highInternalConflict, LiveRange *varBasis,
         AS.startGRFReg = 60;
       }
 
-      PhyRegUsage::PhyReg phyReg = findGRFSubReg(
-          forbidden, varBasis->getCalleeSaveBias(),
-          varBasis->getCallerSaveBias(), getAlignToUse(align, bankAlign),
-          subAlign, numAllocUnit(decl->getNumElems(), decl->getElemType()),
-          varBasis->getIsUnconstrained());
+      // Outside the bank-bundle slots of exact conflicts first.
+      const unsigned exactSlots = getExactBundleSlots(decl);
+      PhyRegUsage::PhyReg phyReg = {-1, -1};
+      if (exactSlots) {
+        phyReg = findGRFSubReg(
+            forbidden, varBasis->getCalleeSaveBias(),
+            varBasis->getCallerSaveBias(), getAlignToUse(align, bankAlign),
+            subAlign, numAllocUnit(decl->getNumElems(), decl->getElemType()),
+            varBasis->getIsUnconstrained(), exactSlots);
+      }
+      if (phyReg.reg == -1) {
+        phyReg = findGRFSubReg(
+            forbidden, varBasis->getCalleeSaveBias(),
+            varBasis->getCallerSaveBias(), getAlignToUse(align, bankAlign),
+            subAlign, numAllocUnit(decl->getNumElems(), decl->getElemType()),
+            varBasis->getIsUnconstrained());
+      }
       if (phyReg.reg != -1) {
         // based on type, adjust sub reg off accordingly
         // word: stay the same, dword: *2, byte: /2
@@ -970,13 +1013,32 @@ bool PhyRegUsage::assignRegs(bool highInternalConflict, LiveRange *varBasis,
 
       bool forceCalleeSaveAlloc = builder.kernel.fg.isPseudoVCEDcl(decl);
       unsigned short occupiedBundles = getOccupiedBundle(decl);
+      // Outside the bank-bundle slots of exact conflicts first, preferably
+      // also outside the occupied bundles.
+      const unsigned exactSlots = getExactBundleSlots(decl);
+      bool success = false;
+      if (exactSlots) {
+        success = findContiguousGRF(
+            FPR.availableGregs, forbidden, occupiedBundles,
+            getAlignToUse(align, bankAlign), decl->getNumRows(), endGRFReg,
+            AS.startGRFReg, i, forceCalleeSaveAlloc, varBasis->getEOTSrc(),
+            exactSlots);
+        if (!success && occupiedBundles) {
+          success = findContiguousGRF(
+              FPR.availableGregs, forbidden, 0, getAlignToUse(align, bankAlign),
+              decl->getNumRows(), endGRFReg, AS.startGRFReg, i,
+              forceCalleeSaveAlloc, varBasis->getEOTSrc(), exactSlots);
+        }
+      }
       // FIXME: We pass varBasis()->getEOTSrc() here. Instead we should
       // pass varBasis->getEOTSrc() && builder.hasEOTGRFBinding() to avoid
       // unnecessary checks inside the method.
-      bool success = findContiguousGRF(
-          FPR.availableGregs, forbidden, occupiedBundles,
-          getAlignToUse(align, bankAlign), decl->getNumRows(), endGRFReg,
-          AS.startGRFReg, i, forceCalleeSaveAlloc, varBasis->getEOTSrc());
+      if (!success) {
+        success = findContiguousGRF(
+            FPR.availableGregs, forbidden, occupiedBundles,
+            getAlignToUse(align, bankAlign), decl->getNumRows(), endGRFReg,
+            AS.startGRFReg, i, forceCalleeSaveAlloc, varBasis->getEOTSrc());
+      }
       // If range is unconstrained and yet assignment fails, it might be
       // because of bank alignment, so attempt reassignment without bank
       // alignment. Not honoring bank alignment might generate faster code
