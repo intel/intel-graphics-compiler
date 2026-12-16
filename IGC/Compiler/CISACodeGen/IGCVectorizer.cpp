@@ -270,6 +270,8 @@ bool isGenIntrinsicSafe(Instruction *I) {
 
   auto GenIntrinsicID = IntrinsicI->getIntrinsicID();
   bool Result = (GenIntrinsicID == llvm::GenISAIntrinsic::GenISA_WaveAll) && IGC_GET_FLAG_VALUE(VectorizerAllowWAVEALL);
+  Result |= (GenIntrinsicID == llvm::GenISAIntrinsic::GenISA_WaveInterleave) &&
+            IGC_GET_FLAG_VALUE(VectorizerAllowWAVEINTERLEAVE);
   Result |= (GenIntrinsicID == llvm::GenISAIntrinsic::GenISA_WaveBroadcast) &&
             IGC_GET_FLAG_VALUE(VectorizerAllowWAVEBROADCAST);
   Result |= (GenIntrinsicID == llvm::GenISAIntrinsic::GenISA_WaveShuffleIndex) &&
@@ -629,6 +631,9 @@ void IGCVectorizer::replaceSliceInstructionsWithExtract(VecArr &Slice, Instructi
     CreatedVectorInstructions.push_back(CreatedExtract);
 
     PRINT_INST_NL(CreatedExtract);
+
+    if (WI->isUniform(Slice[i]) || UniformExtracts.count(Slice[i]))
+      UniformExtracts.insert(CreatedExtract);
 
     if (RepCond)
       Slice[i]->replaceUsesWithIf(CreatedExtract, RepCond);
@@ -1069,6 +1074,70 @@ bool IGCVectorizer::handleWaveAll(VecArr &Slice) {
     return true;
   }
 
+  return createJointReduction(Slice);
+}
+
+bool IGCVectorizer::isUniformSource(Value *V) { return WI->isUniform(V) || UniformExtracts.count(V); }
+
+// mirrors the gates of EmitPass::emitVectorWaveInterleave
+bool IGCVectorizer::isWaveInterleaveShapeSupported(VecArr &Slice) {
+  auto *First = llvm::cast<GenIntrinsicInst>(Slice.front());
+  unsigned NumElts = Slice.size();
+  unsigned Step = getConstantValueAsInt(First->getOperand(2));
+
+  if (!isPowerOf2_32(NumElts)) {
+    PRINT_LOG_NL("Wave interleave: vector size is not a power of 2");
+    return false;
+  }
+
+  if (!isPowerOf2_32(Step) || Step < 2 || Step > SIMDSize / 2) {
+    PRINT_LOG_NL("Wave interleave: unsupported step " << Step);
+    return false;
+  }
+
+  if (NumElts * Step < 32) {
+    PRINT_LOG_NL("Wave interleave: unsupported shape, elements x step < 32");
+    return false;
+  }
+
+  if (First->getType()->getScalarSizeInBits() != 32) {
+    PRINT_LOG_NL("Wave interleave: only 4 byte elements");
+    return false;
+  }
+
+  for (auto El : Slice) {
+    if (isUniformSource(El->getOperand(0))) {
+      PRINT_LOG_NL("Wave interleave: uniform source");
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IGCVectorizer::handleWaveInterleave(VecArr &Slice) {
+
+  if (!isGenIntrinsicSafe(Slice.front()))
+    return false;
+
+  // if we do not issue waveinterleave joints, we vectorize them as stubs
+  if (!IGC_GET_FLAG_VALUE(VectorizerAllowWAVEINTERLEAVEJoint))
+    return true;
+
+  // if the platform is unsupported we vectorize as stubs
+  if (!AllowedPlatform) {
+    PRINT_LOG_NL("Unsupported platform");
+    return true;
+  }
+
+  // shapes the emitter can't produce are vectorized as stubs
+  if (!isWaveInterleaveShapeSupported(Slice))
+    return true;
+
+  return createJointReduction(Slice);
+}
+
+bool IGCVectorizer::createJointReduction(VecArr &Slice) {
+
   auto *First = llvm::dyn_cast<GenIntrinsicInst>(Slice.front());
   if (!First)
     return false;
@@ -1225,6 +1294,9 @@ bool IGCVectorizer::handleGenIntrinsic(VecArr &Slice) {
       return false;
     break;
   case llvm::GenISAIntrinsic::GenISA_WaveInterleave:
+    if (!handleWaveInterleave(Slice))
+      return false;
+    break;
   case llvm::GenISAIntrinsic::GenISA_WaveAll:
     if (!handleWaveAll(Slice))
       return false;
@@ -1712,7 +1784,10 @@ bool IGCVectorizerCommon::checkDependencyAndTryToEliminate(VecArr &Slice, unsign
   for (auto El : SliceScope) {
     PRINT_LOG("Slice Scope: ");
     PRINT_INST(El);
-    bool WhiteListed = isa<WaveAllIntrinsic>(El);
+    auto *GenIntrinsic = llvm::dyn_cast<GenIntrinsicInst>(El);
+    bool WhiteListed =
+        isa<WaveAllIntrinsic>(El) || (GenIntrinsic && isGenIntrinsicSafe(GenIntrinsic) &&
+                                      GenIntrinsic->isGenIntrinsic(GenISAIntrinsic::GenISA_WaveInterleave));
     if (El->mayReadOrWriteMemory() && !WhiteListed) {
       PRINT_LOG(" <-- fixed order ");
       FixedOrder.push_back(El);
@@ -2096,6 +2171,21 @@ void IGCVectorizer::processSeed(VecArr &ToProcess) {
   ToProcess = std::move(Accepted);
 }
 
+bool IGCVectorizer::isFunctionSupported(llvm::Function &F) {
+
+  // unmasked regions require specific support from insert point
+  // selection mechanism
+  for (auto &BB : F)
+    for (auto &Inst : BB) {
+      auto GenIsaIntr = llvm::dyn_cast<GenIntrinsicInst>(&Inst);
+      if (GenIsaIntr && GenIsaIntr->isGenIntrinsic(GenISAIntrinsic::GenISA_UnmaskedRegionBegin)) {
+        PRINT_LOG_NL("We do not support functions with UnmaskedRegions");
+        return false;
+      }
+    }
+  return true;
+}
+
 bool IGCVectorizer::runOnFunction(llvm::Function &F) {
 
   if (!matchesNameFilter(F))
@@ -2109,6 +2199,9 @@ bool IGCVectorizer::runOnFunction(llvm::Function &F) {
     PRINT_LOG_NL("Unsupported register width");
     return false;
   }
+
+  if (!isFunctionSupported(F))
+    return false;
 
   AllowedPlatform = CGCtx->platform.isCoreXE2() || CGCtx->platform.isPVC() || CGCtx->platform.isCoreXE3();
   SIMDSize = checkSIMD(F, getAnalysis<MetaDataUtilsWrapper>().getModuleMetaData());
@@ -2169,6 +2262,7 @@ bool IGCVectorizer::runOnFunction(llvm::Function &F) {
 
   bool HasChanged = !CreatedVectorInstructions.empty();
   CreatedVectorInstructions.clear();
+  UniformExtracts.clear();
   return HasChanged;
 }
 

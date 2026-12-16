@@ -84,6 +84,9 @@ private:
   // in this array, used for clean up if we bail
   VecArr CreatedVectorInstructions;
 
+  // vector extracts that replaced a uniform scalar, WIAnalysis doesn't know them
+  std::unordered_set<Value *> UniformExtracts;
+
   bool AllowedPlatform = true;
 
   unsigned int PreferredVectorSize = 0;
@@ -124,7 +127,12 @@ private:
   bool handleCMPInstruction(VecArr &Slice);
   bool handleIntrinsic(VecArr &Slice);
   bool handleGenIntrinsic(VecArr &Slice);
+  bool createJointReduction(VecArr &Slice);
   bool handleWaveAll(VecArr &Slice);
+  bool isUniformSource(Value *V);
+  bool isFunctionSupported(llvm::Function &F);
+  bool isWaveInterleaveShapeSupported(VecArr &Slice);
+  bool handleWaveInterleave(VecArr &Slice);
   bool handleWaveBroadcast(VecArr &Slice);
   bool checkBinaryOperator(VecArr &Slice);
   bool checkPrevVectorization(VecArr &Slice, Value *&PrevVectorization);

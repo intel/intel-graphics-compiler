@@ -1403,6 +1403,11 @@ DECLARE_IGC_REGKEY(bool, VectorizerAllowMAXNUM, true, "Allow MAXNUM instructions
 DECLARE_IGC_REGKEY(bool, VectorizerAllowSPLAT, true, "Allow SPLAT intrinsic creation inside vectorizer", ALWAYS)
 DECLARE_IGC_REGKEY(bool, VectorizerAllowWAVEALL, true, "Allow WAVEALL instructions inside vectorizer", ALWAYS)
 DECLARE_IGC_REGKEY(bool, VectorizerAllowWAVEALLJoint, true, "Allow WAVEALL instructions inside vectorizer", ALWAYS)
+DECLARE_IGC_REGKEY(bool, VectorizerAllowWAVEINTERLEAVE, true, "Allow WAVEINTERLEAVE instructions inside vectorizer",
+                   ALWAYS)
+DECLARE_IGC_REGKEY(bool, VectorizerAllowWAVEINTERLEAVEJoint, true,
+                   "Allow joint WAVEINTERLEAVE creation inside vectorizer, unsupported shapes are stub vectorized",
+                   ALWAYS)
 DECLARE_IGC_REGKEY(bool, VectorizerAllowWAVEBROADCAST, true, "Allow WAVEBROADCAST instructions inside vectorizer",
                    ALWAYS)
 DECLARE_IGC_REGKEY(bool, VectorizerAllowNonNaiveSwizzle, false,
