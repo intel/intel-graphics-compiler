@@ -270,6 +270,7 @@ set(GenX_Common_Sources_External_Other
   TranslationInterface.cpp
   VISAKernelImpl.cpp
   VarSplit.cpp
+  VRTRASaveRestore.cpp
   ifcvt.cpp
   main.cpp
   ${LocalScheduler_SOURCES}
@@ -370,6 +371,7 @@ set(GenX_Common_Headers
   SplitAlignedScalars.h
   VISAKernel.h
   VarSplit.h
+  VRTRASaveRestore.h
   HWCaps.inc
   include/JitterDataStruct.h
   include/KernelInfo.h

@@ -24,6 +24,7 @@ SPDX-License-Identifier: MIT
 #include "SpillFillPropagation.h"
 #include "SplitAlignedScalars.h"
 #include "Timer.h"
+#include "VRTRASaveRestore.h"
 
 #include <algorithm>
 #include <cmath> // sqrt
@@ -12941,10 +12942,14 @@ GlobalRA::forceGRFBumpOnInfCostAddrTaken(GraphColor &coloring,
   return builder.kernel.updateKernelToLargerGRF();
 }
 
+bool GlobalRA::splitOnSpillEnabled(bool fastCompile) const {
+  return !kernel.getOption(vISA_Debug) && getIterNo() == 0 && !fastCompile &&
+         kernel.getOption(vISA_DoSplitOnSpill);
+}
+
 void GlobalRA::splitOnSpill(bool fastCompile, GraphColor &coloring,
                             LivenessAnalysis &liveAnalysis) {
-  if (!kernel.getOption(vISA_Debug) && getIterNo() == 0 && !fastCompile &&
-      kernel.getOption(vISA_DoSplitOnSpill)) {
+  if (splitOnSpillEnabled(fastCompile)) {
     RA_TRACE(std::cout << "\t--var split around loop\n");
     LoopVarSplit loopSplit(kernel, &coloring, &liveAnalysis);
     kernel.fg.getLoops().computePreheaders();
@@ -13574,9 +13579,21 @@ int GlobalRA::coloringRegAlloc() {
 
   incRABookKeeping();
   bool failedToSpill = false;
+
+  // Kernel state saved when GRF coloring first fails. When VRT moves the
+  // kernel to a larger GRF count, RA restores this state and restarts from
+  // iteration 0, so remat, splitting and spill code done for the smaller GRF
+  // count do not stay in the kernel.
+  RARollbackState rollback;
+  rollback.enabled = canRollbackOnGRFBump(hasStackCall);
+
   // Stack call doesn't support fail safe RA, so there is no maxRAIterations
   // restriction for kernel with stack call
   while ((iterationNo < maxRAIterations) || hasStackCall) {
+    restoreStateOnGRFBump(rollback, iterationNo, GRFSpillFillCount, spillSize,
+                          rematDone, alignedScalarSplitDone, loadSplitTryDone,
+                          enableSpillSpaceCompression, splitPass);
+
     jitInfo->statsVerbose.RAIterNum++;
     if (builder.getOption(vISA_DynPerfModel)) {
       perfModel.NumRAIters++;
@@ -13688,6 +13705,8 @@ int GlobalRA::coloringRegAlloc() {
     if (!isColoringGood) {
       if (getIterNo() == 0)
         iter0FailedNumGRF = kernel.getNumRegTotal();
+      saveStateForRollback(rollback, iterationNo, reserveSpillReg, fastCompile);
+
       // The occupancy hold was granted on a pressure estimate within the
       // widened step-up budget. If the first coloring spills past that budget,
       // the estimate was off by more than remat can recover, so give the hold
@@ -13821,6 +13840,7 @@ int GlobalRA::coloringRegAlloc() {
       if (isEarlyExit)
         return VISA_EARLY_EXIT;
 #endif // DLL_MODE
+      requestStressRollback(rollback);
 
       ++iterationNo;
 
