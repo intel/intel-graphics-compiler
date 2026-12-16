@@ -2036,8 +2036,9 @@ public:
   int translateVISACFJumpInst(G4_Predicate *predOpnd, G4_Label *lab);
 
   int translateVISACFFCallInst(VISA_Exec_Size execsize, VISA_EMask_Ctrl emask,
-                               G4_Predicate *predOpnd, std::string funcName,
-                               uint8_t argSize, uint8_t returnSize);
+                               G4_Predicate *predOpnd,
+                               const std::string &funcName, uint8_t argSize,
+                               uint8_t returnSize);
 
   int translateVISACFIFCallInst(VISA_Exec_Size execsize, VISA_EMask_Ctrl emask,
                                 G4_Predicate *predOpnd, bool isUniform,

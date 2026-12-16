@@ -934,8 +934,8 @@ void MessageDecoderHDC::tryDecodeDCRO() {
 
 void MessageDecoderHDC::tryDecodeDC0() {
   const int msgType = getDescBits(14, 5);
-  const char *desc = "???";
-  auto addMessageType = [&](const char *d) {
+  std::string desc = "???";
+  auto addMessageType = [&](const std::string &d) {
     addField("MessageType", 14, 5, msgType, d);
     desc = d;
   };
@@ -992,7 +992,7 @@ void MessageDecoderHDC::tryDecodeDC0() {
   case MSD0W_DWS: // dword scattered write
   {
     bool isRead = msgType == MSD0R_DWS;
-    const char *msgName =
+    const std::string msgName =
         isRead ? "dword gathering read" : "dword scattering write";
     addMessageType(msgName);
     //
@@ -1015,7 +1015,7 @@ void MessageDecoderHDC::tryDecodeDC0() {
   case MSD0W_QWS: // qword scatter
   {
     auto isRead = msgType == MSD0R_QWS;
-    const char *msgName =
+    const std::string msgName =
         isRead ? "qword gathering read" : "qword scattering write";
     addMessageType(msgName);
     //
@@ -1192,7 +1192,7 @@ void MessageDecoderHDC::tryDecodeDC0ScratchBlock() {
   // they used to have ChannelMode at 16, so we want to ignore that
   // and only use bits
   bool isRead = getDescBit(17) == 0;
-  const char *msgName =
+  const std::string msgName =
       isRead ? "hword scratch block read" : "hword scratch block write";
   addField("MessageType", 14, 5, msgType, msgName);
   //

@@ -2015,9 +2015,11 @@ public:
   MathMacroExt ParseMathMacroReg() {
     auto loc = NextLoc();
     MathMacroExt mme = MathMacroExt::INVALID;
-    const char *EXPECTED = "expected math macro register "
-                           "(e.g. .mme0, ..., .mme7, or .nomme)";
-    ConsumeOrFail(DOT, EXPECTED);
+    const std::string EXPECTED = "expected math macro register "
+                                 "(e.g. .mme0, ..., .mme7, or .nomme)";
+    if (!Consume(DOT)) {
+      FailS(NextLoc(), EXPECTED);
+    }
     if (ConsumeIdentOneOf<MathMacroExt>(MATHMACROREGS, mme)) {
       return mme;
     }
@@ -4129,7 +4131,7 @@ struct ParsedAddrOperand {
 void KernelParser::ParseLdStOpControls(Loc mneLoc,
                                        const SendOpDefinition &opInfo,
                                        VectorMessageArgs &vma) {
-  auto tryParseAddrSize = [&](std::string ctrl) {
+  auto tryParseAddrSize = [&](const std::string &ctrl) {
     if (ctrl == "a16") {
       vma.addrSize = 16;
     } else if (ctrl == "a32") {
@@ -4147,7 +4149,7 @@ void KernelParser::ParseLdStOpControls(Loc mneLoc,
       return false;
     }
     //
-    auto errorAtOffset = [&](size_t off, std::string msg) {
+    auto errorAtOffset = [&](size_t off, const std::string &msg) {
       dtLoc.col += (uint32_t)off;
       dtLoc.offset += (PC)off;
       FailS(dtLoc, msg);
@@ -4358,7 +4360,7 @@ bool KernelParser::ParseLdStInst() {
   //
   const auto mneLoc = NextLoc();
   auto mne = GetTokenAsString();
-  const SendOpDefinition &opInfo = lookupSendOp(mne.c_str());
+  const SendOpDefinition &opInfo = lookupSendOp(mne);
   if (!opInfo.isValid())
     return false; // doesn't match a known op
   vma.op = opInfo.op;

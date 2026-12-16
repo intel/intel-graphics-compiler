@@ -39,8 +39,8 @@ void vISA::dumpLiveRanges(GlobalRA &gra, AllIntervals &sortedIntervals) {
   // draw line from (x1, y2) -> (x2, y2)
   // lbl is either "label" or "marker". Latter is used to mark def/use
   // locations. name contains variable name to write out
-  auto plot = [&of](int x1, int y1, int x2, int y2, std::string lbl,
-                    std::string name) {
+  auto plot = [&of](int x1, int y1, int x2, int y2, const std::string &lbl,
+                    const std::string &name) {
     {
       std::string var = "x1 = [";
       var += std::to_string(x1);

@@ -115,13 +115,13 @@ public:
     void addKernelMD(G4_Kernel* kernel);
 
     // Emits a metadata file to the dump directory
-    void emitMetadataFile(std::string asmName, std::string kernelName);
+    void emitMetadataFile(const std::string &asmName, const std::string &kernelName);
 };
 
 class MetadataReader {
 public:
     void printName(const char* name, unsigned int nameLen);
-    void readMetadata(std::string fileName);
+    void readMetadata(const std::string &fileName);
 };
 
 }

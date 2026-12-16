@@ -179,7 +179,7 @@ diagDumpInstructionOperandDecls(const print_format_provider_t *header,
 }
 
 static std::string createIsaError(const VISAKernel_format_provider *header,
-                                  std::string msg, Options *opt,
+                                  const std::string &msg, Options *opt,
                                   const CISA_INST *inst = nullptr) {
   std::stringstream sstr;
   if (!inst)

@@ -313,7 +313,7 @@ public:
   /// Mark this BB as a special empty BB with single label
   /// instruction. It will not be deleted by optimizations such as
   /// removeRedundnantLabels and removeEmptyBlocks.
-  void markEmpty(IR_Builder *IRB, const std::string str = "");
+  void markEmpty(IR_Builder *IRB, const std::string &str = "");
   bool isSpecialEmptyBB() const { return specialEmptyBB; }
 
 }; // class G4_BB

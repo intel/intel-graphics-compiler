@@ -72,7 +72,7 @@ static void parseBitsAsHex(const std::string &inp, Opts &opts, bool hasSeps,
     while (!atEof() && isspace(inp[off]))
       off++;
   };
-  auto error = [&](std::string msg) {
+  auto error = [&](const std::string &msg) {
     std::stringstream ss;
     const char *tool = opts.mode == Opts::Mode::XDCMP ? "dcmp" : "ifs";
     ss << "-X" << tool << ": malformed input:" << msg << "\n";

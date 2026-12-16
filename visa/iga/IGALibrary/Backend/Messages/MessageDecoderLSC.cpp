@@ -776,7 +776,7 @@ struct MessageDecoderLSC : MessageDecoder {
     }
   }
 
-  void decodeLscMessageTypeBlock2D(std::string msgDesc, SendOp lscOp) {
+  void decodeLscMessageTypeBlock2D(const std::string &msgDesc, SendOp lscOp) {
     const std::string symbol = ToSyntax(lscOp);
     op = lscOp;
     extraAttrs |= MessageInfo::Attr::HAS_UVRLOD;
@@ -811,7 +811,7 @@ struct MessageDecoderLSC : MessageDecoder {
                         vectorSize, expectedExecSize, extraAttrs);
   }
 
-  void decodeLscAtomicMessage(std::string msgDesc, SendOp atOp) {
+  void decodeLscAtomicMessage(const std::string &msgDesc, SendOp atOp) {
     extraAttrs |= getDescBits(20, 5) != 0 ? MessageInfo::Attr::ATOMIC_RETURNS
                                           : MessageInfo::Attr::NONE;
     if (sfid == SFID::TGM)

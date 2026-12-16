@@ -2631,8 +2631,7 @@ static void readAttributesNG(uint8_t major, uint8_t minor, unsigned &bytePos,
           false; // by default assume attributes have string value
       attributes[i].value.stringVal = valueBuffer;
     } else {
-      std::string errMsg(attrName);
-      vISA_ASSERT_INPUT(false, "%s: unsupported attribute!", errMsg.c_str());
+      vISA_ASSERT_INPUT(false, "%s: unsupported attribute!", attrName);
     }
   }
 }

@@ -1654,29 +1654,29 @@ int VISAKernelImpl::AddAttributeToVarGeneric(CISA_GEN_VAR *decl,
   case GENERAL_VAR: {
     if (IS_GEN_BOTH_PATH) {
       auto rootDcl = decl->genVar.dcl->getRootDeclare();
-      if (Attributes::isAttribute(Attributes::ATTR_Input, attrName) ||
-          Attributes::isAttribute(Attributes::ATTR_Input_Output, attrName)) {
+      if (aID == Attributes::ATTR_Input ||
+          aID == Attributes::ATTR_Input_Output) {
         rootDcl->setLiveIn();
       }
-      if (Attributes::isAttribute(Attributes::ATTR_Output, attrName) ||
-          Attributes::isAttribute(Attributes::ATTR_Input_Output, attrName)) {
+      if (aID == Attributes::ATTR_Output ||
+          aID == Attributes::ATTR_Input_Output) {
         rootDcl->setLiveOut();
       }
-      if (Attributes::isAttribute(Attributes::ATTR_NoWidening, attrName)) {
+      if (aID == Attributes::ATTR_NoWidening) {
         rootDcl->setDoNotWiden();
       }
-      if (Attributes::isAttribute(Attributes::ATTR_DoNotSpill, attrName)) {
+      if (aID == Attributes::ATTR_DoNotSpill) {
         rootDcl->setDoNotSpill();
       }
-      if (Attributes::isAttribute(Attributes::ATTR_ForceSpill, attrName)) {
+      if (aID == Attributes::ATTR_ForceSpill) {
         rootDcl->setForceSpilled();
         vISA_ASSERT_INPUT(!rootDcl->isDoNotSpill(),
                           "DoNotSpill cannot be set together with ForceSpill attribute");
       }
-      if (Attributes::isAttribute(Attributes::ATTR_PayloadLiveOut, attrName)) {
+      if (aID == Attributes::ATTR_PayloadLiveOut) {
         rootDcl->setPayloadLiveOut();
       }
-      if (Attributes::isAttribute(Attributes::ATTR_ExclusiveLoad, attrName)) {
+      if (aID == Attributes::ATTR_ExclusiveLoad) {
         rootDcl->setExclusiveLoad();
       }
     }

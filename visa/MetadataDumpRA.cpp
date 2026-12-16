@@ -179,7 +179,7 @@ void MetadataDumpRA::addKernelMD(G4_Kernel* kernel) {
 // |---   ...               ...                                               ...
 //                          <repeats numKernels times, for each Kernel>
 // |---   ...               ...                                               ...
-void MetadataDumpRA::emitMetadataFile(std::string asmName, std::string kernelName) {
+void MetadataDumpRA::emitMetadataFile(const std::string &asmName, const std::string &kernelName) {
     using namespace std;
 
     // create metadata file in shader dump
@@ -252,7 +252,7 @@ void MetadataReader::printName(const char* name, unsigned int nameLen) {
 }
 
 // Reads a metadata file from the dump directory
-void MetadataReader::readMetadata(std::string fileName) {
+void MetadataReader::readMetadata(const std::string &fileName) {
     ifstream MDFile;
 
     MDFile.open(fileName, ios::binary);

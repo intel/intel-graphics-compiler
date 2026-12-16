@@ -1588,7 +1588,7 @@ void KernelDebugInfo::updateRelocOffset() {
 
 void emitDebugInfo(VISAKernelImpl *kernel,
                    CISA_IR_Builder::KernelListTy &functions,
-                   std::string debugFileNameStr) {
+                   const std::string &debugFileNameStr) {
   CISA_IR_Builder::KernelListTy compilationUnits;
   compilationUnits.push_back(kernel);
   auto funcItEnd = functions.end();

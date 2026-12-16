@@ -102,7 +102,7 @@ int IR_Builder::translateVISACFJumpInst(G4_Predicate *predOpnd, G4_Label *lab) {
 int IR_Builder::translateVISACFFCallInst(VISA_Exec_Size execsize,
                                          VISA_EMask_Ctrl emask,
                                          G4_Predicate *predOpnd,
-                                         std::string funcName, uint8_t argSize,
+                                         const std::string &funcName, uint8_t argSize,
                                          uint8_t returnSize) {
   TIME_SCOPE(VISA_BUILDER_IR_CONSTRUCTION);
 

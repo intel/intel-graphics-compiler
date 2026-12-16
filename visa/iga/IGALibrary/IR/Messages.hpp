@@ -108,6 +108,7 @@ operator|(SendOpDefinition::Attr a1, SendOpDefinition::Attr a2) {
 
 const SendOpDefinition &lookupSendOp(SendOp op);
 const SendOpDefinition &lookupSendOp(const char *mnemonic);
+const SendOpDefinition &lookupSendOp(const std::string &mnemonic);
 
 std::string ToSyntax(SendOp op);
 
@@ -435,8 +436,9 @@ struct MessageSyntax {
   std::string immOffset; // e.g. -0x40
 
   // emits rough syntax
-  std::string str(std::string execInfo, std::string dataReg,
-                  std::string addrReg, std::string atmoicArgReg) const;
+  std::string str(const std::string &execInfo, const std::string &dataReg,
+                  const std::string &addrReg,
+                  const std::string &atmoicArgReg) const;
 
   // orders the operands in a symbolic form
   // (suffixes surface, scaling and offset)

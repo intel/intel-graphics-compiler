@@ -71,7 +71,7 @@ public:
   template <typename... Ts> void warningAtT(const Loc &loc, Ts... ts) {
     warningAtS(loc, iga::format(ts...));
   }
-  void warningAtS(const Loc &loc, std::string msg);
+  void warningAtS(const Loc &loc, const std::string &msg);
 
   ///////////////////////////////////////////////////////////////////////
   // errors
@@ -81,7 +81,7 @@ public:
   template <typename... Ts> void errorAtT(const Loc &loc, Ts... ts) {
     errorAtS(loc, iga::format(ts...));
   }
-  void errorAtS(const Loc &loc, std::string msg);
+  void errorAtS(const Loc &loc, const std::string &msg);
 
   ///////////////////////////////////////////////////////////////////////
   // fatals stop processing (unless exceptions are disabled)
@@ -91,7 +91,7 @@ public:
   template <typename... Ts> void fatalAtT(const Loc &loc, Ts... ts) {
     fatalAtS(loc, iga::format(ts...));
   }
-  void fatalAtS(const Loc &loc, std::string msg);
+  void fatalAtS(const Loc &loc, const std::string &msg);
 
   ///////////////////////////////////////////////////////////////////////
   bool hasFatalError() const { return m_errorHandler.hasFatalError(); }

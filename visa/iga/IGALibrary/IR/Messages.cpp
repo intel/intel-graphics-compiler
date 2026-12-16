@@ -285,9 +285,10 @@ SFID iga::sfidFromEncoding(Platform p, uint32_t sfidBits) {
 }
 
 ///////////////////////////////////////////////////////////////////////////////
-std::string MessageSyntax::str(std::string execInfo, std::string dataReg,
-                               std::string addrReg,
-                               std::string atmoicArgReg) const {
+std::string MessageSyntax::str(const std::string &execInfo,
+                               const std::string &dataReg,
+                               const std::string &addrReg,
+                               const std::string &atmoicArgReg) const {
   std::stringstream ss;
 
   auto emitAddr = [&]() {
@@ -588,7 +589,10 @@ const SendOpDefinition &iga::lookupSendOp(SendOp op) {
 }
 
 const SendOpDefinition &iga::lookupSendOp(const char *mnemonic) {
-  std::string mne = mnemonic;
+  return lookupSendOp(std::string(mnemonic));
+}
+
+const SendOpDefinition &iga::lookupSendOp(const std::string &mne) {
   for (int i = 0; i < sizeof(SEND_OPS) / sizeof(SEND_OPS[0]); i++) {
     if (mne == SEND_OPS[i].mnemonic) {
       return SEND_OPS[i];

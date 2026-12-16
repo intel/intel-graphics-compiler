@@ -1542,7 +1542,7 @@ void G4_Kernel::dumpDotFileInternal(const std::string &baseName) {
         //
         // detect if there is spill code first, set different color for it
         //
-        std::string fontColor = "black";
+        const char *fontColor = "black";
         //
         // emit the instruction
         //

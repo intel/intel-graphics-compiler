@@ -817,8 +817,10 @@ public:
       }
     }
     os << "\n";
+    const std::string grpPfxBegin = "  -", grpPfxEnd = "...";
     for (const auto &g : groups) {
-      os << std::setw(3 + gCw) << std::left << concat("  -", g->prefix, "...");
+      os << std::setw(3 + gCw) << std::left
+         << concat(grpPfxBegin, g->prefix, grpPfxEnd);
       os << "  "; // spaces for option long names: should be lCw
       os << "  " << g->name << " (-" << g->prefix << " for more info)\n";
     }

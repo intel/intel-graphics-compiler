@@ -2417,7 +2417,7 @@ bool CISA_IR_Builder::CISA_eval_sizeof_decl(int lineNum, const char *var,
                                             int64_t &val) {
   auto *decl = (VISA_GenVar *)m_kernel->getDeclFromName(var);
   if (!decl) {
-    if (std::string(var) == "GRF") {
+    if (strcmp(var, "GRF") == 0) {
       val = m_kernel->getIRBuilder()->getGRFSize();
       return true;
     }
@@ -2727,8 +2727,8 @@ bool CISA_IR_Builder::CISA_attr_directive(const char *input_name,
 
 bool CISA_IR_Builder::CISA_attr_directiveNum(const char *input_name,
                                              uint32_t input_var, int lineNum) {
-  if (std::string(input_name) == "SimdSize" ||
-      std::string(input_name) == "DispatchSimdSize") {
+  if (strcmp(input_name, "SimdSize") == 0 ||
+      strcmp(input_name, "DispatchSimdSize") == 0) {
     m_dispatchSimdSize = (int)input_var;
   }
   VISA_CALL_TO_BOOL(AddKernelAttribute, input_name, sizeof(uint32_t),
@@ -2739,19 +2739,20 @@ bool CISA_IR_Builder::CISA_attr_directiveNum(const char *input_name,
 bool CISA_IR_Builder::CISA_create_label(const char *label_name, int lineNum) {
   VISA_LabelOpnd *opnd[1] = {nullptr};
 
+  const std::string labelName(label_name);
   // when we print out ./function from isa we also print out label.
   // if we don't skip it during re-parsing then we will have duplicate labels
-  if (!m_kernel->getLabelOperandFromFunctionName(std::string(label_name))) {
-    opnd[0] = m_kernel->getLabelOpndFromLabelName(std::string(label_name));
+  if (!m_kernel->getLabelOperandFromFunctionName(labelName)) {
+    opnd[0] = m_kernel->getLabelOpndFromLabelName(labelName);
     if (!opnd[0]) {
 
       VISA_Label_Kind kind = LABEL_BLOCK;
-      if (std::string(label_name).find("__opt_resource_loo") != std::string::npos) {
+      if (labelName.find("__opt_resource_loo") != std::string::npos) {
         kind = LABEL_DIVERGENT_RESOURCE_LOOP;
       }
       // forward jump
       VISA_CALL_TO_BOOL(CreateVISALabelVar, opnd[0], label_name, kind);
-      if (!m_kernel->setLabelOpndNameMap(label_name, opnd[0], kind))
+      if (!m_kernel->setLabelOpndNameMap(labelName, opnd[0], kind))
         return false;
     }
     VISA_CALL_TO_BOOL(AppendVISACFLabelInst, opnd[0]);
@@ -2763,10 +2764,11 @@ bool CISA_IR_Builder::CISA_create_label(const char *label_name, int lineNum) {
 bool CISA_IR_Builder::CISA_function_directive(const char *func_name,
                                               int lineNum) {
   VISA_LabelOpnd *opnd[1] = {nullptr};
-  opnd[0] = m_kernel->getLabelOperandFromFunctionName(std::string(func_name));
+  const std::string funcName(func_name);
+  opnd[0] = m_kernel->getLabelOperandFromFunctionName(funcName);
   if (!opnd[0]) {
     VISA_CALL_TO_BOOL(CreateVISALabelVar, opnd[0], func_name, LABEL_SUBROUTINE);
-    if (!m_kernel->setLabelOpndNameMap(func_name, opnd[0], LABEL_SUBROUTINE))
+    if (!m_kernel->setLabelOpndNameMap(funcName, opnd[0], LABEL_SUBROUTINE))
       return false;
   }
 
@@ -2854,6 +2856,7 @@ bool CISA_IR_Builder::CISA_create_branch_instruction(
     unsigned exec_size, const char *target_label, bool is_fccall, int lineNum) {
   VISA_LabelOpnd *opnd[1];
   int i = 0;
+  const std::string targetLabel(target_label ? target_label : "");
 
   switch (opcode) {
   case ISA_CALL: {
@@ -2861,12 +2864,12 @@ bool CISA_IR_Builder::CISA_create_branch_instruction(
     // determine correct IDs since function directive might not have been
     // encountered yet
     opnd[i] =
-        m_kernel->getLabelOperandFromFunctionName(std::string(target_label));
+        m_kernel->getLabelOperandFromFunctionName(targetLabel);
 
     VISA_Label_Kind lblKind = is_fccall ? LABEL_FC : LABEL_SUBROUTINE;
     if (!opnd[i]) {
       VISA_CALL_TO_BOOL(CreateVISALabelVar, opnd[i], target_label, lblKind);
-      if (!m_kernel->setLabelOpndNameMap(target_label, opnd[0], lblKind))
+      if (!m_kernel->setLabelOpndNameMap(targetLabel, opnd[0], lblKind))
         return false;
       opnd[i]->tag = ISA_SUBROUTINE;
     }
@@ -2876,12 +2879,12 @@ bool CISA_IR_Builder::CISA_create_branch_instruction(
     return true;
   }
   case ISA_JMP: {
-    opnd[i] = m_kernel->getLabelOpndFromLabelName(std::string(target_label));
+    opnd[i] = m_kernel->getLabelOpndFromLabelName(targetLabel);
 
     // forward jump label: create the label optimistically
     if (!opnd[i]) {
       VISA_CALL_TO_BOOL(CreateVISALabelVar, opnd[i], target_label, LABEL_BLOCK);
-      if (!m_kernel->setLabelOpndNameMap(target_label, opnd[0], LABEL_BLOCK))
+      if (!m_kernel->setLabelOpndNameMap(targetLabel, opnd[0], LABEL_BLOCK))
         return false;
     }
 
@@ -2889,12 +2892,12 @@ bool CISA_IR_Builder::CISA_create_branch_instruction(
     return true;
   }
   case ISA_GOTO: {
-    opnd[i] = m_kernel->getLabelOpndFromLabelName(std::string(target_label));
+    opnd[i] = m_kernel->getLabelOpndFromLabelName(targetLabel);
 
     // forward jump label: create the label optimistically
     if (!opnd[i]) {
       VISA_CALL_TO_BOOL(CreateVISALabelVar, opnd[i], target_label, LABEL_BLOCK);
-      if (!m_kernel->setLabelOpndNameMap(target_label, opnd[0], LABEL_BLOCK))
+      if (!m_kernel->setLabelOpndNameMap(targetLabel, opnd[0], LABEL_BLOCK))
         return false;
     }
     VISA_Exec_Size executionSize = Get_VISA_Exec_Size_From_Raw_Size(exec_size);

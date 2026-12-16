@@ -41,7 +41,7 @@ class DebugInfoState;
 int decodeAndDumpDebugInfo(char *filename, TARGET_PLATFORM platform);
 void emitDebugInfo(VISAKernelImpl *kernel,
                    CISA_IR_Builder::KernelListTy &functions,
-                   std::string filename);
+                   const std::string &filename);
 void emitDebugInfoToMem(VISAKernelImpl *kernel,
                         CISA_IR_Builder::KernelListTy &functions, void *&info,
                         unsigned &size);

@@ -426,7 +426,7 @@ std::string printOneAttribute(const print_format_provider_t *kernel,
   sstr << attrName;
   if (attr->isInt && Attributes::isInt32(aID)) {
     sstr << "=";
-    if (Attributes::isAttribute(Attributes::ATTR_Target, attrName)) {
+    if (aID == Attributes::ATTR_Target) {
       switch (attr->value.intVal) {
       case VISA_CM:
         sstr << "\"cm\"";
@@ -3692,14 +3692,15 @@ std::string VISAKernel_format_provider::printKernelHeader(bool printVersion) {
   bool isTargetSet = false;
   for (unsigned i = 0; i < getAttrCount(); i++) {
     const char *attrName = getString(getAttr(i)->nameIndex);
-    if (Attributes::isAttribute(Attributes::ATTR_OutputAsmPath, attrName)) {
+    Attributes::ID attrID = Attributes::getAttributeID(attrName);
+    if (attrID == Attributes::ATTR_OutputAsmPath) {
       // treat this as a transient property and skip it
       // this simplifies diffs in shader dump debugging
       // if you want to set an explicit name from the command line,
       // then use the appropriate option to set this attribute
       continue;
     }
-    if (Attributes::isAttribute(Attributes::ATTR_Target, attrName)) {
+    if (attrID == Attributes::ATTR_Target) {
       isTargetSet = true;
     }
     sstr << "\n.kernel_attr " << printOneAttribute(this, getAttr(i));

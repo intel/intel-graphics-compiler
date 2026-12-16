@@ -393,8 +393,9 @@ inline void DisassembleError::emit(std::ostream &os) const {
   if (status != IGA_DECODE_ERROR) {
     os << api << ": " << iga_status_to_string(status) << "\n";
   }
+  const std::string noSource;
   for (auto &e : errors) {
-    e.emit(os, "", bits, bitsLen);
+    e.emit(os, noSource, bits, bitsLen);
   }
 }
 
