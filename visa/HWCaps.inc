@@ -414,6 +414,15 @@ bool doBundleCR() const { return getBundleCRMode() != 0; }
 
 bool doBundleCRForNonDpas() const { return (getBundleCRMode() & 2) != 0; }
 
+// Bank and bundle steering of floating-point mad operands around GRFs that are
+// fixed before RA (e.g. scalar kernel arguments). It extends non-dpas bundle
+// conflict reduction. It assumes one-GRF banks (r % 2) and the bundles of
+// has64bundleSize().
+bool doPreAssignedBankBCR() const {
+  return getPlatform() >= Xe2 && getOption(vISA_PreAssignedBankBCR) &&
+         doBundleCRForNonDpas();
+}
+
 bool hasMadm() const {
   return (getPlatform() != GENX_ICLLP && !isXeLP() && getPlatform() != Xe_DG2 &&
           getPlatform() != Xe_MTL && getPlatform() != Xe_ARL);

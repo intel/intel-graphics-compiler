@@ -981,12 +981,41 @@ void BankConflictPass::setupBundleConflictsforTwoSrcsInst(G4_INST *inst) {
   return;
 }
 
+// Returns the GRF read by a source operand whose top declare is already bound
+// to a register (kernel arguments and other payload inputs), or -1. RA does
+// not move such a declare, so the bank of that GRF is fixed.
+int BankConflictPass::getPreAssignedGRF(G4_Operand *src,
+                                        G4_Declare *topDcl) const {
+  if (!topDcl)
+    return -1;
+  G4_RegVar *var = topDcl->getRegVar();
+  if (!var->isPhyRegAssigned() || !var->getPhyReg()->isGreg())
+    return -1;
+  // The left bound of a region is relative to its top declare (alias offsets
+  // included), and getGRFOffsetFromR0 includes the declare's subregister.
+  return (topDcl->getGRFOffsetFromR0() + src->getLeftBound()) /
+         gra.kernel.numEltPerGRF<Type_UB>();
+}
+
+// The steering around pre-assigned banks was measured for floating-point mad
+// only.
+bool BankConflictPass::steersAroundPreAssignedBanks(const G4_INST *inst) const {
+  return gra.kernel.fg.builder->doPreAssignedBankBCR() &&
+         inst->opcode() == G4_mad && IS_TYPE_FLOAT_ALL(inst->getExecType());
+}
+
 void BankConflictPass::setupBankConflictsforMad(G4_INST *inst) {
   BankConflict srcBC[3];
   unsigned offset[3];
   G4_Declare *dcls[3];
   G4_Declare *opndDcls[3];
   BankConflict assignedBank = BANK_CONFLICT_NONE; // Flip for next
+
+  // A source whose declare is bound to a GRF before RA (e.g. a scalar kernel
+  // argument in the payload) has a fixed bank: use the bank of that GRF and
+  // never give the declare a bank of its own, which RA cannot honor.
+  const bool usePreAssignedBanks = steersAroundPreAssignedBanks(inst);
+  int fixedGRF[3] = {-1, -1, -1};
 
   for (int i = 0; i < 3; i += 1) {
     dcls[i] = nullptr;
@@ -1000,18 +1029,30 @@ void BankConflictPass::setupBankConflictsforMad(G4_INST *inst) {
 
     dcls[i] = GetTopDclFromRegRegion(src);
     opndDcls[i] = src->getBase()->asRegVar()->getDeclare();
-    offset[i] = (opndDcls[i]->getOffsetFromBase() + src->getLeftBound()) /
+    // The left bound is already relative to the top declare, alias offsets
+    // included, so do not add them a second time.
+    const unsigned aliasOffset =
+        usePreAssignedBanks ? 0 : opndDcls[i]->getOffsetFromBase();
+    offset[i] = (aliasOffset + src->getLeftBound()) /
                 gra.kernel.numEltPerGRF<Type_UB>();
-    srcBC[i] = gra.getBankConflict(dcls[i]);
+    if (usePreAssignedBanks)
+      fixedGRF[i] = getPreAssignedGRF(src, dcls[i]);
 
-    if (srcBC[i] != BANK_CONFLICT_NONE) {
-      if (isOddOffset(offset[i])) {
+    if (fixedGRF[i] >= 0) {
+      srcBC[i] = (fixedGRF[i] % 2) ? BANK_CONFLICT_SECOND_HALF_ODD
+                                   : BANK_CONFLICT_FIRST_HALF_EVEN;
+    } else {
+      srcBC[i] = gra.getBankConflict(dcls[i]);
+      if (srcBC[i] != BANK_CONFLICT_NONE && isOddOffset(offset[i])) {
         if (srcBC[i] == BANK_CONFLICT_FIRST_HALF_EVEN) {
           srcBC[i] = BANK_CONFLICT_SECOND_HALF_ODD;
         } else {
           srcBC[i] = BANK_CONFLICT_FIRST_HALF_EVEN;
         }
       }
+    }
+
+    if (srcBC[i] != BANK_CONFLICT_NONE) {
       if (assignedBank != BANK_CONFLICT_SECOND_HALF_EVEN) {
         if (assignedBank == BANK_CONFLICT_NONE) {
           assignedBank = srcBC[i];
@@ -1027,19 +1068,42 @@ void BankConflictPass::setupBankConflictsforMad(G4_INST *inst) {
   // Add potential bundle conflicts, so that RA can handle it when bundle
   // conflict reduction covers non-dpas instructions.
   if (gra.kernel.fg.builder->doBundleCRForNonDpas()) {
+    // RA avoids the bundle of (partner's GRF + offset) for the start of a
+    // declare, so the offset is the row read from the partner minus the row
+    // read from the declare. These pairs used the opposite sign before, which
+    // protects the wrong bundle when the rows differ by two or more; that sign
+    // is kept when the pre-assigned bank steering is off.
+    auto pairOffset = [&](int own, int partner) {
+      return usePreAssignedBanks ? (int)offset[partner] - (int)offset[own]
+                                 : (int)offset[own] - (int)offset[partner];
+    };
     if (dcls[0] && dcls[1] && (dcls[0] != dcls[1])) {
-      gra.addBundleConflictDcl(dcls[0], dcls[1], offset[0] - offset[1]);
-      gra.addBundleConflictDcl(dcls[1], dcls[0], offset[1] - offset[0]);
+      gra.addBundleConflictDcl(dcls[0], dcls[1], pairOffset(0, 1));
+      gra.addBundleConflictDcl(dcls[1], dcls[0], pairOffset(1, 0));
     }
     if (dcls[1] && dcls[2] && (dcls[1] != dcls[2])) {
-      gra.addBundleConflictDcl(dcls[2], dcls[1], offset[2] - offset[1]);
-      gra.addBundleConflictDcl(dcls[1], dcls[2], offset[1] - offset[2]);
+      gra.addBundleConflictDcl(dcls[2], dcls[1], pairOffset(2, 1));
+      gra.addBundleConflictDcl(dcls[1], dcls[2], pairOffset(1, 2));
+    }
+    // src0 and src2 conflict as well. Add that pair when one of them is bound
+    // to a GRF already, so that RA keeps the other one out of the bundle of
+    // that GRF. The partner's row is the row of the fixed GRF in its declare.
+    for (int i = 0; i < 3; i += 2) {
+      const int j = 2 - i;
+      if (fixedGRF[i] >= 0 && fixedGRF[j] < 0 && dcls[j] &&
+          dcls[j] != dcls[i]) {
+        const int fixedRow =
+            fixedGRF[i] -
+            (int)dcls[i]->getRegVar()->getPhyReg()->asGreg()->getRegNum();
+        gra.addBundleConflictDcl(dcls[j], dcls[i], fixedRow - (int)offset[j]);
+      }
     }
   }
 
   for (int k = 0; k < 2; k++) {
     for (int i = 2; i != -1; i--) {
-      if (!dcls[i]) {
+      // A pre-assigned source keeps its GRF; its bank is in assignedBank.
+      if (!dcls[i] || fixedGRF[i] >= 0) {
         continue;
       }
 
