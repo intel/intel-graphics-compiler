@@ -50,6 +50,7 @@ SPDX-License-Identifier: MIT
 #include "GenXUtil.h"
 #include "GenXVectorDecomposer.h"
 
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "vc/Support/BackendConfig.h"
 
 #include "llvm/ADT/IntervalMap.h"
@@ -133,8 +134,13 @@ class GenXPatternMatch : public FunctionPass,
 public:
   static char ID;
   explicit GenXPatternMatch(
-      PatternMatchKind PMKind = PatternMatchKind::PreLegalization)
-      : FunctionPass(ID), Kind(PMKind) {}
+      PatternMatchKind PMKind = PatternMatchKind::PreLegalization,
+      const GenXTargetMachine *TM = nullptr,
+      const GenXBackendConfig *Config = nullptr, DominatorTree *DT = nullptr,
+      LoopInfo *LI = nullptr)
+      : FunctionPass(ID), Options(TM ? &TM->Options : nullptr),
+        ST(TM ? &TM->getGenXSubtarget() : nullptr), Config(Config), DT(DT),
+        LI(LI), Kind(PMKind) {}
 
   StringRef getPassName() const override { return "GenX pattern match"; }
 
@@ -239,20 +245,33 @@ FunctionPass *llvm::createGenXPatternMatchPass(PatternMatchKind Kind) {
   return new GenXPatternMatch(Kind);
 }
 
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXPatternMatchPass::run(Function &F,
+                                            FunctionAnalysisManager &AM) {
+  GenXPatternMatch Impl(Kind, static_cast<const GenXTargetMachine *>(TM), BC,
+                        &AM.getResult<DominatorTreeAnalysis>(F),
+                        &AM.getResult<LoopAnalysis>(F));
+  return vc::getPreservedAnalyses(Impl.runOnFunction(F), /*PreservesCFG=*/true);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
+
 bool GenXPatternMatch::runOnFunction(Function &F) {
-  Config = &getAnalysis<GenXBackendConfig>();
-  DT = &getAnalysis<DominatorTreeWrapperPass>().getDomTree();
-  LI = &getAnalysis<LoopInfoWrapperPass>().getLoopInfo();
+  // Without a resolver the dependencies were injected by the new pass manager.
+  if (getResolver()) {
+    Config = &getAnalysis<GenXBackendConfig>();
+    DT = &getAnalysis<DominatorTreeWrapperPass>().getDomTree();
+    LI = &getAnalysis<LoopInfoWrapperPass>().getLoopInfo();
+    auto &TM = getAnalysis<TargetPassConfig>().getTM<GenXTargetMachine>();
+    Options = &TM.Options;
+    ST = &TM.getGenXSubtarget();
+  }
   DL = &F.getParent()->getDataLayout();
-  Options = &getAnalysis<TargetPassConfig>().getTM<GenXTargetMachine>().Options;
+  Changed = false;
 
   // Before we get the simd-control-flow representation right,
   // we avoid dealing with predicate constants
-  ST = &getAnalysis<TargetPassConfig>()
-            .getTM<GenXTargetMachine>()
-            .getGenXSubtarget();
   if (Kind == PatternMatchKind::PreLegalization) {
-    loadPhiConstants(F, DT, *ST, *DL, true);
+    Changed |= loadPhiConstants(F, DT, *ST, *DL, true);
     Changed |= distributeIntegerMul(&F);
     Changed |= propagateFoldableRegion(&F);
     Changed |= foldWriteRegion(F);
@@ -3858,9 +3877,6 @@ void GenXPatternMatch::visitURem(BinaryOperator &I) {
 
 // Decompose predicate operand for large vector selects.
 bool GenXPatternMatch::decomposeSelect(Function *F) {
-  const GenXSubtarget *ST = &getAnalysis<TargetPassConfig>()
-                                 .getTM<GenXTargetMachine>()
-                                 .getGenXSubtarget();
   SelectDecomposer SD(ST);
   for (auto &BB : *F)
     for (auto &Inst : BB)
@@ -4617,7 +4633,7 @@ bool GenXPatternMatch::simplifyBDpasNullSrc(CallInst *Inst) {
 
   auto *Acc = dyn_cast<Constant>(Inst->getArgOperand(0));
   if (!Acc || !IGCLLVM::Constant::isNullValue(Acc))
-    return false;
+    return NumNullScaleArgs != 0;
 
   auto *AccTy = Acc->getType();
   auto *NullAcc = UndefValue::get(AccTy);

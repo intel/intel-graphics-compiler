@@ -7,6 +7,7 @@
 ;============================ end_copyright_notice =============================
 
 ; RUN: %opt %use_old_pass_manager% -GenXLoadStoreLegalization -march=genx64 -mcpu=Xe2 -mtriple=spir64-unknown-unknown  -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXLoadStoreLegalization -march=genx64 -mcpu=Xe2 -mtriple=spir64-unknown-unknown  -S < %s | FileCheck %s
 
 declare <128 x i32> @llvm.vc.internal.lsc.load.quad.tgm.v128i32.v64i1.v2i8.v64i32(<64 x i1>, <2 x i8>, i8, i32, <64 x i32>, <64 x i32>, <64 x i32>, <64 x i32>, <128 x i32>)
 declare void @llvm.vc.internal.lsc.store.quad.tgm.v64i1.v2i8.v64i32.v128i32(<64 x i1>, <2 x i8>, i8, i32, <64 x i32>, <64 x i32>, <64 x i32>, <64 x i32>, <128 x i32>)

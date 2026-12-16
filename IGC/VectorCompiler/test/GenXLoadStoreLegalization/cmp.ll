@@ -7,6 +7,7 @@
 ;============================ end_copyright_notice =============================
 
 ; RUN: %opt %use_old_pass_manager% -GenXLoadStoreLegalization -march=genx64 -mcpu=XeHPC -mtriple=spir64-unknown-unknown -S %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXLoadStoreLegalization -march=genx64 -mcpu=XeHPC -mtriple=spir64-unknown-unknown -S %s | FileCheck %s
 
 declare <6 x i32> @llvm.vc.internal.lsc.load.ugm.v6i32.v6i1.v2i8.v6i64(<6 x i1>, i8, i8, i8, <2 x i8>, i64, <6 x i64>, i16, i32, <6 x i32>)
 

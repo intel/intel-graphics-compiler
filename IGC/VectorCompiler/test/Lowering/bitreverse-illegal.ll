@@ -7,6 +7,7 @@
 ;============================ end_copyright_notice =============================
 
 ; RUN: %opt %use_old_pass_manager% -GenXLowering -march=genx64 -mcpu=XeHPC -mtriple=spir64-unknown-unknown -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXLowering -march=genx64 -mcpu=XeHPC -mtriple=spir64-unknown-unknown -S < %s | FileCheck %s
 
 ; Test checks that GenXLowering lowers llvm.bitreverse of an illegal bit width.
 ; Widths below 32 bits are extended to i32 and reversed via genx.bfrev. Widths

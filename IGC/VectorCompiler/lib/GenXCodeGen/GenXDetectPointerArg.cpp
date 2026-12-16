@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT
 ============================= end_copyright_notice ===========================*/
 
 #include "GenX.h"
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 
 #include "vc/InternalIntrinsics/InternalIntrinsics.h"
 #include "vc/Utils/GenX/KernelInfo.h"
@@ -75,6 +76,16 @@ ModulePass *llvm::createGenXDetectPointerArgPass() {
   initializeGenXDetectPointerArgPass(*PassRegistry::getPassRegistry());
   return new GenXDetectPointerArg();
 }
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXDetectPointerArgPass::run(Module &M,
+                                                ModuleAnalysisManager &) {
+  GenXDetectPointerArg Impl;
+  Impl.runOnModule(M);
+  // Only kernel metadata is updated.
+  return PreservedAnalyses::all();
+}
+#endif // LLVM_VERSION_MAJOR >= 16
 
 bool GenXDetectPointerArg::runOnModule(Module &M) {
   bool Changed = false;

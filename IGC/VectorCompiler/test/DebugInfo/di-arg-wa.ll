@@ -7,6 +7,7 @@
 ;============================ end_copyright_notice =============================
 
 ; RUN: %opt %use_old_pass_manager% -GenXDebugLegalization -march=genx64 -mtriple=spir64-unknown-unknown -mcpu=XeHPG -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXDebugLegalization -march=genx64 -mtriple=spir64-unknown-unknown -mcpu=XeHPG -S < %s | FileCheck %s
 
 ; Test checks DIArgList WA that replaces Arglist values with undef (if multiple).
 ;

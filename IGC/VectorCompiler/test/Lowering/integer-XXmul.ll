@@ -9,8 +9,14 @@
 ; RUN: %opt %use_old_pass_manager% -GenXLowering -march=genx64 -mcpu=XeHPG \
 ; RUN:      -mtriple=spir64-unknown-unknown -mattr=+mul_ddq -S < %s | \
 ; RUN: FileCheck %s --check-prefix=CHECK_WITH_MUL_DDQ
+; RUN: %opt_new_pm_opaque -passes=GenXLowering -march=genx64 -mcpu=XeHPG \
+; RUN:      -mtriple=spir64-unknown-unknown -mattr=+mul_ddq -S < %s | \
+; RUN: FileCheck %s --check-prefix=CHECK_WITH_MUL_DDQ
 
 ; RUN: %opt %use_old_pass_manager% -GenXLowering -march=genx64 -mcpu=XeHPG \
+; RUN:      -mtriple=spir64-unknown-unknown -mattr=-mul_ddq -S < %s | \
+; RUN: FileCheck %s --check-prefix=CHECK_NO_MUL_DDQ
+; RUN: %opt_new_pm_opaque -passes=GenXLowering -march=genx64 -mcpu=XeHPG \
 ; RUN:      -mtriple=spir64-unknown-unknown -mattr=-mul_ddq -S < %s | \
 ; RUN: FileCheck %s --check-prefix=CHECK_NO_MUL_DDQ
 

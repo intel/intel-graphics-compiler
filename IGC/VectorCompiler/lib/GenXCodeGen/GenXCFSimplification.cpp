@@ -20,6 +20,7 @@ SPDX-License-Identifier: MIT
 ///
 //===----------------------------------------------------------------------===//
 #include "GenX.h"
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "GenXIntrinsics.h"
 #include "GenXModule.h"
 #include "llvm/Analysis/InstructionSimplify.h"
@@ -78,6 +79,15 @@ FunctionPass *llvm::createGenXCFSimplificationPass() {
   initializeGenXCFSimplificationPass(*PassRegistry::getPassRegistry());
   return new GenXCFSimplification();
 }
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXCFSimplificationPass::run(Function &F,
+                                                FunctionAnalysisManager &) {
+  GenXCFSimplification Impl;
+  return vc::getPreservedAnalyses(Impl.runOnFunction(F),
+                                  /*PreservesCFG=*/false);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
 
 void GenXCFSimplification::getAnalysisUsage(AnalysisUsage &AU) const {}
 
@@ -204,6 +214,7 @@ BasicBlock *GenXCFSimplification::processBranchedOverBlock(BasicBlock *BB) {
       if (C->isNullValue() && V == Cond) {
         IGC_ASSERT_EXIT(Phi->getBasicBlockIndex(Pred) >= 0);
         Phi->setIncomingValue(Phi->getBasicBlockIndex(Pred), V);
+        Modified = true;
         continue;
       }
     }

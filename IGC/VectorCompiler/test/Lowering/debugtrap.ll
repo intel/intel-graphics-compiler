@@ -7,6 +7,8 @@
 ;============================ end_copyright_notice =============================
 
 ; RUN: %opt %use_old_pass_manager% -GenXLowering -march=genx64 -mcpu=XeLP -mtriple=spir64-unknown-unknown -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXLowering -march=genx64 -mcpu=XeLP -mtriple=spir64-unknown-unknown -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXLowering -mcpu=XeLP -mtriple=spir64-unknown-unknown -S < %s | FileCheck %s
 
 declare void @llvm.debugtrap()
 

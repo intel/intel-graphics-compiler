@@ -7,6 +7,7 @@
 ;============================ end_copyright_notice =============================
 
 ; RUN: %opt %use_old_pass_manager% -GenXLowering -march=genx64 -mcpu=Xe3P -mtriple=spir64-unknown-unknown -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXLowering -march=genx64 -mcpu=Xe3P -mtriple=spir64-unknown-unknown -S < %s | FileCheck %s
 
 declare <16 x i32> @llvm.genx.4bit.downconvert.v16i32(<16 x i32>, <16 x i32>, <16 x i32>, i8, i8, i8)
 

@@ -9,7 +9,13 @@
 ; RUN: %opt_typed_ptrs %use_old_pass_manager% -GenXPrologEpilogInsertion -dce -mattr=+ocl_runtime -march=genx64 \
 ; RUN: -mtriple=spir64-unknown-unknown -mcpu=XeLPG -S -vc-arg-reg-size=32 \
 ; RUN: -vc-ret-reg-size=12 < %s | FileCheck %s
+; RUN: %opt_new_pm_typed -passes=GenXPrologEpilogInsertion,dce -mattr=+ocl_runtime -march=genx64 \
+; RUN: -mtriple=spir64-unknown-unknown -mcpu=XeLPG -S -vc-arg-reg-size=32 \
+; RUN: -vc-ret-reg-size=12 < %s | FileCheck %s
 ; RUN: %opt_opaque_ptrs %use_old_pass_manager% -GenXPrologEpilogInsertion -dce -mattr=+ocl_runtime -march=genx64 \
+; RUN: -mtriple=spir64-unknown-unknown -mcpu=XeLPG -S -vc-arg-reg-size=32 \
+; RUN: -vc-ret-reg-size=12 < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXPrologEpilogInsertion,dce -mattr=+ocl_runtime -march=genx64 \
 ; RUN: -mtriple=spir64-unknown-unknown -mcpu=XeLPG -S -vc-arg-reg-size=32 \
 ; RUN: -vc-ret-reg-size=12 < %s | FileCheck %s
 

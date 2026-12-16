@@ -18,6 +18,7 @@ SPDX-License-Identifier: MIT
 #include "GenX.h"
 #include "GenXSubtarget.h"
 #include "GenXTargetMachine.h"
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 
 #include <llvm/CodeGen/TargetPassConfig.h>
 #include <llvm/IR/Function.h>
@@ -31,7 +32,8 @@ class GenXInitBiFConstants final : public ModulePass {
 public:
   static char ID;
 
-  GenXInitBiFConstants() : ModulePass(ID) {}
+  GenXInitBiFConstants(const GenXSubtarget *ST = nullptr)
+      : ModulePass(ID), ST(ST) {}
 
   StringRef getPassName() const override {
     return "GenX initialize BiF constants";
@@ -64,15 +66,25 @@ ModulePass *llvm::createGenXInitBiFConstantsPass() {
   return new GenXInitBiFConstants;
 }
 
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXInitBiFConstantsPass::run(Module &M,
+                                                ModuleAnalysisManager &) {
+  GenXInitBiFConstants Impl(
+      &static_cast<const GenXTargetMachine *>(TM)->getGenXSubtarget());
+  return vc::getPreservedAnalyses(Impl.runOnModule(M), /*PreservesCFG=*/false);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
+
 void GenXInitBiFConstants::getAnalysisUsage(AnalysisUsage &AU) const {
   AU.addRequired<TargetPassConfig>();
 }
 
 bool GenXInitBiFConstants::runOnModule(Module &Mod) {
   M = &Mod;
-  ST = &getAnalysis<TargetPassConfig>()
-            .getTM<GenXTargetMachine>()
-            .getGenXSubtarget();
+  if (!ST)
+    ST = &getAnalysis<TargetPassConfig>()
+              .getTM<GenXTargetMachine>()
+              .getGenXSubtarget();
 
   bool Result = false;
 

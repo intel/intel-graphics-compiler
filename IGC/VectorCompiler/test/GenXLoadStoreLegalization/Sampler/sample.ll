@@ -7,7 +7,9 @@
 ;============================ end_copyright_notice =============================
 
 ; RUN: %opt %use_old_pass_manager% -GenXLoadStoreLegalization -march=genx64 -mcpu=XeHPG -mtriple=spir64-unknown-unknown -S %s | FileCheck --check-prefix=CHECK-SIMD8 %s
+; RUN: %opt_new_pm_opaque -passes=GenXLoadStoreLegalization -march=genx64 -mcpu=XeHPG -mtriple=spir64-unknown-unknown -S %s | FileCheck --check-prefix=CHECK-SIMD8 %s
 ; RUN: %opt %use_old_pass_manager% -GenXLoadStoreLegalization -march=genx64 -mcpu=Xe2 -mtriple=spir64-unknown-unknown -S %s | FileCheck --check-prefix=CHECK-SIMD16 %s
+; RUN: %opt_new_pm_opaque -passes=GenXLoadStoreLegalization -march=genx64 -mcpu=Xe2 -mtriple=spir64-unknown-unknown -S %s | FileCheck --check-prefix=CHECK-SIMD16 %s
 
 declare <128 x float> @llvm.vc.internal.sample.bti.v128f32.v32i1.v32f32(<32 x i1>, i16, i8, i16, i32, i32, <128 x float>, <32 x float>, <32 x float>, <32 x float>, <32 x float>, <32 x float>, <32 x float>, <32 x float>, <32 x float>, <32 x float>, <32 x float>, <32 x float>, <32 x float>)
 declare <32 x float> @llvm.vc.internal.sample.bti.v32f32.v8i1.v8f32(<8 x i1>, i16, i8, i16, i32, i32, <32 x float>, <8 x float>, <8 x float>, <8 x float>, <8 x float>, <8 x float>, <8 x float>, <8 x float>, <8 x float>, <8 x float>, <8 x float>, <8 x float>, <8 x float>)

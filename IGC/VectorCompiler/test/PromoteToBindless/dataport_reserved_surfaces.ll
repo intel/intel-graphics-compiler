@@ -9,6 +9,7 @@
 ; Check that old dataport intrinsics with fixed BTI are not converted.
 
 ; RUN: %opt %use_old_pass_manager% -GenXPromoteStatefulToBindless -vc-use-bindless-buffers -march=genx64 -mcpu=Xe2 -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXPromoteStatefulToBindless -vc-use-bindless-buffers -march=genx64 -mcpu=Xe2 -S < %s | FileCheck %s
 
 target triple = "spir64-unknown-unknown"
 

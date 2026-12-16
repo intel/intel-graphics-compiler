@@ -9,6 +9,9 @@
 ; RUN: %opt %use_old_pass_manager% -vc-builtins-bif-path=%VC_BIF_Xe3PLPG% \
 ; RUN: -GenXBuiltinFunctions -march=genx64 -mtriple=spir64-unknown-unknown \
 ; RUN: -mcpu=Xe3PLPG -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -vc-builtins-bif-path=%VC_BIF_Xe3PLPG% \
+; RUN: -passes=GenXBuiltinFunctions -march=genx64 -mtriple=spir64-unknown-unknown \
+; RUN: -mcpu=Xe3PLPG -S < %s | FileCheck %s
 
 ; Xe3PLPG keeps 32-wide i64 ops after legalization, so the BiF must provide
 ; 32-wide i64 div/rem routines.

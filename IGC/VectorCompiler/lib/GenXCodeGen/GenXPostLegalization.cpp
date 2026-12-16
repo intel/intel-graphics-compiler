@@ -33,6 +33,7 @@ SPDX-License-Identifier: MIT
 #include "GenXTargetMachine.h"
 #include "GenXUtil.h"
 #include "GenXVectorDecomposer.h"
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "vc/Utils/GenX/BreakConst.h"
 
 #include "llvm/Analysis/TargetLibraryInfo.h"
@@ -64,7 +65,9 @@ class GenXPostLegalization : public FunctionPass {
 
 public:
   static char ID;
-  explicit GenXPostLegalization() : FunctionPass(ID) {}
+  explicit GenXPostLegalization(const GenXSubtarget *ST = nullptr,
+                                const DominatorTree *DT = nullptr)
+      : FunctionPass(ID), ST(ST), DT(DT) {}
   StringRef getPassName() const override {
     return "GenX post-legalization pass";
   }
@@ -89,6 +92,16 @@ FunctionPass *llvm::createGenXPostLegalizationPass() {
   return new GenXPostLegalization;
 }
 
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXPostLegalizationPass::run(Function &F,
+                                                FunctionAnalysisManager &AM) {
+  GenXPostLegalization Impl(
+      &static_cast<const GenXTargetMachine *>(TM)->getGenXSubtarget(),
+      &AM.getResult<DominatorTreeAnalysis>(F));
+  return vc::getPreservedAnalyses(Impl.runOnFunction(F), /*PreservesCFG=*/true);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
+
 void GenXPostLegalization::getAnalysisUsage(AnalysisUsage &AU) const {
   AU.addRequired<TargetPassConfig>();
   AU.addRequired<DominatorTreeWrapperPass>();
@@ -101,10 +114,13 @@ void GenXPostLegalization::getAnalysisUsage(AnalysisUsage &AU) const {
  */
 bool GenXPostLegalization::runOnFunction(Function &F) {
   DL = &F.getParent()->getDataLayout();
-  ST = &getAnalysis<TargetPassConfig>()
-            .getTM<GenXTargetMachine>()
-            .getGenXSubtarget();
-  DT = &getAnalysis<DominatorTreeWrapperPass>().getDomTree();
+  // Without a resolver the dependencies were injected by the new pass manager.
+  if (getResolver()) {
+    ST = &getAnalysis<TargetPassConfig>()
+              .getTM<GenXTargetMachine>()
+              .getGenXSubtarget();
+    DT = &getAnalysis<DominatorTreeWrapperPass>().getDomTree();
+  }
 
   VectorDecomposer VD(ST);
 

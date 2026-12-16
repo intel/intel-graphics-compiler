@@ -9,6 +9,7 @@
 ; Check that sampler intrinsics are converted to bindless versions.
 
 ; RUN: %opt %use_old_pass_manager% -GenXPromoteStatefulToBindless -march=genx64 -mcpu=Xe3PLPG -mattr=+efficient_64b_enabled -mtriple=spir64-unknown-unknown  -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXPromoteStatefulToBindless -march=genx64 -mcpu=Xe3PLPG -mattr=+efficient_64b_enabled -mtriple=spir64-unknown-unknown  -S < %s | FileCheck %s
 
 declare i32 @llvm.genx.rdregioni.i32.v2i32.i16(<2 x i32>, i32, i32, i32, i16, i32)
 declare <4 x i32> @llvm.vc.internal.sampler.load.bti.v4i32.v4i1.v4i32(<4 x i1>, i16, i8, i16, i32, <4 x i32>, <4 x i32>, <4 x i32>, <4 x i32>, <4 x i32>, <4 x i32>, <4 x i32>, <4 x i32>, <4 x i32>, <4 x i32>)

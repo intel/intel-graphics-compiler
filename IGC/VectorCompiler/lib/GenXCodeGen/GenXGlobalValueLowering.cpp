@@ -35,6 +35,7 @@ SPDX-License-Identifier: MIT
 #include "GenXUtil.h"
 #include "GenXRegionUtils.h"
 
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "vc/Support/BackendConfig.h"
 #include "vc/Utils/GenX/GlobalVariable.h"
 #include "vc/Utils/General/Types.h"
@@ -98,10 +99,12 @@ class GenXGlobalValueLowering : public ModulePass {
 
   const DataLayout *DL = nullptr;
   ModuleConstantLoweringInfo WorkList;
+  const GenXBackendConfig *BC = nullptr;
 
 public:
   static char ID;
-  explicit GenXGlobalValueLowering() : ModulePass(ID) {}
+  explicit GenXGlobalValueLowering(const GenXBackendConfig *BC = nullptr)
+      : ModulePass(ID), BC(BC) {}
   StringRef getPassName() const override {
     return "GenX global value lowering";
   }
@@ -143,6 +146,14 @@ ModulePass *llvm::createGenXGlobalValueLoweringPass() {
   return new GenXGlobalValueLowering;
 }
 
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXGlobalValueLoweringPass::run(Module &M,
+                                                   ModuleAnalysisManager &) {
+  GenXGlobalValueLowering Impl(BC);
+  return vc::getPreservedAnalyses(Impl.runOnModule(M), /*PreservesCFG=*/true);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
+
 void GenXGlobalValueLowering::getAnalysisUsage(AnalysisUsage &AU) const {
   AU.setPreservesCFG();
   AU.addRequired<GenXBackendConfig>();
@@ -150,7 +161,7 @@ void GenXGlobalValueLowering::getAnalysisUsage(AnalysisUsage &AU) const {
 
 bool GenXGlobalValueLowering::runOnModule(Module &M) {
   DL = &M.getDataLayout();
-  auto &&BECfg = getAnalysis<GenXBackendConfig>();
+  auto &&BECfg = BC ? *BC : getAnalysis<GenXBackendConfig>();
   for (auto &GV : M.globals())
     if (vc::isRealGlobalVariable(GV) &&
         (GV.getAddressSpace() != vc::AddrSpace::Local))

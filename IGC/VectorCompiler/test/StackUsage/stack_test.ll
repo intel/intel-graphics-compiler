@@ -8,7 +8,11 @@
 
 ; RUN: %opt_typed_ptrs %use_old_pass_manager% -dbgonly-enforce-privmem-stateless=128 -GenXStackUsage -march=genx64 \
 ; RUN: -stack-analysis -mcpu=XeLPG -S %s -disable-output 2>&1 | FileCheck %s
+; RUN: %opt_new_pm_typed -dbgonly-enforce-privmem-stateless=128 -passes=GenXStackUsage -march=genx64 \
+; RUN: -stack-analysis -mcpu=XeLPG -S %s -disable-output 2>&1 | FileCheck %s
 ; RUN: %opt_opaque_ptrs %use_old_pass_manager% -dbgonly-enforce-privmem-stateless=128 -GenXStackUsage -march=genx64 \
+; RUN: -stack-analysis -mcpu=XeLPG -S %s -disable-output 2>&1 | FileCheck %s
+; RUN: %opt_new_pm_opaque -dbgonly-enforce-privmem-stateless=128 -passes=GenXStackUsage -march=genx64 \
 ; RUN: -stack-analysis -mcpu=XeLPG -S %s -disable-output 2>&1 | FileCheck %s
 ; CHECK: 1152
 ; CHECK: 1152

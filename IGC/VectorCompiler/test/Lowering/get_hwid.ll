@@ -18,27 +18,45 @@
 
 ; RUN: %opt %use_old_pass_manager% -GenXLowering -march=genx64 -mcpu=XeLP -mtriple=spir64-unknown-unknown -S < %s | \
 ; RUN: FileCheck %s --check-prefixes=CHECK-PREDEF,CHECK
+; RUN: %opt_new_pm_opaque -passes=GenXLowering -march=genx64 -mcpu=XeLP -mtriple=spir64-unknown-unknown -S < %s | \
+; RUN: FileCheck %s --check-prefixes=CHECK-PREDEF,CHECK
 
 ; RUN: %opt %use_old_pass_manager% -GenXLowering -march=genx64 -mcpu=XeHPG -mtriple=spir64-unknown-unknown -S < %s | \
 ; RUN: FileCheck %s --check-prefixes=CHECK-XeHPG,CHECK
+; RUN: %opt_new_pm_opaque -passes=GenXLowering -march=genx64 -mcpu=XeHPG -mtriple=spir64-unknown-unknown -S < %s | \
+; RUN: FileCheck %s --check-prefixes=CHECK-XeHPG,CHECK
 ; RUN: %opt %use_old_pass_manager% -GenXLowering -march=genx64 -mcpu=XeLPG -mtriple=spir64-unknown-unknown -S < %s | \
 ; RUN: FileCheck %s --check-prefixes=CHECK-XeHPG,CHECK
+; RUN: %opt_new_pm_opaque -passes=GenXLowering -march=genx64 -mcpu=XeLPG -mtriple=spir64-unknown-unknown -S < %s | \
+; RUN: FileCheck %s --check-prefixes=CHECK-XeHPG,CHECK
 ; RUN: %opt %use_old_pass_manager% -GenXLowering -march=genx64 -mcpu=XeLPGPlus -mtriple=spir64-unknown-unknown -S < %s | \
+; RUN: FileCheck %s --check-prefixes=CHECK-XeHPG,CHECK
+; RUN: %opt_new_pm_opaque -passes=GenXLowering -march=genx64 -mcpu=XeLPGPlus -mtriple=spir64-unknown-unknown -S < %s | \
 ; RUN: FileCheck %s --check-prefixes=CHECK-XeHPG,CHECK
 
 ; RUN: %opt %use_old_pass_manager% -GenXLowering -march=genx64 -mcpu=XeHPC -mtriple=spir64-unknown-unknown -S < %s | \
 ; RUN: FileCheck %s --check-prefixes=CHECK-XeHPC,CHECK
+; RUN: %opt_new_pm_opaque -passes=GenXLowering -march=genx64 -mcpu=XeHPC -mtriple=spir64-unknown-unknown -S < %s | \
+; RUN: FileCheck %s --check-prefixes=CHECK-XeHPC,CHECK
 
 ; RUN: %opt %use_old_pass_manager% -GenXLowering -march=genx64 -mcpu=Xe2 -mtriple=spir64-unknown-unknown -S < %s | \
+; RUN: FileCheck %s --check-prefixes=CHECK-Xe2,CHECK
+; RUN: %opt_new_pm_opaque -passes=GenXLowering -march=genx64 -mcpu=Xe2 -mtriple=spir64-unknown-unknown -S < %s | \
 ; RUN: FileCheck %s --check-prefixes=CHECK-Xe2,CHECK
 
 ; RUN: %opt %use_old_pass_manager% -GenXLowering -march=genx64 -mcpu=Xe3 -mtriple=spir64-unknown-unknown -S < %s | \
 ; RUN: FileCheck %s --check-prefixes=CHECK-Xe3,CHECK
+; RUN: %opt_new_pm_opaque -passes=GenXLowering -march=genx64 -mcpu=Xe3 -mtriple=spir64-unknown-unknown -S < %s | \
+; RUN: FileCheck %s --check-prefixes=CHECK-Xe3,CHECK
 
 ; RUN: %opt %use_old_pass_manager% -GenXLowering -march=genx64 -mcpu=Xe3P -mtriple=spir64-unknown-unknown -S < %s | \
 ; RUN: FileCheck %s --check-prefixes=CHECK-Xe3P,CHECK
+; RUN: %opt_new_pm_opaque -passes=GenXLowering -march=genx64 -mcpu=Xe3P -mtriple=spir64-unknown-unknown -S < %s | \
+; RUN: FileCheck %s --check-prefixes=CHECK-Xe3P,CHECK
 
 ; RUN: %opt %use_old_pass_manager% -GenXLowering -march=genx64 -mcpu=Xe3PLPG -mtriple=spir64-unknown-unknown -S < %s | \
+; RUN: FileCheck %s --check-prefixes=CHECK-Xe3,CHECK
+; RUN: %opt_new_pm_opaque -passes=GenXLowering -march=genx64 -mcpu=Xe3PLPG -mtriple=spir64-unknown-unknown -S < %s | \
 ; RUN: FileCheck %s --check-prefixes=CHECK-Xe3,CHECK
 
 ; CHECK-PREDEF: [[RES:%[^ ]+]] = call i32 @llvm.genx.read.predef.reg.i32.i32(i32 12, i32 undef)

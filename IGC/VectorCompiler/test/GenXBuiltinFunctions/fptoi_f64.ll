@@ -9,9 +9,15 @@
 ; RUN: %opt %use_old_pass_manager% -vc-builtins-bif-path=%VC_BIF_XeLPG% \
 ; RUN: -GenXBuiltinFunctions -march=genx64 -mtriple=spir64-unknown-unknown \
 ; RUN: -mcpu=XeLPG -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -vc-builtins-bif-path=%VC_BIF_XeLPG% \
+; RUN: -passes=GenXBuiltinFunctions -march=genx64 -mtriple=spir64-unknown-unknown \
+; RUN: -mcpu=XeLPG -S < %s | FileCheck %s
 
 ; RUN: %opt %use_old_pass_manager% -vc-builtins-bif-path=%VC_BIF_XeHPC% \
 ; RUN: -GenXBuiltinFunctions -march=genx64 -mtriple=spir64-unknown-unknown \
+; RUN: -mcpu=XeHPC -S < %s | FileCheck %s --check-prefix=CHECK-NOEMU
+; RUN: %opt_new_pm_opaque -vc-builtins-bif-path=%VC_BIF_XeHPC% \
+; RUN: -passes=GenXBuiltinFunctions -march=genx64 -mtriple=spir64-unknown-unknown \
 ; RUN: -mcpu=XeHPC -S < %s | FileCheck %s --check-prefix=CHECK-NOEMU
 
 ; CHECK: @test_vector

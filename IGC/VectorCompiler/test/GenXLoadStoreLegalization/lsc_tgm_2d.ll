@@ -7,6 +7,7 @@
 ;============================ end_copyright_notice =============================
 
 ; RUN: %opt %use_old_pass_manager% -GenXLoadStoreLegalization -march=genx64 -mcpu=Xe3PLPG -mattr=+efficient_64b_enabled -mtriple=spir64-unknown-unknown -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXLoadStoreLegalization -march=genx64 -mcpu=Xe3PLPG -mattr=+efficient_64b_enabled -mtriple=spir64-unknown-unknown -S < %s | FileCheck %s
 
 declare <8 x i32> @llvm.vc.internal.lsc.load.2d.tgm.bti.v8i32.v3i8(<3 x i8>, i32, i32, i32, i32, i32)
 declare void @llvm.vc.internal.lsc.store.2d.tgm.bti.v3i8.v8i32(<3 x i8>, i32, i32, i32, i32, i32, <8 x i32>)

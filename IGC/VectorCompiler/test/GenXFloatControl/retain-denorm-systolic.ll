@@ -8,7 +8,13 @@
 ; RUN: %opt %use_old_pass_manager% -GenXFloatControl -march=genx64 \
 ; RUN: -mtriple=spir64-unknown-unknown -mcpu=XeHPC -S < %s | \
 ; RUN: FileCheck %s --check-prefix=FLUSH
+; RUN: %opt_new_pm_opaque -passes=GenXFloatControl -march=genx64 \
+; RUN: -mtriple=spir64-unknown-unknown -mcpu=XeHPC -S < %s | \
+; RUN: FileCheck %s --check-prefix=FLUSH
 ; RUN: %opt %use_old_pass_manager% -GenXFloatControl -march=genx64 \
+; RUN: -mtriple=spir64-unknown-unknown -mcpu=Xe2 -S < %s | \
+; RUN: FileCheck %s --check-prefix=RETAIN
+; RUN: %opt_new_pm_opaque -passes=GenXFloatControl -march=genx64 \
 ; RUN: -mtriple=spir64-unknown-unknown -mcpu=Xe2 -S < %s | \
 ; RUN: FileCheck %s --check-prefix=RETAIN
 

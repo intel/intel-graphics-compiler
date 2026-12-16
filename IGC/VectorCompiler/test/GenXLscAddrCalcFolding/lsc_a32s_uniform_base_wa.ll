@@ -11,6 +11,7 @@
 
 ; NVL-P is unaffected by the uniform base condition.
 ; RUN: %opt_opaque_ptrs %use_old_pass_manager% -GenXLscAddrCalcFolding -march=genx64 -mcpu=Xe3PLPG -mattr=+efficient_64b_enabled -mtriple=spir64-unknown-unknown -S < %s | FileCheck %s --check-prefixes=CHECK,CHECK-NOWA
+; RUN: %opt_new_pm_opaque -passes=GenXLscAddrCalcFolding -march=genx64 -mcpu=Xe3PLPG -mattr=+efficient_64b_enabled -mtriple=spir64-unknown-unknown -S < %s | FileCheck %s --check-prefixes=CHECK,CHECK-NOWA
 
 
 declare <32 x i64> @llvm.genx.rdregioni.v32i64.v1i64.i16(<1 x i64>, i32, i32, i32, i16, i32)

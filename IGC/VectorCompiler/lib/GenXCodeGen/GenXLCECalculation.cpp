@@ -24,6 +24,7 @@ SPDX-License-Identifier: MIT
 
 #include "GenX.h"
 
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "vc/Utils/GenX/CostInfo.h"
 #include "vc/Utils/GenX/KernelInfo.h"
 
@@ -115,10 +116,14 @@ class GenXLCECalculation : public FunctionPass {
     unsigned AbsStepValue = 0;
   };
   DenseMap<Loop *, LCELoopInfo> LoopMap;
+  ScalarEvolution *SE = nullptr;
+  LoopInfo *LI = nullptr;
 
 public:
   static char ID;
-  explicit GenXLCECalculation() : FunctionPass(ID) {}
+  explicit GenXLCECalculation(ScalarEvolution *SE = nullptr,
+                              LoopInfo *LI = nullptr)
+      : FunctionPass(ID), SE(SE), LI(LI) {}
   StringRef getPassName() const override {
     return "GenX loop count expression calculation";
   }
@@ -153,6 +158,20 @@ FunctionPass *llvm::createGenXLCECalculationPass() {
   initializeGenXLCECalculationPass(*PassRegistry::getPassRegistry());
   return new GenXLCECalculation;
 }
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXLCECalculationPass::run(Function &F,
+                                              FunctionAnalysisManager &AM) {
+  GenXLCECalculation Impl(&AM.getResult<ScalarEvolutionAnalysis>(F),
+                          &AM.getResult<LoopAnalysis>(F));
+  if (!Impl.runOnFunction(F))
+    return PreservedAnalyses::all();
+  PreservedAnalyses PA;
+  PA.preserve<LoopAnalysis>();
+  PA.preserve<ScalarEvolutionAnalysis>();
+  return PA;
+}
+#endif // LLVM_VERSION_MAJOR >= 16
 
 // Stop traversal when instruction is unknown.
 Value *LCEFinder::visitInstruction(Instruction &I) { return nullptr; }
@@ -313,8 +332,10 @@ bool GenXLCECalculation::runOnFunction(Function &F) {
     return false;
 
   bool Changed = false;
-  auto &SE = getAnalysis<ScalarEvolutionWrapperPass>().getSE();
-  auto &LI = getAnalysis<LoopInfoWrapperPass>().getLoopInfo();
+  auto &SE =
+      this->SE ? *this->SE : getAnalysis<ScalarEvolutionWrapperPass>().getSE();
+  auto &LI =
+      this->LI ? *this->LI : getAnalysis<LoopInfoWrapperPass>().getLoopInfo();
 
   SmallVector<Loop *, 4> Loops = LI.getLoopsInPreorder();
   for (auto *L : Loops) {

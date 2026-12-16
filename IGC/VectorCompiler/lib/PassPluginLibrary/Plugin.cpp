@@ -16,6 +16,7 @@ SPDX-License-Identifier: MIT
 #endif
 #include "llvm/Target/TargetOptions.h"
 
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "vc/GenXCodeGen/GenXLowerAggrCopies.h"
 #include "vc/GenXCodeGen/GenXVerify.h"
 #include "vc/GenXOpts/GenXOptsNewPM.h"
@@ -35,11 +36,21 @@ static TargetMachine *GetTargetMachine(Triple TheTriple, StringRef CPUStr,
                                        StringRef FeaturesStr,
                                        const TargetOptions &Options) {
   std::string Error;
+  // GenX triples have no LLVM arch, so the target is looked up by name.
+  std::string MArch = codegen::getMArch();
+  if (MArch.empty())
+    MArch = "genx64";
   const Target *TheTarget =
-      TargetRegistry::lookupTarget(codegen::getMArch(), TheTriple, Error);
-  // Some modules don't specify a triple, and this is okay.
+      TargetRegistry::lookupTarget(MArch, TheTriple, Error);
   if (!TheTarget) {
     llvm::errs() << Error << "\n";
+    return nullptr;
+  }
+  // The passes cast the TargetMachine to GenXTargetMachine.
+  StringRef TargetName = TheTarget->getName();
+  if (TargetName != "genx32" && TargetName != "genx64") {
+    llvm::errs() << "NewPMPlugin: '" << TargetName
+                 << "' is not a GenX target\n";
     return nullptr;
   }
 
@@ -53,27 +64,38 @@ static TargetMachine *GetTargetMachine(Triple TheTriple, StringRef CPUStr,
       codegen::getExplicitCodeModel(), IGCLLVM::CodeGenOptLevel::Default);
 }
 
+// Passes keep raw pointers to these, so they are never freed. The
+// TargetMachine is created lazily: target-independent passes need no -mcpu.
+TargetMachine *GetTM() {
+  static TargetMachine *TM = [] {
+    auto TheTriple = Triple("genx64-unknown-unknown");
+    const TargetOptions Options =
+        codegen::InitTargetOptionsFromCodeGenFlags(TheTriple);
+    auto *TM = GetTargetMachine(std::move(TheTriple), "", "", Options);
+    if (!TM)
+      report_fatal_error("NewPMPlugin: cannot create the GenX target machine",
+                         /*gen_crash_diag=*/false);
+    return TM;
+  }();
+  return TM;
+}
+
+GenXTargetMachine *GetGTM() {
+  return static_cast<GenXTargetMachine *>(GetTM());
+}
+
+GenXBackendConfig *GetBackendConfig() {
+  static auto *BC = new GenXBackendConfig();
+  return BC;
+}
+
 void registerPluginPasses(PassBuilder &PB) {
-
-  LLVMInitializeGenXTarget();
-  LLVMInitializeGenXTargetInfo();
-  LLVMInitializeGenXTargetMC();
-
   PB.registerAnalysisRegistrationCallback([=](ModuleAnalysisManager &MAM) {
     MAM.registerPass([&] { return CMABIAnalysisPass(); });
     MAM.registerPass([&] { return GenXBackendConfigPass(); });
   });
 
-  auto BC = std::make_shared<GenXBackendConfig>();
-
-  const TargetOptions Options;
-  auto TheTriple = Triple("genx64-unknown-unknown");
-  std::string Error = "";
-  std::string CPUStr = "";
-  std::string FeaturesStr = "";
-
-  auto TMOwner = std::shared_ptr<TargetMachine>(
-      GetTargetMachine(std::move(TheTriple), CPUStr, FeaturesStr, Options));
+  auto *BC = GetBackendConfig();
 
 #define ADD_PASS(NAME, CREATE_PASS)                                            \
   if (Name == NAME) {                                                          \
@@ -93,8 +115,6 @@ void registerPluginPasses(PassBuilder &PB) {
   PB.registerPipelineParsingCallback(
       [=](StringRef Name, ModulePassManager &PM,
           ArrayRef<PassBuilder::PipelineElement>) {
-        auto *TM = TMOwner.get();
-        auto *GTM = static_cast<GenXTargetMachine *>(TM);
 #define MODULE_PASS(NAME, CREATE_PASS) ADD_PASS(NAME, CREATE_PASS)
 #include "GenXPassRegistry.h"
 #undef MODULE_PASS
@@ -104,7 +124,6 @@ void registerPluginPasses(PassBuilder &PB) {
   PB.registerPipelineParsingCallback(
       [=](StringRef Name, FunctionPassManager &PM,
           ArrayRef<PassBuilder::PipelineElement>) {
-        auto *TM = TMOwner.get();
 #define FUNCTION_PASS(NAME, CREATE_PASS) ADD_PASS(NAME, CREATE_PASS)
 #include "GenXPassRegistry.h"
 #undef FUNCTION_PASS
@@ -114,6 +133,10 @@ void registerPluginPasses(PassBuilder &PB) {
 } // namespace
 
 PassPluginLibraryInfo getNewPMPluginInfo() {
+  // opt creates its TargetMachine before the pass builder callbacks run.
+  LLVMInitializeGenXTarget();
+  LLVMInitializeGenXTargetInfo();
+  LLVMInitializeGenXTargetMC();
   return {LLVM_PLUGIN_API_VERSION, "NewPMPlugin", "v0.1", registerPluginPasses};
 }
 

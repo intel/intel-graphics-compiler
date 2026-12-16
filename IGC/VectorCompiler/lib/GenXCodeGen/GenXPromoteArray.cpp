@@ -22,6 +22,7 @@ SPDX-License-Identifier: MIT
 #include "GenXUtil.h"
 #include "GenXVisa.h"
 
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "vc/Support/BackendConfig.h"
 #include "vc/Support/GenXDiagnostic.h"
 #include "vc/Utils/General/STLExtras.h"
@@ -69,9 +70,12 @@ namespace {
 /// registers instead of propagating it to scratch space.
 class GenXPromoteArray : public FunctionPass,
                          public InstVisitor<GenXPromoteArray> {
+  const GenXBackendConfig *BC = nullptr;
+
 public:
   static char ID;
-  explicit GenXPromoteArray() : FunctionPass(ID) {}
+  explicit GenXPromoteArray(const GenXBackendConfig *BC = nullptr)
+      : FunctionPass(ID), BC(BC) {}
 
   StringRef getPassName() const override { return "GenXPromoteArray"; }
 
@@ -136,6 +140,14 @@ FunctionPass *llvm::createGenXPromoteArrayPass() {
   initializeGenXPromoteArrayPass(*PassRegistry::getPassRegistry());
   return new GenXPromoteArray();
 }
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXPromoteArrayPass::run(Function &F,
+                                            FunctionAnalysisManager &) {
+  GenXPromoteArray Impl(BC);
+  return vc::getPreservedAnalyses(Impl.runOnFunction(F), /*PreservesCFG=*/true);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
 
 namespace {
 // The class preserves index into a vector and the size of an element
@@ -744,7 +756,7 @@ bool GenXPromoteArray::runOnFunction(Function &F) {
   Ctx = &(Func->getContext());
 
   DL = &F.getParent()->getDataLayout();
-  const auto &BC = getAnalysis<GenXBackendConfig>();
+  const auto &BC = this->BC ? *this->BC : getAnalysis<GenXBackendConfig>();
   auto ConfiguredSingleLimit = BC.getPromoteArraySingleAllocaLimit();
   auto ConfiguredTotalLimit = BC.getPromoteArrayTotalAllocaLimit();
   SingleAllocaLimit = ConfiguredSingleLimit.value_or(DefaultSingleAllocaLimit);

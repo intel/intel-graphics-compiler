@@ -15,6 +15,7 @@ SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 //
 #include "GenX.h"
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
@@ -59,6 +60,14 @@ FunctionPass *llvm::createGenXRawSendRipperPass() {
   initializeGenXRawSendRipperPass(*PassRegistry::getPassRegistry());
   return new GenXRawSendRipper();
 }
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXRawSendRipperPass::run(Function &F,
+                                             FunctionAnalysisManager &) {
+  GenXRawSendRipper Impl;
+  return vc::getPreservedAnalyses(Impl.runOnFunction(F), /*PreservesCFG=*/true);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
 
 bool GenXRawSendRipper::runOnFunction(Function &F) {
   bool Changed = false;

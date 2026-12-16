@@ -65,6 +65,7 @@ SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
 #include "GenX.h"
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "GenXModule.h"
 
 #include "Probe/Assertion.h"
@@ -135,6 +136,14 @@ FunctionPass *llvm::createGenXAggregatePseudoLoweringPass() {
   initializeGenXAggregatePseudoLoweringPass(*PassRegistry::getPassRegistry());
   return new GenXAggregatePseudoLowering;
 }
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses
+GenXAggregatePseudoLoweringPass::run(Function &F, FunctionAnalysisManager &) {
+  GenXAggregatePseudoLowering Impl;
+  return vc::getPreservedAnalyses(Impl.runOnFunction(F), /*PreservesCFG=*/true);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
 
 void GenXAggregatePseudoLowering::getAnalysisUsage(AnalysisUsage &AU) const {
   AU.setPreservesCFG();

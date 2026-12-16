@@ -41,6 +41,7 @@ SPDX-License-Identifier: MIT
 #include "GenXSubtarget.h"
 #include "GenXTargetMachine.h"
 
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "vc/Support/BackendConfig.h"
 #include "vc/Utils/GenX/Intrinsics.h"
 #include "vc/Utils/GenX/KernelInfo.h"
@@ -102,10 +103,15 @@ private:
 };
 
 class GenXPromoteStatefulToBindless final : public ModulePass {
+  const GenXSubtarget *ST = nullptr;
+  const GenXBackendConfig *BC = nullptr;
+
 public:
   static char ID;
 
-  GenXPromoteStatefulToBindless() : ModulePass(ID) {}
+  GenXPromoteStatefulToBindless(const GenXSubtarget *ST = nullptr,
+                                const GenXBackendConfig *BC = nullptr)
+      : ModulePass(ID), ST(ST), BC(BC) {}
 
   void getAnalysisUsage(AnalysisUsage &AU) const override {
     AU.addRequired<TargetPassConfig>();
@@ -138,12 +144,22 @@ ModulePass *createGenXPromoteStatefulToBindlessPass() {
 }
 } // namespace llvm
 
-bool GenXPromoteStatefulToBindless::runOnModule(Module &M) {
-  auto &BC = getAnalysis<GenXBackendConfig>();
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses
+GenXPromoteStatefulToBindlessPass::run(Module &M, ModuleAnalysisManager &) {
+  GenXPromoteStatefulToBindless Impl(
+      &static_cast<const GenXTargetMachine *>(TM)->getGenXSubtarget(), BC);
+  return vc::getPreservedAnalyses(Impl.runOnModule(M), /*PreservesCFG=*/false);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
 
-  const GenXSubtarget &ST = getAnalysis<TargetPassConfig>()
-                                .getTM<GenXTargetMachine>()
-                                .getGenXSubtarget();
+bool GenXPromoteStatefulToBindless::runOnModule(Module &M) {
+  const auto &BC = this->BC ? *this->BC : getAnalysis<GenXBackendConfig>();
+
+  const GenXSubtarget &ST = this->ST ? *this->ST
+                                     : getAnalysis<TargetPassConfig>()
+                                           .getTM<GenXTargetMachine>()
+                                           .getGenXSubtarget();
 
   PromoteToBindless PTM{M, BC, ST};
 

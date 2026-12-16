@@ -7,7 +7,9 @@
 ;============================ end_copyright_notice =============================
 
 ; RUN: %opt_typed_ptrs %use_old_pass_manager% -GenXLCECalculation -march=genx64 -mcpu=XeHPC -mtriple=spir64-unknown-unknown -S < %s | FileCheck --implicit-check-not="!vc.lce" %s
+; RUN: %opt_new_pm_typed -passes=GenXLCECalculation -march=genx64 -mcpu=XeHPC -mtriple=spir64-unknown-unknown -S < %s | FileCheck --implicit-check-not="!vc.lce" %s
 ; RUN: %opt_opaque_ptrs %use_old_pass_manager% -GenXLCECalculation -march=genx64 -mcpu=XeHPC -mtriple=spir64-unknown-unknown -S < %s | FileCheck --implicit-check-not="!vc.lce" %s
+; RUN: %opt_new_pm_opaque -passes=GenXLCECalculation -march=genx64 -mcpu=XeHPC -mtriple=spir64-unknown-unknown -S < %s | FileCheck --implicit-check-not="!vc.lce" %s
 
 ; CHECK-LABEL: define dllexport spir_kernel void @kernel(
 define dllexport spir_kernel void @kernel(i32 addrspace(1)* nocapture %In) local_unnamed_addr #0 {

@@ -16,6 +16,7 @@ SPDX-License-Identifier: MIT
 #include "GenXSubtarget.h"
 #include "GenXTargetMachine.h"
 
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "vc/Support/BackendConfig.h"
 #include "vc/Support/GenXDiagnostic.h"
 #include "vc/Utils/GenX/InternalMetadata.h"
@@ -46,10 +47,13 @@ namespace {
 // GenXStackUsage pass. Analyzes allocas
 
 class GenXStackUsage : public ModulePass {
+  const GenXBackendConfig *BC = nullptr;
+
 public:
   static char ID;
 
-  explicit GenXStackUsage() : ModulePass(ID) {}
+  explicit GenXStackUsage(const GenXBackendConfig *BC = nullptr)
+      : ModulePass(ID), BC(BC) {}
   ~GenXStackUsage() = default;
 
   StringRef getPassName() const override { return "GenX stack usage"; }
@@ -74,6 +78,15 @@ ModulePass *llvm::createGenXStackUsagePass() {
   initializeGenXStackUsagePass(*PassRegistry::getPassRegistry());
   return new GenXStackUsage;
 }
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXStackUsagePass::run(Module &M, ModuleAnalysisManager &) {
+  GenXStackUsage Impl(BC);
+  Impl.runOnModule(M);
+  // Only kernel attributes are updated.
+  return PreservedAnalyses::all();
+}
+#endif // LLVM_VERSION_MAJOR >= 16
 
 void GenXStackUsage::getAnalysisUsage(AnalysisUsage &AU) const {
   AU.addRequired<GenXBackendConfig>();
@@ -300,7 +313,7 @@ void StackAnalysis::doAnalysis(Module &M) {
  * Allocas are processed
  */
 bool GenXStackUsage::runOnModule(Module &M) {
-  auto BEConf = &getAnalysis<GenXBackendConfig>();
+  auto BEConf = BC ? BC : &getAnalysis<GenXBackendConfig>();
   if (!BEConf->performStackAnalysis())
     return false;
 

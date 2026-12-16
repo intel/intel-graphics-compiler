@@ -7,6 +7,7 @@
 ;============================ end_copyright_notice =============================
 
 ; RUN: %opt %use_old_pass_manager% -GenXLowering -march=genx64 -mcpu=XeHPC -mtriple=spir64-unknown-unknown -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXLowering -march=genx64 -mcpu=XeHPC -mtriple=spir64-unknown-unknown -S < %s | FileCheck %s
 
 declare <128 x i16> @llvm.genx.dpas.v128i16.v128i32.v64i32(<128 x i16>, <128 x i32>, <64 x i32>, i32)
 declare <128 x i16> @llvm.genx.dpas.nosrc0.v128i16.v128i32.v64i32(<128 x i32>, <64 x i32>, i32)

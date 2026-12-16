@@ -28,6 +28,7 @@ SPDX-License-Identifier: MIT
 #include "BiFModule/Headers/spirv_atomics_common.h"
 
 #include "vc/InternalIntrinsics/InternalIntrinsics.h"
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "vc/Support/BackendConfig.h"
 #include "vc/Support/GenXDiagnostic.h"
 #include "vc/Utils/GenX/BreakConst.h"
@@ -99,6 +100,7 @@ class GenXLoadStoreLowering : public FunctionPass,
                               public InstVisitor<GenXLoadStoreLowering> {
   const DataLayout *DL_ = nullptr;
   const GenXSubtarget *ST = nullptr;
+  const GenXBackendConfig *BC = nullptr;
   SmallVector<StringRef, 8> SyncScopeNames;
 
 private:
@@ -253,7 +255,9 @@ public:
 
 public:
   static char ID;
-  explicit GenXLoadStoreLowering() : FunctionPass(ID) {}
+  explicit GenXLoadStoreLowering(const GenXSubtarget *ST = nullptr,
+                                 const GenXBackendConfig *BC = nullptr)
+      : FunctionPass(ID), ST(ST), BC(BC) {}
   StringRef getPassName() const override { return "GenX load store lowering"; }
   void getAnalysisUsage(AnalysisUsage &AU) const override;
   bool runOnFunction(Function &F) override;
@@ -276,6 +280,15 @@ FunctionPass *llvm::createGenXLoadStoreLoweringPass() {
   initializeGenXLoadStoreLoweringPass(*PassRegistry::getPassRegistry());
   return new GenXLoadStoreLowering;
 }
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXLoadStoreLoweringPass::run(Function &F,
+                                                 FunctionAnalysisManager &) {
+  GenXLoadStoreLowering Impl(
+      &static_cast<const GenXTargetMachine *>(TM)->getGenXSubtarget(), BC);
+  return vc::getPreservedAnalyses(Impl.runOnFunction(F), /*PreservesCFG=*/true);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
 
 static bool isSPIRVAtomic(const Value *Val) {
   unsigned IID = vc::getAnyIntrinsicID(Val);
@@ -310,16 +323,18 @@ void GenXLoadStoreLowering::getAnalysisUsage(AnalysisUsage &AU) const {
 
 bool GenXLoadStoreLowering::runOnFunction(Function &F) {
   // pass might be switched off
-  if (!getAnalysis<GenXBackendConfig>().enableLdStLowering())
+  const auto &Config = BC ? *BC : getAnalysis<GenXBackendConfig>();
+  if (!Config.enableLdStLowering())
     return false;
 
   LLVM_DEBUG(dbgs() << "GenXLoadStoreLowering started\n");
 
   auto &M = *F.getParent();
   DL_ = &M.getDataLayout();
-  ST = &getAnalysis<TargetPassConfig>()
-            .getTM<GenXTargetMachine>()
-            .getGenXSubtarget();
+  if (!ST)
+    ST = &getAnalysis<TargetPassConfig>()
+              .getTM<GenXTargetMachine>()
+              .getGenXSubtarget();
   M.getContext().getSyncScopeNames(SyncScopeNames);
   IGC_ASSERT(ST);
   // auto &BEConf = getAnalysis<GenXBackendConfig>();

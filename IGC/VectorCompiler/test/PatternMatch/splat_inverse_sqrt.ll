@@ -8,6 +8,8 @@
 
 ; RUN: %opt %use_old_pass_manager% -GenXPatternMatch -march=genx64 -mcpu=Xe2 \
 ; RUN: -mtriple=spir64-unknown-unknown -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXPatternMatch -march=genx64 -mcpu=Xe2 \
+; RUN: -mtriple=spir64-unknown-unknown -S < %s | FileCheck %s
 
 ; LLVM 20+ sinks a splat below sqrt, so a broadcast rsqrt arrives as a scalar
 ; sqrt broadcast into a wide reciprocal. Fold the sqrt and the reciprocal back

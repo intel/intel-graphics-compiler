@@ -17,6 +17,7 @@ SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 
 #include "GenX.h"
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "GenXGotoJoin.h"
 #include "GenXIntrinsics.h"
 #include "GenXModule.h"
@@ -105,12 +106,22 @@ FunctionPass *llvm::createGenXInlineAsmLoweringPass() {
   return new GenXInlineAsmLowering;
 }
 
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXInlineAsmLoweringPass::run(Function &F,
+                                                 FunctionAnalysisManager &) {
+  GenXInlineAsmLowering Impl;
+  return vc::getPreservedAnalyses(Impl.runOnFunction(F),
+                                  /*PreservesCFG=*/false);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
+
 void GenXInlineAsmLowering::getAnalysisUsage(AnalysisUsage &AU) const {
   AU.addPreserved<GenXModule>();
 }
 
 bool GenXInlineAsmLowering::runOnFunction(Function &F) {
-  auto GM = getAnalysisIfAvailable<GenXModule>();
+  // No resolver when invoked from the new pass manager.
+  auto GM = getResolver() ? getAnalysisIfAvailable<GenXModule>() : nullptr;
   if (GM && !GM->HasInlineAsm())
     return false;
 

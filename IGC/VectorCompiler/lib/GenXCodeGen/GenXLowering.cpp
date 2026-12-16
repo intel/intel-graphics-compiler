@@ -92,6 +92,7 @@ SPDX-License-Identifier: MIT
 #include "GenXUtil.h"
 #include "GenXVisa.h"
 
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "vc/Support/BackendConfig.h"
 
 #include "IGC/common/debug/DebugMacros.hpp"
@@ -215,7 +216,10 @@ class GenXLowering : public FunctionPass {
 
 public:
   static char ID;
-  explicit GenXLowering() : FunctionPass(ID), DT(nullptr) {}
+  explicit GenXLowering(const GenXSubtarget *ST = nullptr,
+                        const GenXBackendConfig *Config = nullptr,
+                        DominatorTree *DT = nullptr)
+      : FunctionPass(ID), DT(DT), ST(ST), Config(Config) {}
   StringRef getPassName() const override { return "GenX lowering"; }
   void getAnalysisUsage(AnalysisUsage &AU) const override;
   bool runOnFunction(Function &F) override;
@@ -324,6 +328,21 @@ FunctionPass *llvm::createGenXLoweringPass() {
   return new GenXLowering;
 }
 
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXLoweringPass::run(Function &F,
+                                        FunctionAnalysisManager &AM) {
+  GenXLowering Impl(
+      &static_cast<const GenXTargetMachine *>(TM)->getGenXSubtarget(), BC,
+      AM.getCachedResult<DominatorTreeAnalysis>(F));
+  if (!Impl.runOnFunction(F))
+    return PreservedAnalyses::all();
+  // Blocks split by the lowering are not added to LoopInfo.
+  PreservedAnalyses PA;
+  PA.preserve<DominatorTreeAnalysis>();
+  return PA;
+}
+#endif // LLVM_VERSION_MAJOR >= 16
+
 void GenXLowering::getAnalysisUsage(AnalysisUsage &AU) const {
   AU.addRequired<TargetPassConfig>();
   AU.addRequired<GenXBackendConfig>();
@@ -346,12 +365,15 @@ void GenXLowering::getAnalysisUsage(AnalysisUsage &AU) const {
  */
 bool GenXLowering::runOnFunction(Function &F) {
   LLVM_DEBUG(dbgs() << "GenXLowering started\n");
-  auto *DTWP = getAnalysisIfAvailable<DominatorTreeWrapperPass>();
-  DT = DTWP ? &DTWP->getDomTree() : nullptr;
-  ST = &getAnalysis<TargetPassConfig>()
-            .getTM<GenXTargetMachine>()
-            .getGenXSubtarget();
-  Config = &getAnalysis<GenXBackendConfig>();
+  // Without a resolver the dependencies were injected by the new pass manager.
+  if (getResolver()) {
+    auto *DTWP = getAnalysisIfAvailable<DominatorTreeWrapperPass>();
+    DT = DTWP ? &DTWP->getDomTree() : nullptr;
+    ST = &getAnalysis<TargetPassConfig>()
+              .getTM<GenXTargetMachine>()
+              .getGenXSubtarget();
+    Config = &getAnalysis<GenXBackendConfig>();
+  }
   DL = &F.getParent()->getDataLayout();
   // First split any phi nodes with struct type.
   splitStructPhis(&F);
@@ -2893,10 +2915,7 @@ bool GenXLowering::lowerBoolScalarSelect(SelectInst *SI) {
   //
   auto *BB1 = SI->getParent();
 
-  DominatorTreeWrapperPass *const DTW =
-      getAnalysisIfAvailable<DominatorTreeWrapperPass>();
-  DomTreeUpdater DTU(DTW ? &DTW->getDomTree() : nullptr,
-                     DomTreeUpdater::UpdateStrategy::Lazy);
+  DomTreeUpdater DTU(DT, DomTreeUpdater::UpdateStrategy::Lazy);
 
   auto *TermThen =
       SplitBlockAndInsertIfThen(SI->getCondition(), SI, false, nullptr, &DTU);
@@ -2915,6 +2934,8 @@ bool GenXLowering::lowerBoolScalarSelect(SelectInst *SI) {
   Phi->setDebugLoc(SI->getDebugLoc());
   SI->replaceAllUsesWith(Phi);
   ToErase.push_back(SI);
+  // SplitEdge updates DT directly, so apply the pending lazy updates first.
+  DTU.flush();
   // Split the (critical) edge from BB1 to BB4 to avoid having critical edge.
   auto BB3 = SplitEdge(BB1, BB4, DT);
   BB3->setName("select.crit");

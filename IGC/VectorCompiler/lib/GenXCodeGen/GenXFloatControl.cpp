@@ -10,6 +10,7 @@ SPDX-License-Identifier: MIT
 #include "GenXTargetMachine.h"
 #include "GenXUtil.h"
 #include "GenXVisa.h"
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 
 #include "llvm/CodeGen/TargetPassConfig.h"
 #include "llvm/InitializePasses.h"
@@ -26,10 +27,13 @@ class GenXFloatControl : public FunctionPass {
   Value *buildCr0Update(uint32_t Value, Instruction *InsertBefore);
   void buildCr0Write(Value *V, Instruction *InsertBefore);
 
+  const GenXSubtarget *ST = nullptr;
+
 public:
   static char ID;
 
-  explicit GenXFloatControl() : FunctionPass(ID) {}
+  explicit GenXFloatControl(const GenXSubtarget *ST = nullptr)
+      : FunctionPass(ID), ST(ST) {}
 
   bool runOnFunction(Function &F) override;
   void getAnalysisUsage(AnalysisUsage &AU) const override {
@@ -60,6 +64,15 @@ FunctionPass *llvm::createGenXFloatControlPass() {
   return new GenXFloatControl();
 }
 
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXFloatControlPass::run(Function &F,
+                                            FunctionAnalysisManager &) {
+  GenXFloatControl Impl(
+      &static_cast<const GenXTargetMachine *>(TM)->getGenXSubtarget());
+  return vc::getPreservedAnalyses(Impl.runOnFunction(F), /*PreservesCFG=*/true);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
+
 bool GenXFloatControl::runOnFunction(Function &F) {
   // By default allow to specify with the attribute only
   // rounding and denorm modes
@@ -71,9 +84,10 @@ bool GenXFloatControl::runOnFunction(Function &F) {
   uint32_t FloatControl = CRBits::RTNE | CRBits::DoublePrecisionDenorm |
                           CRBits::SinglePrecisionDenorm |
                           CRBits::HalfPrecisionDenorm;
-  const auto *Subtarget = &getAnalysis<TargetPassConfig>()
-                               .getTM<GenXTargetMachine>()
-                               .getGenXSubtarget();
+  const auto *Subtarget = ST ? ST
+                             : &getAnalysis<TargetPassConfig>()
+                                    .getTM<GenXTargetMachine>()
+                                    .getGenXSubtarget();
   if (!getFloatControl(F, &FloatControl) && !fg::isHead(F))
     return false;
   if (Subtarget->hasSystolicDenormControl()) {

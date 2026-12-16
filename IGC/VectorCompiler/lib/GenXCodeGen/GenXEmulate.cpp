@@ -25,6 +25,7 @@ SPDX-License-Identifier: MIT
 #include "llvmWrapper/IR/DerivedTypes.h"
 #include "llvmWrapper/IR/Function.h"
 
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "vc/Support/BackendConfig.h"
 #include "vc/Support/GenXDiagnostic.h"
 #include "vc/Utils/GenX/KernelInfo.h"
@@ -366,7 +367,8 @@ class GenXEmulate : public ModulePass {
 
 public:
   static char ID;
-  explicit GenXEmulate() : ModulePass(ID) {}
+  explicit GenXEmulate(const GenXSubtarget *ST = nullptr)
+      : ModulePass(ID), ST(ST) {}
   StringRef getPassName() const override { return "GenX emulation"; }
   void getAnalysisUsage(AnalysisUsage &AU) const override;
   bool runOnModule(Module &M) override;
@@ -1676,9 +1678,10 @@ void GenXEmulate::getAnalysisUsage(AnalysisUsage &AU) const {
 
 bool GenXEmulate::runOnModule(Module &M) {
   bool Changed = false;
-  ST = &getAnalysis<TargetPassConfig>()
-            .getTM<GenXTargetMachine>()
-            .getGenXSubtarget();
+  if (!ST)
+    ST = &getAnalysis<TargetPassConfig>()
+              .getTM<GenXTargetMachine>()
+              .getGenXSubtarget();
 
   for (auto &F : M.getFunctionList())
     runOnFunction(F);
@@ -1792,3 +1795,11 @@ ModulePass *llvm::createGenXEmulatePass() {
   initializeGenXEmulatePass(*PassRegistry::getPassRegistry());
   return new GenXEmulate;
 }
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXEmulatePass::run(Module &M, ModuleAnalysisManager &) {
+  GenXEmulate Impl(
+      &static_cast<const GenXTargetMachine *>(TM)->getGenXSubtarget());
+  return vc::getPreservedAnalyses(Impl.runOnModule(M), /*PreservesCFG=*/true);
+}
+#endif // LLVM_VERSION_MAJOR >= 16

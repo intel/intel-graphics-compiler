@@ -8,6 +8,8 @@
 
 ; RUN: %opt %use_old_pass_manager% -GenXLowering -march=genx64 -mcpu=XeHPC \
 ; RUN: -mtriple=spir64-unknown-unknown -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXLowering -march=genx64 -mcpu=XeHPC \
+; RUN: -mtriple=spir64-unknown-unknown -S < %s | FileCheck %s
 
 ; A bool-vector select whose condition is an EM value (extractvalue of a
 ; simdcf.goto/join) must not feed the raw EM into the and/xor of the bit

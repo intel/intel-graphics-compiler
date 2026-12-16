@@ -7,6 +7,7 @@
 ;============================ end_copyright_notice =============================
 
 ; RUN: %opt_opaque_ptrs %use_old_pass_manager% -GenXPromoteArray -march=genx64 -mcpu=XeLP -S < %s | FileCheck %s --check-prefixes=CHECK
+; RUN: %opt_new_pm_opaque -passes=GenXPromoteArray -march=genx64 -mcpu=XeLP -S < %s | FileCheck %s --check-prefixes=CHECK
 
 define dllexport spir_kernel void @f_f(ptr addrspace(1) %out) {
 ; CHECK: [[ALLOCA:%.*]] = alloca <4 x i32>

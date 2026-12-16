@@ -9,6 +9,7 @@
 ; Check that lsc intrinsics are converted to bindless versions with SSO parameters.
 
 ; RUN: %opt %use_old_pass_manager% -GenXPromoteStatefulToBindless -vc-use-bindless-images -march=genx64 -mcpu=Xe2 -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXPromoteStatefulToBindless -vc-use-bindless-images -march=genx64 -mcpu=Xe2 -S < %s | FileCheck %s
 
 target datalayout = "e-p:64:64-i64:64-n8:16:32:64"
 target triple = "spir64-unknown-unknown"

@@ -8,6 +8,8 @@
 
 ; RUN: %opt %use_old_pass_manager% -GenXBuiltinFunctions -march=genx64 -mtriple=spir64-unkonwn-unknown \
 ; RUN: -mcpu=Xe3P -S < %s 2>&1 | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXBuiltinFunctions -march=genx64 -mtriple=spir64-unkonwn-unknown \
+; RUN: -mcpu=Xe3P -S < %s 2>&1 | FileCheck %s
 
 declare <32 x i16> @llvm.genx.mxfp.reduce.32x32.v32i16.v1024i16(<1024 x i16>)
 declare <32 x half> @llvm.genx.mxfp.reduce.32x32.v32f16.v1024f16(<1024 x half>)

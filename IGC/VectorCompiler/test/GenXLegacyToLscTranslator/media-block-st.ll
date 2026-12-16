@@ -9,8 +9,14 @@
 ; RUN: %opt %use_old_pass_manager% -GenXLegacyToLscTranslator -march=genx64 -mcpu=Xe2 \
 ; RUN: -mattr=+translate_legacy_message -mtriple=spir64-unknown-unknown  -S < %s | \
 ; RUN: FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXLegacyToLscTranslator -march=genx64 -mcpu=Xe2 \
+; RUN: -mattr=+translate_legacy_message -mtriple=spir64-unknown-unknown  -S < %s | \
+; RUN: FileCheck %s
 
 ; RUN: %opt %use_old_pass_manager% -GenXLegacyToLscTranslator -march=genx64 -mcpu=XeHPG \
+; RUN: -mattr=+translate_legacy_message -mtriple=spir64-unknown-unknown  -S < %s | \
+; RUN: FileCheck --check-prefix=NOTYPED %s
+; RUN: %opt_new_pm_opaque -passes=GenXLegacyToLscTranslator -march=genx64 -mcpu=XeHPG \
 ; RUN: -mattr=+translate_legacy_message -mtriple=spir64-unknown-unknown  -S < %s | \
 ; RUN: FileCheck --check-prefix=NOTYPED %s
 

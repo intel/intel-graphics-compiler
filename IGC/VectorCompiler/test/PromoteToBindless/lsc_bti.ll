@@ -9,6 +9,7 @@
 ; Check that lsc intrinsics are converted to bindless versions.
 
 ; RUN: %opt %use_old_pass_manager% -GenXPromoteStatefulToBindless -march=genx64 -mcpu=Xe3PLPG -mattr=+efficient_64b_enabled -mtriple=spir64-unknown-unknown  -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXPromoteStatefulToBindless -march=genx64 -mcpu=Xe3PLPG -mattr=+efficient_64b_enabled -mtriple=spir64-unknown-unknown  -S < %s | FileCheck %s
 
 declare i32 @llvm.genx.rdregioni.i32.v2i32.i16(<2 x i32>, i32, i32, i32, i16, i32)
 declare void @llvm.vc.internal.lsc.prefetch.bti.v1i1.v3i8.i32(<1 x i1>, i8, i8, i8, <3 x i8>, i32, i32, i16, i32)

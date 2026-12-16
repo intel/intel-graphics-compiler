@@ -8,6 +8,8 @@
 
 ; RUN: %opt %use_old_pass_manager% -GenXLowering -march=genx64 -mcpu=Xe2 \
 ; RUN: -mtriple=spir64-unknown-unknown  -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXLowering -march=genx64 -mcpu=Xe2 \
+; RUN: -mtriple=spir64-unknown-unknown  -S < %s | FileCheck %s
 
 declare void @llvm.vc.internal.lsc.store.2d.tgm.bti.v2i8.v10i32(<2 x i8>, i32, i32, i32, i32, i32, <10 x i32>)
 declare void @llvm.vc.internal.lsc.store.2d.tgm.bti.v2i8.v8i32(<2 x i8>, i32, i32, i32, i32, i32, <8 x i32>)

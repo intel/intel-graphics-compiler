@@ -27,6 +27,7 @@ SPDX-License-Identifier: MIT
 #include "GenXTargetMachine.h"
 #include "GenXUtil.h"
 
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "vc/Support/BackendConfig.h"
 
 #include <llvm/IR/InstVisitor.h>
@@ -43,9 +44,12 @@ class GenXBFloatLowering : public FunctionPass,
                            public InstVisitor<GenXBFloatLowering> {
   bool Modify = false;
   const GenXSubtarget *ST = nullptr;
+  const GenXBackendConfig *BC = nullptr;
 
 public:
-  explicit GenXBFloatLowering() : FunctionPass(ID) {}
+  explicit GenXBFloatLowering(const GenXSubtarget *ST = nullptr,
+                              const GenXBackendConfig *BC = nullptr)
+      : FunctionPass(ID), ST(ST), BC(BC) {}
   StringRef getPassName() const override { return "GenX BFloat lowering"; }
   void getAnalysisUsage(AnalysisUsage &AU) const override;
   bool runOnFunction(Function &F) override;
@@ -94,6 +98,16 @@ FunctionPass *llvm::createGenXBFloatLoweringPass() {
   initializeGenXBFloatLoweringPass(*PassRegistry::getPassRegistry());
   return new GenXBFloatLowering;
 }
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXBFloatLoweringPass::run(Function &F,
+                                              FunctionAnalysisManager &) {
+  GenXBFloatLowering Impl(
+      &static_cast<const GenXTargetMachine *>(TM)->getGenXSubtarget(), BC);
+  return vc::getPreservedAnalyses(Impl.runOnFunction(F),
+                                  /*PreservesCFG=*/false);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
 
 void GenXBFloatLowering::getAnalysisUsage(AnalysisUsage &AU) const {
   AU.addRequired<TargetPassConfig>();
@@ -364,13 +378,15 @@ void GenXBFloatLowering::lowerCastFromBFloat(CastInst &Inst) {
  * GenXBFloatLowering::runOnFunction
  */
 bool GenXBFloatLowering::runOnFunction(Function &F) {
-  if (!getAnalysis<GenXBackendConfig>().enableGenXBFloatLowering())
+  const auto &Config = BC ? *BC : getAnalysis<GenXBackendConfig>();
+  if (!Config.enableGenXBFloatLowering())
     return false;
   LLVM_DEBUG(dbgs() << "GenXBFloatLowering started\n");
 
-  ST = &getAnalysis<TargetPassConfig>()
-            .getTM<GenXTargetMachine>()
-            .getGenXSubtarget();
+  if (!ST)
+    ST = &getAnalysis<TargetPassConfig>()
+              .getTM<GenXTargetMachine>()
+              .getGenXSubtarget();
 
   visit(F);
 

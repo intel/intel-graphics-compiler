@@ -7,6 +7,7 @@
 ;============================ end_copyright_notice =============================
 ;
 ; RUN: %opt %use_old_pass_manager% -GenXRawSendRipper -march=genx64 -mtriple=spir64-unknown-unknown -mcpu=Xe3P -mattr=+efficient_64b_enabled  -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXRawSendRipper -march=genx64 -mtriple=spir64-unknown-unknown -mcpu=Xe3P -mattr=+efficient_64b_enabled  -S < %s | FileCheck %s
 
 declare <4 x i32> @llvm.vc.internal.raw.sendg.v4i32.i1.v4i32.v4i32(i16, i1, i1, i8, i1, <4 x i32>, i16, <4 x i32>, i16, i64, i64, i64, <4 x i32>)
 

@@ -8,7 +8,11 @@
 ;
 ; RUN: %opt_typed_ptrs %use_old_pass_manager% -GenXLowering -march=genx64 \
 ; RUN: -mtriple=spir64-unknown-unknown -mcpu=XeHPC -S < %s | FileCheck %s
+; RUN: %opt_new_pm_typed -passes=GenXLowering -march=genx64 \
+; RUN: -mtriple=spir64-unknown-unknown -mcpu=XeHPC -S < %s | FileCheck %s
 ; RUN: %opt_opaque_ptrs %use_old_pass_manager% -GenXLowering -march=genx64 \
+; RUN: -mtriple=spir64-unknown-unknown -mcpu=XeHPC -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXLowering -march=genx64 \
 ; RUN: -mtriple=spir64-unknown-unknown -mcpu=XeHPC -S < %s | FileCheck %s
 ;
 ; Test that llvm.uadd/usub.with.overflow are lowered to genx.addc/subb.

@@ -40,6 +40,7 @@ SPDX-License-Identifier: MIT
 #include "GenXModule.h"
 #include "GenXTargetMachine.h"
 #include "GenXUtil.h"
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "vc/Support/BackendConfig.h"
 #include "vc/Support/GenXDiagnostic.h"
 #include "vc/Utils/GenX/KernelInfo.h"
@@ -147,6 +148,8 @@ class GenXPrologEpilogInsertion
   bool ArgRegUsed = false;
   // is ret reg used for return value passing.
   bool RetRegUsed = false;
+  // is a non-entry-block alloca lowered.
+  bool DynamicAllocaLowered = false;
 
   // Variable length arrays
   bool HasVLA = false;
@@ -243,7 +246,8 @@ class GenXPrologEpilogInsertion
 
 public:
   static char ID;
-  explicit GenXPrologEpilogInsertion();
+  explicit GenXPrologEpilogInsertion(const GenXSubtarget *ST = nullptr,
+                                     const GenXBackendConfig *BEConf = nullptr);
   StringRef getPassName() const override {
     return "GenX prolog & epilog insertion";
   }
@@ -378,7 +382,9 @@ void ArgsAnalyzer::analyze(const FunctionType &FTy,
     RetRegBytesUsed = RetSize + calcPadding(RetSize, GRFByteSize);
 }
 
-GenXPrologEpilogInsertion::GenXPrologEpilogInsertion() : FunctionPass(ID) {
+GenXPrologEpilogInsertion::GenXPrologEpilogInsertion(
+    const GenXSubtarget *ST, const GenXBackendConfig *BEConf)
+    : FunctionPass(ID), ST(ST), BEConf(BEConf) {
   initializeGenXPrologEpilogInsertionPass(*PassRegistry::getPassRegistry());
 }
 
@@ -408,11 +414,13 @@ void GenXPrologEpilogInsertion::removeAttrs(Function &F) const {
 bool GenXPrologEpilogInsertion::runOnFunction(Function &F) {
   clear();
 
-  BEConf = &getAnalysis<GenXBackendConfig>();
+  if (!BEConf)
+    BEConf = &getAnalysis<GenXBackendConfig>();
   DL = &F.getParent()->getDataLayout();
-  ST = &getAnalysis<TargetPassConfig>()
-            .getTM<GenXTargetMachine>()
-            .getGenXSubtarget();
+  if (!ST)
+    ST = &getAnalysis<TargetPassConfig>()
+              .getTM<GenXTargetMachine>()
+              .getGenXSubtarget();
   ArgRegByteSize =
       BEConf->getArgRegSizeInGRFs().value_or(visa::ArgRegSizeInGRFs) *
       ST->getGRFByteSize();
@@ -442,7 +450,7 @@ bool GenXPrologEpilogInsertion::runOnFunction(Function &F) {
 
   removeAttrs(F);
 
-  return isStackPrimitivesUsed();
+  return isStackPrimitivesUsed() || DynamicAllocaLowered;
 }
 
 Value *GenXPrologEpilogInsertion::getThreadID(Module *M,
@@ -676,6 +684,7 @@ void GenXPrologEpilogInsertion::visitAllocaInst(AllocaInst &AI) {
     auto *AllocaAddr = IRB.CreateIntToPtr(OrigSP, AI.getType(), AI.getName());
     AI.replaceAllUsesWith(AllocaAddr);
     AI.eraseFromParent();
+    DynamicAllocaLowered = true;
   }
 }
 
@@ -805,8 +814,6 @@ void GenXPrologEpilogInsertion::visitCallInst(CallInst &I) {
 
 void GenXPrologEpilogInsertion::clear() {
   DL = nullptr;
-  ST = nullptr;
-  BEConf = nullptr;
 
   ArgRegByteSize = 0;
   RetRegByteSize = 0;
@@ -815,6 +822,8 @@ void GenXPrologEpilogInsertion::clear() {
   StackUsed = false;
   ArgRegUsed = false;
   RetRegUsed = false;
+  DynamicAllocaLowered = false;
+  HasVLA = false;
 
   Allocas.clear();
 }
@@ -1223,3 +1232,12 @@ GenXPrologEpilogInsertion::getAllocaAlignment(AllocaInst *AI) const {
   return Align;
 }
 } // namespace
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses
+GenXPrologEpilogInsertionPass::run(Function &F, FunctionAnalysisManager &) {
+  GenXPrologEpilogInsertion Impl(
+      &static_cast<const GenXTargetMachine *>(TM)->getGenXSubtarget(), BC);
+  return vc::getPreservedAnalyses(Impl.runOnFunction(F), /*PreservesCFG=*/true);
+}
+#endif // LLVM_VERSION_MAJOR >= 16

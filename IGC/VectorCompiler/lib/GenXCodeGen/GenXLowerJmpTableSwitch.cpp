@@ -38,6 +38,7 @@ SPDX-License-Identifier: MIT
 #include "llvmWrapper/IR/IRBuilder.h"
 
 #include "vc/InternalIntrinsics/InternalIntrinsics.h"
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "vc/Support/BackendConfig.h"
 
 #define DEBUG_TYPE "GENX_LOWERJMPTABLESWITCH"
@@ -49,13 +50,16 @@ namespace {
 
 class GenXLowerJmpTableSwitch : public FunctionPass {
   const GenXSubtarget *ST = nullptr;
+  const GenXBackendConfig *BC = nullptr;
 
   bool processSwitchCandidates(Function &F, ArrayRef<SwitchInst *> Candidates);
 
 public:
   static char ID;
 
-  explicit GenXLowerJmpTableSwitch() : FunctionPass(ID) {}
+  explicit GenXLowerJmpTableSwitch(const GenXSubtarget *ST = nullptr,
+                                   const GenXBackendConfig *BC = nullptr)
+      : FunctionPass(ID), ST(ST), BC(BC) {}
 
   StringRef getPassName() const override { return "GenX LowerJmpTableSwitch"; }
   void getAnalysisUsage(AnalysisUsage &AU) const override;
@@ -148,6 +152,16 @@ FunctionPass *llvm::createGenXLowerJmpTableSwitchPass() {
   return new GenXLowerJmpTableSwitch();
 }
 
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXLowerJmpTableSwitchPass::run(Function &F,
+                                                   FunctionAnalysisManager &) {
+  GenXLowerJmpTableSwitch Impl(
+      &static_cast<const GenXTargetMachine *>(TM)->getGenXSubtarget(), BC);
+  return vc::getPreservedAnalyses(Impl.runOnFunction(F),
+                                  /*PreservesCFG=*/false);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
+
 void GenXLowerJmpTableSwitch::getAnalysisUsage(AnalysisUsage &AU) const {
   AU.addRequired<TargetPassConfig>();
   AU.addRequired<GenXBackendConfig>();
@@ -239,11 +253,12 @@ bool GenXLowerJmpTableSwitch::processSwitchCandidates(
 }
 
 bool GenXLowerJmpTableSwitch::runOnFunction(Function &F) {
-  ST = &getAnalysis<TargetPassConfig>()
-            .getTM<GenXTargetMachine>()
-            .getGenXSubtarget();
-  if (ST->disableJumpTables() ||
-      getAnalysis<GenXBackendConfig>().noJumpTables())
+  if (!ST)
+    ST = &getAnalysis<TargetPassConfig>()
+              .getTM<GenXTargetMachine>()
+              .getGenXSubtarget();
+  const auto &Config = BC ? *BC : getAnalysis<GenXBackendConfig>();
+  if (ST->disableJumpTables() || Config.noJumpTables())
     return false;
 
   if (!ST->hasSwitchjmp())

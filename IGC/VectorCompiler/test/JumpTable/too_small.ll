@@ -8,7 +8,11 @@
 
 ; RUN: %opt_typed_ptrs %use_old_pass_manager% -GenXLowerJmpTableSwitch -march=genx64 -mtriple=spir64-unknown-unknown \
 ; RUN: -mcpu=XeLPG -S < %s | FileCheck %s
+; RUN: %opt_new_pm_typed -passes=GenXLowerJmpTableSwitch -march=genx64 -mtriple=spir64-unknown-unknown \
+; RUN: -mcpu=XeLPG -S < %s | FileCheck %s
 ; RUN: %opt_opaque_ptrs %use_old_pass_manager% -GenXLowerJmpTableSwitch -march=genx64 -mtriple=spir64-unknown-unknown \
+; RUN: -mcpu=XeLPG -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXLowerJmpTableSwitch -march=genx64 -mtriple=spir64-unknown-unknown \
 ; RUN: -mcpu=XeLPG -S < %s | FileCheck %s
 
 ; CHECK: switch i32

@@ -40,6 +40,7 @@ SPDX-License-Identifier: MIT
 #include "GenXSubtarget.h"
 #include "GenXTargetMachine.h"
 
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "vc/Support/GenXDiagnostic.h"
 #include "vc/Utils/GenX/Intrinsics.h"
 
@@ -73,7 +74,8 @@ class GenXPropagateSurfaceState final
 public:
   static char ID;
 
-  GenXPropagateSurfaceState() : ModulePass(ID) {}
+  GenXPropagateSurfaceState(const GenXSubtarget *ST = nullptr)
+      : ModulePass(ID), ST(ST) {}
 
   void getAnalysisUsage(AnalysisUsage &AU) const override {
     AU.addRequired<TargetPassConfig>();
@@ -93,6 +95,7 @@ public:
   Value *visitSelectInst(SelectInst &I) const;
 
 private:
+  const GenXSubtarget *ST = nullptr;
   bool Modify = false;
   Function *Func = nullptr;
 
@@ -132,6 +135,15 @@ ModulePass *createGenXPropagateSurfaceStatePass() {
   return new GenXPropagateSurfaceState();
 }
 } // namespace llvm
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXPropagateSurfaceStatePass::run(Module &M,
+                                                     ModuleAnalysisManager &) {
+  GenXPropagateSurfaceState Impl(
+      &static_cast<const GenXTargetMachine *>(TM)->getGenXSubtarget());
+  return vc::getPreservedAnalyses(Impl.runOnModule(M), /*PreservesCFG=*/false);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
 
 void GenXPropagateSurfaceState::transferArgumentUses(Function &NewF,
                                                      Function &OldF) {
@@ -203,9 +215,10 @@ GenXPropagateSurfaceState::cloneFunction(Function &F,
 }
 
 bool GenXPropagateSurfaceState::runOnModule(Module &M) {
-  const GenXSubtarget &ST = getAnalysis<TargetPassConfig>()
-                                .getTM<GenXTargetMachine>()
-                                .getGenXSubtarget();
+  const GenXSubtarget &ST = this->ST ? *this->ST
+                                     : getAnalysis<TargetPassConfig>()
+                                           .getTM<GenXTargetMachine>()
+                                           .getGenXSubtarget();
 
   // Doing nothing if e64 is not enabled
   if (!ST.hasEfficient64b())

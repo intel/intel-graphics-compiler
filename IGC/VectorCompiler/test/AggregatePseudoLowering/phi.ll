@@ -7,6 +7,7 @@
 ;============================ end_copyright_notice =============================
 
 ; RUN: %opt %use_old_pass_manager% -GenXAggregatePseudoLowering -march=genx64 -mcpu=XeHPG -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXAggregatePseudoLowering -march=genx64 -mcpu=XeHPG -S < %s | FileCheck %s
 
 %vec2_t = type { <16 x float>, <16 x float> }
 %folded_st = type { <16 x float>, { <16 x float>, <16 x float> } }

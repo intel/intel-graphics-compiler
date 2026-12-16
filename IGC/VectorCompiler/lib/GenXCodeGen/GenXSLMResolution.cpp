@@ -38,6 +38,7 @@ SPDX-License-Identifier: MIT
 #include "GenXTargetMachine.h"
 #include "GenXUtil.h"
 
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "vc/Support/GenXDiagnostic.h"
 #include "vc/Utils/GenX/BreakConst.h"
 #include "vc/Utils/GenX/GlobalVariable.h"
@@ -63,10 +64,13 @@ namespace {
 class GenXSLMResolution : public ModulePass {
   CallGraph *CG = nullptr;
   const DataLayout *DL = nullptr;
+  const GenXSubtarget *ST = nullptr;
 
 public:
   static char ID;
-  explicit GenXSLMResolution() : ModulePass(ID) {}
+  explicit GenXSLMResolution(const GenXSubtarget *ST = nullptr,
+                             CallGraph *CG = nullptr)
+      : ModulePass(ID), CG(CG), ST(ST) {}
   StringRef getPassName() const override { return "GenX SLM Resolution"; }
   void getAnalysisUsage(AnalysisUsage &AU) const override {
     AU.addRequired<CallGraphWrapperPass>();
@@ -105,6 +109,16 @@ ModulePass *llvm::createGenXSLMResolution() {
   initializeGenXSLMResolutionPass(*PassRegistry::getPassRegistry());
   return new GenXSLMResolution;
 }
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXSLMResolutionPass::run(Module &M,
+                                             ModuleAnalysisManager &AM) {
+  GenXSLMResolution Impl(
+      &static_cast<const GenXTargetMachine *>(TM)->getGenXSubtarget(),
+      &AM.getResult<CallGraphAnalysis>(M));
+  return vc::getPreservedAnalyses(Impl.runOnModule(M), /*PreservesCFG=*/true);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
 
 static void lowerSlmInit(Instruction &I) {
   auto *BB = I.getParent();
@@ -252,9 +266,10 @@ bool GenXSLMResolution::runForKernel(Function &Head, Module &M,
   if (Arg == Head.arg_end())
     return Modified;
 
-  const auto &ST = getAnalysis<TargetPassConfig>()
-                       .getTM<GenXTargetMachine>()
-                       .getGenXSubtarget();
+  const auto &ST = this->ST ? *this->ST
+                            : getAnalysis<TargetPassConfig>()
+                                  .getTM<GenXTargetMachine>()
+                                  .getGenXSubtarget();
   auto Alignment =
       ST.translateLegacyMessages() ? llvm::Align(8) : llvm::Align(16);
   auto *Offset = getNextOffset(Alignment, Head.getContext(), SLMSize);
@@ -264,7 +279,9 @@ bool GenXSLMResolution::runForKernel(Function &Head, Module &M,
 }
 
 bool GenXSLMResolution::runOnModule(Module &M) {
-  CG = &getAnalysis<CallGraphWrapperPass>().getCallGraph();
+  // Without a resolver the dependencies were injected by the new pass manager.
+  if (getResolver())
+    CG = &getAnalysis<CallGraphWrapperPass>().getCallGraph();
   DL = &M.getDataLayout();
 
   bool Modified = false;

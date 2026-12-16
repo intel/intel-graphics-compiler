@@ -8,6 +8,8 @@
 
 ; RUN: %opt %use_old_pass_manager% -GenXEmulate -march=genx64 -mtriple=spir64-unknown-unknown \
 ; RUN: -mcpu=XeHPC -mattr=+lightweight_i64_emulation -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXEmulate -march=genx64 -mtriple=spir64-unknown-unknown \
+; RUN: -mcpu=XeHPC -mattr=+lightweight_i64_emulation -S < %s | FileCheck %s
 
 ; COM: "CT" stands for "casted type"
 ; COM: "ET" valid type (the type by which we emulate an operation)

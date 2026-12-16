@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT
 ============================= end_copyright_notice ===========================*/
 
 #include "GenX.h"
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 
 #include "llvm/IR/InstVisitor.h"
 
@@ -49,6 +50,14 @@ FunctionPass *llvm::createGenXUnfreezePass() {
   initializeGenXUnfreezePass(*PassRegistry::getPassRegistry());
   return new GenXUnfreeze();
 }
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXUnfreezePass::run(Function &F,
+                                        FunctionAnalysisManager &) {
+  GenXUnfreeze Impl;
+  return vc::getPreservedAnalyses(Impl.runOnFunction(F), /*PreservesCFG=*/true);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
 
 void GenXUnfreeze::visitFreezeInst(FreezeInst &FI) {
   if (FI.use_empty())

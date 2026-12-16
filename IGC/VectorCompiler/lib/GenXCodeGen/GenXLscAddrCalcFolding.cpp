@@ -9,6 +9,7 @@ SPDX-License-Identifier: MIT
 #include "GenXSubtarget.h"
 #include "GenXTargetMachine.h"
 
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "vc/Support/BackendConfig.h"
 #include "vc/Utils/GenX/Intrinsics.h"
 #include "vc/Utils/GenX/IntrinsicsWrapper.h"
@@ -34,7 +35,9 @@ class GenXLscAddrCalcFolding : public FunctionPass,
                                public InstVisitor<GenXLscAddrCalcFolding> {
 public:
   static char ID;
-  GenXLscAddrCalcFolding() : FunctionPass(ID) {}
+  GenXLscAddrCalcFolding(const GenXSubtarget *ST = nullptr,
+                         const GenXBackendConfig *BC = nullptr)
+      : FunctionPass(ID), BC(BC), ST(ST) {}
 
   StringRef getPassName() const override {
     return "GenX LSC Address Calculation Folding";
@@ -100,11 +103,22 @@ FunctionPass *llvm::createGenXLscAddrCalcFoldingPass() {
   return new GenXLscAddrCalcFolding();
 }
 
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXLscAddrCalcFoldingPass::run(Function &F,
+                                                  FunctionAnalysisManager &) {
+  GenXLscAddrCalcFolding Impl(
+      &static_cast<const GenXTargetMachine *>(TM)->getGenXSubtarget(), BC);
+  return vc::getPreservedAnalyses(Impl.runOnFunction(F), /*PreservesCFG=*/true);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
+
 bool GenXLscAddrCalcFolding::runOnFunction(Function &F) {
-  BC = &getAnalysis<GenXBackendConfig>();
-  ST = &getAnalysis<TargetPassConfig>()
-            .getTM<GenXTargetMachine>()
-            .getGenXSubtarget();
+  if (!BC)
+    BC = &getAnalysis<GenXBackendConfig>();
+  if (!ST)
+    ST = &getAnalysis<TargetPassConfig>()
+              .getTM<GenXTargetMachine>()
+              .getGenXSubtarget();
 
   if (!ST->hasLSCMessages() || !ST->hasLSCOffset())
     return false;

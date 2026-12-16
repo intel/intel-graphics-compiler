@@ -18,6 +18,7 @@ SPDX-License-Identifier: MIT
 #include "GenX.h"
 #include "GenXIntrinsics.h"
 #include "GenXModule.h"
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "vc/Support/BackendConfig.h"
 #include "vc/Utils/GenX/IntrinsicsWrapper.h"
 #include "vc/Utils/GenX/Region.h"
@@ -67,10 +68,12 @@ class GenXVectorCombiner final : public FunctionPass {
   };
   using ListOfPacks = SmallVector<InstructionPack, 4>;
   std::unordered_map<Value *, ListOfPacks> WorkList;
+  const GenXBackendConfig *BC = nullptr;
 
 public:
   static char ID;
-  explicit GenXVectorCombiner() : FunctionPass(ID) {}
+  explicit GenXVectorCombiner(const GenXBackendConfig *BC = nullptr)
+      : FunctionPass(ID), BC(BC) {}
   StringRef getPassName() const override { return "GenXVectorCombiner"; }
   void getAnalysisUsage(AnalysisUsage &AU) const override {
     AU.addRequired<GenXBackendConfig>();
@@ -112,6 +115,15 @@ FunctionPass *createGenXVectorCombinerPass() {
   return new GenXVectorCombiner;
 }
 } // namespace llvm
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXVectorCombinerPass::run(Function &F,
+                                              FunctionAnalysisManager &) {
+  GenXVectorCombiner Impl(BC);
+  return vc::getPreservedAnalyses(Impl.runOnFunction(F),
+                                  /*PreservesCFG=*/false);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
 
 // Checks whether this instruction can be optimized by this pass.
 bool GenXVectorCombiner::isSupportedOpcode(unsigned OpCode) {
@@ -421,7 +433,8 @@ void GenXVectorCombiner::collectWorkList(Function &F) {
 // 3) Perform transformation
 bool GenXVectorCombiner::runOnFunction(Function &F) {
   LLVM_DEBUG(dbgs() << "GenXVectorCombiner started\n");
-  if (!getAnalysis<GenXBackendConfig>().enableGenXVectorCombiner())
+  const auto &Config = BC ? *BC : getAnalysis<GenXBackendConfig>();
+  if (!Config.enableGenXVectorCombiner())
     return false;
   collectWorkList(F);
   filterWorkList();

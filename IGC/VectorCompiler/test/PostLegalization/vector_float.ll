@@ -7,7 +7,9 @@
 ;============================ end_copyright_notice =============================
 
 ; RUN: %opt %use_old_pass_manager% -GenXPostLegalization -march=genx64 -mcpu=XeLPG -mtriple=spir64 -S < %s | FileCheck %s --check-prefix=XeLPG
+; RUN: %opt_new_pm_opaque -passes=GenXPostLegalization -march=genx64 -mcpu=XeLPG -mtriple=spir64 -S < %s | FileCheck %s --check-prefix=XeLPG
 ; RUN: %opt %use_old_pass_manager% -GenXPostLegalization -march=genx64 -mcpu=Xe2 -mtriple=spir64 -S < %s | FileCheck %s --check-prefix=Xe2
+; RUN: %opt_new_pm_opaque -passes=GenXPostLegalization -march=genx64 -mcpu=Xe2 -mtriple=spir64 -S < %s | FileCheck %s --check-prefix=Xe2
 
 target datalayout = "e-p:64:64-i64:64-n8:16:32"
 target triple = "spir64-unknown-unknown"

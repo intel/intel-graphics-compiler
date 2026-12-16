@@ -65,6 +65,7 @@ SPDX-License-Identifier: MIT
 #include "GenXTargetMachine.h"
 #include <optional>
 
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "vc/Support/GenXDiagnostic.h"
 #include "vc/Utils/GenX/IntrinsicsWrapper.h"
 #include "vc/Utils/General/DebugInfo.h"
@@ -96,10 +97,13 @@ using namespace llvm;
 namespace {
 
 class GenXStructSplitter : public ModulePass {
+  const GenXBackendConfig *BC = nullptr;
+
 public:
   static char ID;
 
-  explicit GenXStructSplitter() : ModulePass(ID) {}
+  explicit GenXStructSplitter(const GenXBackendConfig *BC = nullptr)
+      : ModulePass(ID), BC(BC) {}
   ~GenXStructSplitter() = default;
 
   StringRef getPassName() const override { return "GenX struct splitter"; }
@@ -124,6 +128,14 @@ ModulePass *llvm::createGenXStructSplitterPass() {
   initializeGenXStructSplitterPass(*PassRegistry::getPassRegistry());
   return new GenXStructSplitter;
 }
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXStructSplitterPass::run(Module &M,
+                                              ModuleAnalysisManager &) {
+  GenXStructSplitter Impl(BC);
+  return vc::getPreservedAnalyses(Impl.runOnModule(M), /*PreservesCFG=*/false);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
 
 void GenXStructSplitter::getAnalysisUsage(AnalysisUsage &AU) const {
   AU.addRequired<GenXBackendConfig>();
@@ -521,7 +533,7 @@ public:
 };
 
 bool GenXStructSplitter::runOnModule(Module &M) {
-  const auto &BC = getAnalysis<GenXBackendConfig>();
+  const auto &BC = this->BC ? *this->BC : getAnalysis<GenXBackendConfig>();
   if (BC.performStructSplitting() && BC.doStructSplitting())
     return Substituter{M}.processAllocas();
 
@@ -1480,12 +1492,13 @@ bool Substituter::processAlloca(AllocaInst &Alloca) {
 
   InstsToSubstitute InstToInst;
 
+  // The new allocas stay in the IR even if the substitution fails.
   for (GetElementPtrInst *GEP : UsesGEP)
     if (!processGEP(*GEP, NewInstrs, InstToInst))
-      return false;
+      return !NewInstrs.empty();
   for (PtrToIntInst *PTI : UsesPTI)
     if (!processPTI(*PTI, Alloca.getAllocatedType(), NewInstrs, InstToInst))
-      return false;
+      return !NewInstrs.empty();
 
   for (auto &[InstToReplace, ToInst] : InstToInst)
     InstToReplace->replaceAllUsesWith(ToInst);

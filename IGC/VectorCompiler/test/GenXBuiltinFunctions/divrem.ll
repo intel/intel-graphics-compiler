@@ -8,6 +8,8 @@
 
 ; RUN: %opt %use_old_pass_manager% -enable-debugify -GenXBuiltinFunctions -march=genx64 -mtriple=spir64-unknown-unknown \
 ; RUN: -mcpu=Xe2 -S < %s 2>&1 | FileCheck %s
+; RUN: %opt_new_pm_opaque -enable-debugify -passes=GenXBuiltinFunctions -march=genx64 -mtriple=spir64-unknown-unknown \
+; RUN: -mcpu=Xe2 -S < %s 2>&1 | FileCheck %s
 
 ; CHECK-NOT: WARNING
 ; CHECK: CheckModuleDebugify: PASS

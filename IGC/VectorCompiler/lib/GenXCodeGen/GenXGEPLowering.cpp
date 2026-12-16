@@ -19,6 +19,7 @@ SPDX-License-Identifier: MIT
 #include "GenXUtil.h"
 #include "Probe/Assertion.h"
 
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "vc/Utils/General/Types.h"
 
 #include "llvmWrapper/IR/DerivedTypes.h"
@@ -56,7 +57,9 @@ class GenXGEPLowering : public FunctionPass,
 public:
   static char ID;
 
-  GenXGEPLowering() : FunctionPass(ID) {}
+  GenXGEPLowering(LoopInfo *LI = nullptr,
+                  const TargetTransformInfo *TTI = nullptr)
+      : FunctionPass(ID), TTI(TTI), LI(LI) {}
 
   StringRef getPassName() const override { return "GenX GEP Lowering"; }
 
@@ -96,14 +99,30 @@ FunctionPass *llvm::createGenXGEPLoweringPass() {
   return new GenXGEPLowering;
 }
 
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXGEPLoweringPass::run(Function &F,
+                                           FunctionAnalysisManager &AM) {
+  GenXGEPLowering Impl(&AM.getResult<LoopAnalysis>(F),
+                       &AM.getResult<TargetIRAnalysis>(F));
+  if (!Impl.runOnFunction(F))
+    return PreservedAnalyses::all();
+  PreservedAnalyses PA;
+  PA.preserveSet<CFGAnalyses>();
+  PA.preserve<LoopAnalysis>();
+  return PA;
+}
+#endif // LLVM_VERSION_MAJOR >= 16
+
 bool GenXGEPLowering::runOnFunction(Function &F) {
   LLVM_DEBUG(dbgs() << "Before GEPLowering\n");
   LLVM_DEBUG(F.dump());
-  LI = &getAnalysis<LoopInfoWrapperPass>().getLoopInfo();
+  // Without a resolver the dependencies were injected by the new pass manager.
+  if (getResolver()) {
+    LI = &getAnalysis<LoopInfoWrapperPass>().getLoopInfo();
+    TTI = &getAnalysis<TargetTransformInfoWrapperPass>().getTTI(F);
+  }
   M = F.getParent();
   DL = &M->getDataLayout();
-
-  TTI = &getAnalysis<TargetTransformInfoWrapperPass>().getTTI(F);
 
   IRBuilder<> TheBuilder(F.getContext());
   Builder = &TheBuilder;

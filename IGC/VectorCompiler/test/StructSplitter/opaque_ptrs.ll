@@ -7,6 +7,9 @@
 ;============================ end_copyright_notice =============================
 
 ; RUN: %opt_opaque_ptrs %use_old_pass_manager% -GenXStructSplitter -dce -vc-struct-splitting=1 -march=genx64 -mcpu=XeLP -S < %s | FileCheck %s --check-prefixes=CHECK
+; RUN: %opt_new_pm_opaque -passes=GenXStructSplitter,dce -vc-struct-splitting=1 -march=genx64 -mcpu=XeLP -S < %s | FileCheck %s --check-prefixes=CHECK
+; The pass does not use the target, so it needs neither -march nor -mcpu.
+; RUN: %opt_new_pm_opaque -passes=GenXStructSplitter,dce -vc-struct-splitting=1 -S < %s | FileCheck %s --check-prefixes=CHECK
 
 %struct1 = type { [6 x %struct2] }
 %struct2 = type { [129 x float] }

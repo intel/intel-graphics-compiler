@@ -8,6 +8,8 @@
 
 ; RUN: %opt %use_old_pass_manager% -GenXPatternMatch \
 ; RUN:  -march=genx64 -mcpu=XeLPG -mtriple=spir64-unknown-unknown -S < %s
+; RUN: %opt_new_pm_opaque -passes=GenXPatternMatch \
+; RUN:  -march=genx64 -mcpu=XeLPG -mtriple=spir64-unknown-unknown -S < %s
 
 ; Test verifies that there will be no asserts here
 define spir_kernel void @and() {

@@ -12,6 +12,8 @@
 
 ; RUN: %opt %use_old_pass_manager% -GenXLowering -march=genx64 \
 ; RUN: -mtriple=spir64-unknown-unknown -mcpu=Xe2 -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXLowering -march=genx64 \
+; RUN: -mtriple=spir64-unknown-unknown -mcpu=Xe2 -S < %s | FileCheck %s
 
 ; CHECK-LABEL: @test
 ; CHECK-NOT: zext <16 x i8> %a to <16 x i16>

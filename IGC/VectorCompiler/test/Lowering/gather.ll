@@ -8,6 +8,8 @@
 
 ; RUN: %opt %use_old_pass_manager% -GenXLowering -march=genx64 -mcpu=XeHPG \
 ; RUN: -mtriple=spir64-unknown-unknown  -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXLowering -march=genx64 -mcpu=XeHPG \
+; RUN: -mtriple=spir64-unknown-unknown  -S < %s | FileCheck %s
 
 declare <32 x float> @llvm.genx.gather.masked.scaled2.v32f32.v32i32.v32i1(i32, i16, i32, i32, <32 x i32>, <32 x i1>)
 declare <32 x float> @llvm.genx.wrregionf.v32f32.v16f32.i16.i1(<32 x float>, <16 x float>, i32, i32, i32, i16, i32, i1)

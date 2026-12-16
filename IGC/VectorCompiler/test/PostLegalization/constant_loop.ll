@@ -7,6 +7,7 @@
 ;============================ end_copyright_notice =============================
 
 ; RUN: %opt %use_old_pass_manager% -GenXPostLegalization -licm -march=genx64 -mcpu=XeHPC -mtriple=spir64 -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes='GenXPostLegalization,loop-mssa(licm)' -march=genx64 -mcpu=XeHPC -mtriple=spir64 -S < %s | FileCheck %s
 
 define void @test(i64 %arg, <128 x i32> %add) {
 ; CHECK-LABEL: entry

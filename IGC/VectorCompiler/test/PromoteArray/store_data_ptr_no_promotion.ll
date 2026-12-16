@@ -7,6 +7,7 @@
 ;============================ end_copyright_notice =============================
 
 ; RUN: %opt_opaque_ptrs %use_old_pass_manager% -GenXPromoteArray -march=genx64 -mcpu=Xe2 -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXPromoteArray -march=genx64 -mcpu=Xe2 -S < %s | FileCheck %s
 
 ; A SYCL kernel-argument linearization buffer stores USM device pointers
 ; (ptr addrspace(4)) into a byte array through i8 GEPs. The promotion

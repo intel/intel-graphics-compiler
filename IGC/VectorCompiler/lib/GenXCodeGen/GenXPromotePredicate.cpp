@@ -20,6 +20,7 @@ SPDX-License-Identifier: MIT
 #include "GenXSubtarget.h"
 #include "GenXTargetMachine.h"
 #include "GenXUtil.h"
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 
 #include "llvm/ADT/EquivalenceClasses.h"
 #include "llvm/ADT/Statistic.h"
@@ -47,9 +48,12 @@ STATISTIC(NumPromotedPredicateWebs, "Number of GRF-promoted predicate webs");
 namespace {
 
 class GenXPromotePredicate : public FunctionPass {
+  const GenXSubtarget *ST = nullptr;
+
 public:
   static char ID;
-  GenXPromotePredicate() : FunctionPass(ID) {}
+  GenXPromotePredicate(const GenXSubtarget *ST = nullptr)
+      : FunctionPass(ID), ST(ST) {}
   bool runOnFunction(Function &F) override;
   StringRef getPassName() const override { return "GenXPromotePredicate"; }
   void getAnalysisUsage(AnalysisUsage &AU) const override {
@@ -75,6 +79,15 @@ FunctionPass *llvm::createGenXPromotePredicatePass() {
   initializeGenXPromotePredicatePass(*PassRegistry::getPassRegistry());
   return new GenXPromotePredicate;
 }
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXPromotePredicatePass::run(Function &F,
+                                                FunctionAnalysisManager &) {
+  GenXPromotePredicate Impl(
+      &static_cast<const GenXTargetMachine *>(TM)->getGenXSubtarget());
+  return vc::getPreservedAnalyses(Impl.runOnFunction(F), /*PreservesCFG=*/true);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
 
 static constexpr unsigned PromotedPredicateWidth = 16;
 
@@ -294,9 +307,10 @@ struct Comparator {
 };
 
 bool GenXPromotePredicate::runOnFunction(Function &F) {
-  auto &ST = getAnalysis<TargetPassConfig>()
-                 .getTM<GenXTargetMachine>()
-                 .getGenXSubtarget();
+  auto &ST = this->ST ? *this->ST
+                      : getAnalysis<TargetPassConfig>()
+                            .getTM<GenXTargetMachine>()
+                            .getGenXSubtarget();
   bool AllowScalarAllAny = !ST.hasFusedEU();
 
   // Put every predicate instruction into its own equivalence class.

@@ -21,6 +21,7 @@ SPDX-License-Identifier: MIT
 ///
 //===----------------------------------------------------------------------===//
 #include "GenX.h"
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "GenXUtil.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/BasicBlock.h"
@@ -74,6 +75,14 @@ FunctionPass *llvm::createGenXDebugLegalizationPass() {
   initializeGenXDebugLegalizationPass(*PassRegistry::getPassRegistry());
   return new GenXDebugLegalization;
 }
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXDebugLegalizationPass::run(Function &F,
+                                                 FunctionAnalysisManager &) {
+  GenXDebugLegalization Impl;
+  return vc::getPreservedAnalyses(Impl.runOnFunction(F), /*PreservesCFG=*/true);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
 
 void GenXDebugLegalization::getAnalysisUsage(AnalysisUsage &AU) const {
   AU.setPreservesCFG();

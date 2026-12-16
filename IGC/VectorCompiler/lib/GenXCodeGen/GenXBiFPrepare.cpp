@@ -10,6 +10,7 @@ SPDX-License-Identifier: MIT
 #include "GenXTargetMachine.h"
 #include "GenXVisa.h"
 
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "vc/Support/BackendConfig.h"
 #include "vc/Support/GenXDiagnostic.h"
 #include "vc/Utils/GenX/KernelInfo.h"
@@ -48,10 +49,12 @@ template <typename T> static void processToEraseList(T &EraseList) {
 // This pass is expected to be run only in a special "BiFCompilation"
 // mode (that is during BiF precompilation process).
 class GenXBiFPrepare : public ModulePass {
+  const GenXSubtarget *ST = nullptr;
+
 public:
   static char ID;
 
-  GenXBiFPrepare() : ModulePass(ID) {}
+  GenXBiFPrepare(const GenXSubtarget *ST = nullptr) : ModulePass(ID), ST(ST) {}
   StringRef getPassName() const override {
     return "GenX Emulation Module Prepare";
   }
@@ -93,9 +96,10 @@ private:
 };
 
 bool GenXBiFPrepare::runOnModule(Module &M) {
-  const GenXSubtarget &ST = getAnalysis<TargetPassConfig>()
-                                .getTM<GenXTargetMachine>()
-                                .getGenXSubtarget();
+  const GenXSubtarget &ST = this->ST ? *this->ST
+                                     : getAnalysis<TargetPassConfig>()
+                                           .getTM<GenXTargetMachine>()
+                                           .getGenXSubtarget();
   std::vector<Function *> ToErase;
   for (auto &F : M.functions()) {
     DeriveRoundingAttributes(F);
@@ -206,3 +210,11 @@ ModulePass *llvm::createGenXBiFPreparePass() {
   initializeGenXBiFPreparePass(*PassRegistry::getPassRegistry());
   return new GenXBiFPrepare;
 }
+
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXBiFPreparePass::run(Module &M, ModuleAnalysisManager &) {
+  GenXBiFPrepare Impl(
+      &static_cast<const GenXTargetMachine *>(TM)->getGenXSubtarget());
+  return vc::getPreservedAnalyses(Impl.runOnModule(M), /*PreservesCFG=*/false);
+}
+#endif // LLVM_VERSION_MAJOR >= 16

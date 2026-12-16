@@ -8,6 +8,8 @@
 
 ; RUN: %opt %use_old_pass_manager% -GenXPrologEpilogInsertion -dce -mattr=+ocl_runtime -march=genx64 \
 ; RUN: -mcpu=XeLPG -S -vc-arg-reg-size=32 -vc-ret-reg-size=12 < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXPrologEpilogInsertion,dce -mattr=+ocl_runtime -march=genx64 \
+; RUN: -mcpu=XeLPG -S -vc-arg-reg-size=32 -vc-ret-reg-size=12 < %s | FileCheck %s
 
 target datalayout = "e-p:64:64-i64:64-n8:16:32:64"
 target triple = "spir64-unknown-unknown"

@@ -18,6 +18,7 @@ SPDX-License-Identifier: MIT
 #include "GenX.h"
 #include "GenXSubtarget.h"
 #include "GenXTargetMachine.h"
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 
 #include "vc/Support/GenXDiagnostic.h"
 #include "vc/Utils/GenX/IntrinsicsWrapper.h"
@@ -46,8 +47,9 @@ public:
   static char ID;
 
   explicit GenXBuiltinFunctions(
-      BuiltinFunctionKind Kind = BuiltinFunctionKind::PostLegalization)
-      : ModulePass(ID), Kind(Kind) {}
+      BuiltinFunctionKind Kind = BuiltinFunctionKind::PostLegalization,
+      const GenXSubtarget *ST = nullptr, const GenXBackendConfig *BC = nullptr)
+      : ModulePass(ID), ST(ST), Kind(Kind), BC(BC) {}
   StringRef getPassName() const override;
   void getAnalysisUsage(AnalysisUsage &AU) const override;
   bool runOnModule(Module &M) override;
@@ -90,6 +92,7 @@ private:
 
   const GenXSubtarget *ST = nullptr;
   BuiltinFunctionKind Kind;
+  const GenXBackendConfig *BC = nullptr;
 };
 
 char GenXBuiltinFunctions::ID = 0;
@@ -117,10 +120,21 @@ ModulePass *llvm::createGenXBuiltinFunctionsPass(BuiltinFunctionKind Kind) {
   return new GenXBuiltinFunctions(Kind);
 }
 
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXBuiltinFunctionsPass::run(Module &M,
+                                                ModuleAnalysisManager &) {
+  GenXBuiltinFunctions Impl(
+      Kind, &static_cast<const GenXTargetMachine *>(TM)->getGenXSubtarget(),
+      BC);
+  return vc::getPreservedAnalyses(Impl.runOnModule(M), /*PreservesCFG=*/false);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
+
 bool GenXBuiltinFunctions::runOnModule(Module &M) {
-  ST = &getAnalysis<TargetPassConfig>()
-            .getTM<GenXTargetMachine>()
-            .getGenXSubtarget();
+  if (!ST)
+    ST = &getAnalysis<TargetPassConfig>()
+              .getTM<GenXTargetMachine>()
+              .getGenXSubtarget();
 
   auto &Ctx = M.getContext();
   auto Lib =
@@ -586,8 +600,8 @@ Function *GenXBuiltinFunctions::getBuiltinDeclaration(Module &M, StringRef Name,
 std::unique_ptr<Module>
 GenXBuiltinFunctions::loadBuiltinLib(LLVMContext &Ctx, const DataLayout &DL,
                                      const std::string &Triple) {
-  MemoryBufferRef BiFBuffer =
-      getAnalysis<GenXBackendConfig>().getBiFModule(BiFKind::VCBuiltins);
+  MemoryBufferRef BiFBuffer = (BC ? *BC : getAnalysis<GenXBackendConfig>())
+                                  .getBiFModule(BiFKind::VCBuiltins);
 
   // NOTE: to simplify LIT testing it is legal to have an empty buffer
   if (BiFBuffer.getBufferSize() == 0)

@@ -12,7 +12,11 @@
 
 ; RUN: %opt %use_old_pass_manager% -GenXBuiltinFunctions -march=genx64 \
 ; RUN: -mtriple=spir64-unknown-unknown -mcpu=XeHPG -S < %s | FileCheck %s --check-prefixes=CHECK,GRF32
+; RUN: %opt_new_pm_opaque -passes=GenXBuiltinFunctions -march=genx64 \
+; RUN: -mtriple=spir64-unknown-unknown -mcpu=XeHPG -S < %s | FileCheck %s --check-prefixes=CHECK,GRF32
 ; RUN: %opt %use_old_pass_manager% -GenXBuiltinFunctions -march=genx64 \
+; RUN: -mtriple=spir64-unknown-unknown -mcpu=XeHPC -S < %s | FileCheck %s --check-prefixes=CHECK,GRF64
+; RUN: %opt_new_pm_opaque -passes=GenXBuiltinFunctions -march=genx64 \
 ; RUN: -mtriple=spir64-unknown-unknown -mcpu=XeHPC -S < %s | FileCheck %s --check-prefixes=CHECK,GRF64
 
 ; CHECK-LABEL: @test_kernel

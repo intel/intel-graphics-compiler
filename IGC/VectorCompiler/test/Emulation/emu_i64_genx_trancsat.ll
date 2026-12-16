@@ -8,6 +8,8 @@
 
 ; RUN: %opt %use_old_pass_manager% -GenXEmulate -march=genx64 -mtriple=spir64-unknown-unknown \
 ; RUN: -mcpu=XeHPG -mattr=+emulate_i64 -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXEmulate -march=genx64 -mtriple=spir64-unknown-unknown \
+; RUN: -mcpu=XeHPG -mattr=+emulate_i64 -S < %s | FileCheck %s
 
 ; COM: these tests just check that there is no compilation/assert failures
 

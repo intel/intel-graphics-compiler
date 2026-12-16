@@ -21,6 +21,7 @@ SPDX-License-Identifier: MIT
 //===----------------------------------------------------------------------===//
 #include "GenX.h"
 #include "GenXUtil.h"
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 
 #include <llvm/Analysis/CFG.h>
 #include <llvm/Analysis/PostDominators.h>
@@ -83,7 +84,9 @@ public:
     Instruction *InsertPt;
   };
   static char ID;
-  explicit GenXExtractVectorizer() : FunctionPass(ID) {}
+  explicit GenXExtractVectorizer(DominatorTree *DT = nullptr,
+                                 PostDominatorTree *PDT = nullptr)
+      : FunctionPass(ID), DT(DT), PDT(PDT) {}
   StringRef getPassName() const override { return "GenX Extract Vectorizer"; }
   void getAnalysisUsage(AnalysisUsage &AU) const override {
     AU.addRequired<DominatorTreeWrapperPass>();
@@ -116,12 +119,25 @@ FunctionPass *llvm::createGenXExtractVectorizerPass() {
   return new GenXExtractVectorizer();
 }
 
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses GenXExtractVectorizerPass::run(Function &F,
+                                                 FunctionAnalysisManager &AM) {
+  GenXExtractVectorizer Impl(&AM.getResult<DominatorTreeAnalysis>(F),
+                             &AM.getResult<PostDominatorTreeAnalysis>(F));
+  return vc::getPreservedAnalyses(Impl.runOnFunction(F), /*PreservesCFG=*/true);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
+
 /***********************************************************************
  * runOnFunction : run the extract vectorizer for this Function
  */
 bool GenXExtractVectorizer::runOnFunction(Function &F) {
-  DT = &getAnalysis<DominatorTreeWrapperPass>().getDomTree();
-  PDT = &getAnalysis<PostDominatorTreeWrapperPass>().getPostDomTree();
+  // Without a resolver the dependencies were injected by the new pass manager.
+  if (getResolver()) {
+    DT = &getAnalysis<DominatorTreeWrapperPass>().getDomTree();
+    PDT = &getAnalysis<PostDominatorTreeWrapperPass>().getPostDomTree();
+  }
+  Modified = false;
   // Scan the code looking for vector values that have an extract (a rdregion
   // of one element) applied.
   for (auto fi = F.begin(), fe = F.end(); fi != fe; ++fi) {

@@ -8,6 +8,8 @@
 
 ; RUN: %opt %use_old_pass_manager% -GenXLowering -march=genx64 -mcpu=XeHPC \
 ; RUN: -mtriple=spir64-unknown-unknown  -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXLowering -march=genx64 -mcpu=XeHPC \
+; RUN: -mtriple=spir64-unknown-unknown  -S < %s | FileCheck %s
 
 declare void @llvm.genx.oword.st.v2i64(i32, i32, <2 x i64>)
 declare void @llvm.genx.oword.st.v16i64(i32, i32, <16 x i64>)

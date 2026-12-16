@@ -7,6 +7,7 @@
 ;============================ end_copyright_notice =============================
 
 ; RUN: %opt %use_old_pass_manager% -GenXPostLegalization -march=genx64 -mcpu=Xe2 -mtriple=spir64 -S < %s | FileCheck %s --check-prefixes=CHECK%if llvm_18_or_greater %{,NEW%} %else %{,OLD%}
+; RUN: %opt_new_pm_opaque -passes=GenXPostLegalization -march=genx64 -mcpu=Xe2 -mtriple=spir64 -S < %s | FileCheck %s --check-prefixes=CHECK%if llvm_18_or_greater %{,NEW%} %else %{,OLD%}
 
 ;; Test that constant materilization works as expected in case of consolidated constants
 

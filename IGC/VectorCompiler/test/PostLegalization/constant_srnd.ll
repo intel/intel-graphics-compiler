@@ -7,6 +7,7 @@
 ;============================ end_copyright_notice =============================
 
 ; RUN: %opt %use_old_pass_manager% -GenXPostLegalization -march=genx64 -mcpu=Xe3P -mtriple=spir64 -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXPostLegalization -march=genx64 -mcpu=Xe3P -mtriple=spir64 -S < %s | FileCheck %s
 
 declare <16 x i8> @llvm.vc.internal.stochastic.round.to.bf8.v16i8.v16f16.v16i8(<16 x half>, <16 x i8>)
 declare <16 x i8> @llvm.vc.internal.stochastic.round.to.bf8.v16i8.v16bf16.v16i8(<16 x bfloat>, <16 x i8>)

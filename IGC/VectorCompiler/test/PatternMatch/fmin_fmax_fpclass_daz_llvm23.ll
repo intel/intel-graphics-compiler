@@ -8,6 +8,7 @@
 
 ; REQUIRES: llvm_23_or_greater
 ; RUN: %opt %use_old_pass_manager% -GenXPatternMatch -march=genx64 -mcpu=XeHPC -mtriple=spir64-unknown-unknown -S < %s | FileCheck %s
+; RUN: %opt_new_pm_opaque -passes=GenXPatternMatch -march=genx64 -mcpu=XeHPC -mtriple=spir64-unknown-unknown -S < %s | FileCheck %s
 
 ; A negative denormal %x is treated as -0.0.
 ; CHECK-LABEL: @max_nofpclass_daz

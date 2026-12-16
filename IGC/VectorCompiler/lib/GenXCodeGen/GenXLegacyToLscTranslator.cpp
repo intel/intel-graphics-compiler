@@ -10,6 +10,7 @@ SPDX-License-Identifier: MIT
 #include "GenXRegionUtils.h"
 #include "GenXSubtarget.h"
 #include "GenXTargetMachine.h"
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 #include "GenXUtil.h"
 
 #include "vc/InternalIntrinsics/InternalIntrinsics.h"
@@ -35,7 +36,8 @@ class GenXLegacyToLscTranslator
       public InstVisitor<GenXLegacyToLscTranslator> {
 public:
   static char ID;
-  explicit GenXLegacyToLscTranslator() : FunctionPass(ID) {}
+  explicit GenXLegacyToLscTranslator(const GenXSubtarget *ST = nullptr)
+      : FunctionPass(ID), ST(ST) {}
 
   StringRef getPassName() const override;
   void getAnalysisUsage(AnalysisUsage &AU) const override;
@@ -115,6 +117,15 @@ FunctionPass *llvm::createGenXLegacyToLscTranslatorPass() {
   return new GenXLegacyToLscTranslator;
 }
 
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses
+GenXLegacyToLscTranslatorPass::run(Function &F, FunctionAnalysisManager &) {
+  GenXLegacyToLscTranslator Impl(
+      &static_cast<const GenXTargetMachine *>(TM)->getGenXSubtarget());
+  return vc::getPreservedAnalyses(Impl.runOnFunction(F), /*PreservesCFG=*/true);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
+
 StringRef GenXLegacyToLscTranslator::getPassName() const {
   return "GenX legacy-to-lsc intrinsics translator";
 }
@@ -126,9 +137,10 @@ void GenXLegacyToLscTranslator::getAnalysisUsage(AnalysisUsage &AU) const {
 }
 
 bool GenXLegacyToLscTranslator::runOnFunction(Function &F) {
-  ST = &getAnalysis<TargetPassConfig>()
-            .getTM<GenXTargetMachine>()
-            .getGenXSubtarget();
+  if (!ST)
+    ST = &getAnalysis<TargetPassConfig>()
+              .getTM<GenXTargetMachine>()
+              .getGenXSubtarget();
   IGC_ASSERT(ST);
 
   if (!ST->translateLegacyMessages())

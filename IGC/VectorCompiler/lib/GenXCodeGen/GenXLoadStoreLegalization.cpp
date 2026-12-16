@@ -43,6 +43,7 @@ SPDX-License-Identifier: MIT
 #include "GenXRegionUtils.h"
 #include "GenXSubtarget.h"
 #include "GenXTargetMachine.h"
+#include "vc/GenXCodeGen/GenXCodeGenNewPM.h"
 
 #include "vc/InternalIntrinsics/InternalIntrinsics.h"
 #include "vc/Support/GenXDiagnostic.h"
@@ -66,7 +67,8 @@ class GenXLoadStoreLegalization
       public InstVisitor<GenXLoadStoreLegalization> {
 public:
   static char ID;
-  explicit GenXLoadStoreLegalization() : FunctionPass(ID) {}
+  explicit GenXLoadStoreLegalization(const GenXSubtarget *ST = nullptr)
+      : FunctionPass(ID), ST(ST) {}
   StringRef getPassName() const override;
   void getAnalysisUsage(AnalysisUsage &AU) const override;
   bool runOnFunction(Function &F) override;
@@ -113,6 +115,15 @@ FunctionPass *llvm::createGenXLoadStoreLegalizationPass() {
   return new GenXLoadStoreLegalization;
 }
 
+#if LLVM_VERSION_MAJOR >= 16
+PreservedAnalyses
+GenXLoadStoreLegalizationPass::run(Function &F, FunctionAnalysisManager &) {
+  GenXLoadStoreLegalization Impl(
+      &static_cast<const GenXTargetMachine *>(TM)->getGenXSubtarget());
+  return vc::getPreservedAnalyses(Impl.runOnFunction(F), /*PreservesCFG=*/true);
+}
+#endif // LLVM_VERSION_MAJOR >= 16
+
 StringRef GenXLoadStoreLegalization::getPassName() const {
   return "GenX load store legalization";
 }
@@ -124,9 +135,10 @@ void GenXLoadStoreLegalization::getAnalysisUsage(AnalysisUsage &AU) const {
 }
 
 bool GenXLoadStoreLegalization::runOnFunction(Function &F) {
-  ST = &getAnalysis<TargetPassConfig>()
-            .getTM<GenXTargetMachine>()
-            .getGenXSubtarget();
+  if (!ST)
+    ST = &getAnalysis<TargetPassConfig>()
+              .getTM<GenXTargetMachine>()
+              .getGenXSubtarget();
   IGC_ASSERT(ST);
 
   visit(F);

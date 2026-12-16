@@ -9,6 +9,9 @@
 ; RUN: %opt %use_old_pass_manager% -GenXBuiltinFunctions -march=genx64 -mtriple=spir64-unknown-unknown \
 ; RUN: -mcpu=XeHPG -S < %s 2>&1 | FileCheck %s \
 ; RUN: --implicit-check-not=WARNING --implicit-check-not=@__vc_builtin_atomic_
+; RUN: %opt_new_pm_opaque -passes=GenXBuiltinFunctions -march=genx64 -mtriple=spir64-unknown-unknown \
+; RUN: -mcpu=XeHPG -S < %s 2>&1 | FileCheck %s \
+; RUN: --implicit-check-not=WARNING --implicit-check-not=@__vc_builtin_atomic_
 
 ; CHECK: @test_ugm_fadd_kernel
 ; CHECK: = tail call <16 x double> @llvm.vc.internal.lsc.atomic.ugm.v16f64.v16i1.v2i8.v16i64
