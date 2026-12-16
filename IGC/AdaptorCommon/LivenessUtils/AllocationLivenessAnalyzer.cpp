@@ -314,11 +314,11 @@ AllocationLivenessAnalyzer::LivenessData::LivenessData(Instruction *allocationIn
 
   // fill out the lifetime start/ends instruction
   if (lifetimeStartBBIt != bbOutSet.end()) {
-    for (auto &I : **lifetimeStartBBIt) {
-      lifetimeStart = LivenessInstruction(&I, bbToIndexMap);
-      if (usersOfAllocation.contains(&I))
-        break;
-    }
+    // Lifetime starts at the first user in the block, or at its last instruction if there is none.
+    auto *startBB = *lifetimeStartBBIt;
+    auto userIt = llvm::find_if(*startBB, [&](auto &I) { return usersOfAllocation.contains(&I); });
+    const Instruction *startI = userIt != startBB->end() ? &*userIt : &startBB->back();
+    lifetimeStart = LivenessInstruction(startI, bbToIndexMap);
   }
 
   // if bbIn is empty, the entire lifetime is contained within userDominatorBlock
