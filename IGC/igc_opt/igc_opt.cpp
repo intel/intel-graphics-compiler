@@ -87,7 +87,6 @@ See LICENSE.TXT for details.
 #include "llvmWrapper/Support/SystemUtils.h"
 #include "llvmWrapper/Transforms/Utils/Cloning.h"
 #include "llvmWrapper/ADT/STLExtras.h"
-#include "llvmWrapper/Transforms/IPO/LegacyPassManagerBuilder.h"
 #include "llvmWrapper/Transforms/IPO/InlineSimple.h"
 
 #include <algorithm>
