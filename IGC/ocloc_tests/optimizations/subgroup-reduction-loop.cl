@@ -12,7 +12,7 @@ SPDX-License-Identifier: MIT
 
 // REQUIRES: regkeys, bmg-supported
 
-// RUN: ocloc compile -file %s -device bmg -options "-igc_opts 'PrintToConsole=1, PrintAfter=EmitPass'" 2>&1 | FileCheck %s
+// RUN: ocloc compile -file %s -device bmg -options "-cl-fast-relaxed-math -igc_opts 'PrintToConsole=1, PrintAfter=EmitPass'" 2>&1 | FileCheck %s
 
 // CHECK: define spir_kernel void @test
 // CHECK-NOT: WaveShuffleIndex

@@ -447,7 +447,7 @@ ReductionType SubGroupReductionPattern::getReductionType(ShufflePattern &Pattern
   // WaveAll - Full reduction, all work items mixed. Xor mask has all relevant bits set.
   //
   // Example for SIMD8:
-  //   XorMask = 111 => xors 1, 2, 4 (order doesn't matter)
+  //   XorMask = 111 => xors 1, 2, 4 (only match operations that allow reordering)
   if (XorMask == (SubGroupSize - 1))
     return ReductionType::WaveAll();
 
@@ -574,9 +574,9 @@ WaveOps SubGroupReductionPattern::getWaveOp(Instruction *Op) {
   case Instruction::And:
     return WaveOps::AND;
   case Instruction::FAdd:
-    return WaveOps::FSUM;
+    return Op->hasAllowReassoc() ? WaveOps::FSUM : WaveOps::UNDEF;
   case Instruction::FMul:
-    return WaveOps::FPROD;
+    return Op->hasAllowReassoc() ? WaveOps::FPROD : WaveOps::UNDEF;
   default:
     return WaveOps::UNDEF;
   }

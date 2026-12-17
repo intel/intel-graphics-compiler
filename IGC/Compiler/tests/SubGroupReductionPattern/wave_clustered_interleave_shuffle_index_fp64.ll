@@ -29,15 +29,15 @@ entry:
   %xor8 = xor i16 %simdLaneId, 8
   %zext8 = zext i16 %xor8 to i32
   %simdShuffle20 = call double @llvm.genx.GenISA.WaveShuffleIndex.f64(double %0, i32 %zext8, i32 0)
-  %1 = fadd double %0, %simdShuffle20
+  %1 = fadd reassoc double %0, %simdShuffle20
   %xor4 = xor i16 %simdLaneId, 4
   %zext4 = zext i16 %xor4 to i32
   %simdShuffle23 = call double @llvm.genx.GenISA.WaveShuffleIndex.f64(double %1, i32 %zext4, i32 0)
-  %2 = fadd double %1, %simdShuffle23
+  %2 = fadd reassoc double %1, %simdShuffle23
   %xor2 = xor i16 %simdLaneId, 2
   %zext2 = zext i16 %xor2 to i32
   %simdShuffle26 = call double @llvm.genx.GenISA.WaveShuffleIndex.f64(double %2, i32 %zext2, i32 0)
-  %3 = fadd double %2, %simdShuffle26
+  %3 = fadd reassoc double %2, %simdShuffle26
   ret double %3
 }
 
@@ -50,11 +50,11 @@ entry:
   %xor8 = xor i16 %simdLaneId, 8
   %zext8 = zext i16 %xor8 to i32
   %simdShuffle20 = call double @llvm.genx.GenISA.WaveShuffleIndex.f64(double %0, i32 %zext8, i32 0)
-  %1 = fadd double %0, %simdShuffle20
+  %1 = fadd reassoc double %0, %simdShuffle20
   %xor4 = xor i16 %simdLaneId, 4
   %zext4 = zext i16 %xor4 to i32
   %simdShuffle23 = call double @llvm.genx.GenISA.WaveShuffleIndex.f64(double %1, i32 %zext4, i32 0)
-  %2 = fadd double %1, %simdShuffle23
+  %2 = fadd reassoc double %1, %simdShuffle23
   ret double %2
 }
 
@@ -67,7 +67,7 @@ entry:
   %xor8 = xor i16 %simdLaneId, 8
   %zext8 = zext i16 %xor8 to i32
   %simdShuffle20 = call double @llvm.genx.GenISA.WaveShuffleIndex.f64(double %0, i32 %zext8, i32 0)
-  %1 = fadd double %0, %simdShuffle20
+  %1 = fadd reassoc double %0, %simdShuffle20
   ret double %1
 }
 
@@ -80,11 +80,11 @@ entry:
   %xor4 = xor i16 %simdLaneId, 4
   %zext4 = zext i16 %xor4 to i32
   %simdShuffle23 = call double @llvm.genx.GenISA.WaveShuffleIndex.f64(double %0, i32 %zext4, i32 0)
-  %1 = fadd double %0, %simdShuffle23
+  %1 = fadd reassoc double %0, %simdShuffle23
   %xor2 = xor i16 %simdLaneId, 2
   %zext2 = zext i16 %xor2 to i32
   %simdShuffle26 = call double @llvm.genx.GenISA.WaveShuffleIndex.f64(double %1, i32 %zext2, i32 0)
-  %2 = fadd double %1, %simdShuffle26
+  %2 = fadd reassoc double %1, %simdShuffle26
   ret double %2
 }
 
@@ -97,7 +97,7 @@ entry:
   %xor4 = xor i16 %simdLaneId, 4
   %zext4 = zext i16 %xor4 to i32
   %simdShuffle23 = call double @llvm.genx.GenISA.WaveShuffleIndex.f64(double %0, i32 %zext4, i32 0)
-  %1 = fadd double %0, %simdShuffle23
+  %1 = fadd reassoc double %0, %simdShuffle23
   ret double %1
 }
 
@@ -110,7 +110,7 @@ entry:
   %xor2 = xor i16 %simdLaneId, 2
   %zext2 = zext i16 %xor2 to i32
   %simdShuffle23 = call double @llvm.genx.GenISA.WaveShuffleIndex.f64(double %0, i32 %zext2, i32 0)
-  %1 = fadd double %0, %simdShuffle23
+  %1 = fadd reassoc double %0, %simdShuffle23
   ret double %1
 }
 
@@ -123,11 +123,11 @@ entry:
   %xor4 = xor i16 %simdLaneId, 4
   %zext4 = zext i16 %xor4 to i32
   %simdShuffle23 = call double @llvm.genx.GenISA.WaveShuffleIndex.f64(double %0, i32 %zext4, i32 0)
-  %1 = fadd double %0, %simdShuffle23
+  %1 = fadd reassoc double %0, %simdShuffle23
   %xor2 = xor i16 %simdLaneId, 2
   %zext2 = zext i16 %xor2 to i32
   %simdShuffle26 = call double @llvm.genx.GenISA.WaveShuffleIndex.f64(double %1, i32 %zext2, i32 0)
-  %2 = fadd double %1, %simdShuffle26
+  %2 = fadd reassoc double %1, %simdShuffle26
   ret double %2
 }
 
@@ -140,7 +140,7 @@ entry:
   %xor4 = xor i16 %simdLaneId, 4
   %zext4 = zext i16 %xor4 to i32
   %simdShuffle23 = call double @llvm.genx.GenISA.WaveShuffleIndex.f64(double %0, i32 %zext4, i32 0)
-  %1 = fadd double %0, %simdShuffle23
+  %1 = fadd reassoc double %0, %simdShuffle23
   ret double %1
 }
 
@@ -153,7 +153,7 @@ entry:
   %xor2 = xor i16 %simdLaneId, 2
   %zext2 = zext i16 %xor2 to i32
   %simdShuffle23 = call double @llvm.genx.GenISA.WaveShuffleIndex.f64(double %0, i32 %zext2, i32 0)
-  %1 = fadd double %0, %simdShuffle23
+  %1 = fadd reassoc double %0, %simdShuffle23
   ret double %1
 }
 
@@ -166,7 +166,7 @@ entry:
   %xor2 = xor i16 %simdLaneId, 2
   %zext2 = zext i16 %xor2 to i32
   %simdShuffle23 = call double @llvm.genx.GenISA.WaveShuffleIndex.f64(double %0, i32 %zext2, i32 0)
-  %1 = fadd double %0, %simdShuffle23
+  %1 = fadd reassoc double %0, %simdShuffle23
   ret double %1
 }
 
