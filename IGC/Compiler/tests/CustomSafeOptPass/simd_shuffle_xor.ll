@@ -137,3 +137,31 @@ entry:
 }
 ; CHECK-LABEL: @test_transformation_helper_lines
 ; CHECK: call i32 @llvm.genx.GenISA.WaveShuffleIndex.{{.*}}(i32 %x, i32 %xor.i, i32 1)
+
+
+; Do not change the call if and mask on simdLaneId is not constant
+define void @test_no_constant_and_lane(i32 %x, i16 %m) nounwind {
+entry:
+  %simdLaneId = call i16 @llvm.genx.GenISA.simdLaneId()
+  %and = and i16 %simdLaneId, %m
+  %xor = xor i16 %and, 1
+  %xor.i = zext i16 %xor to i32
+  %simdShuffle = call i32 @llvm.genx.GenISA.WaveShuffleIndex.i32(i32 %x, i32 %xor.i, i32 0)
+  ret void
+}
+; CHECK-LABEL: @test_no_constant_and_lane
+; CHECK: call i32 @llvm.genx.GenISA.WaveShuffleIndex.{{.*}}(i32 %x, i32 %xor.i, i32 0)
+
+
+; Do not change the call if and mask on xor is not constant
+define void @test_no_constant_and_xor(i32 %x, i16 %m) nounwind {
+entry:
+  %simdLaneId = call i16 @llvm.genx.GenISA.simdLaneId()
+  %xor = xor i16 %simdLaneId, 1
+  %and = and i16 %xor, %m
+  %and.i = zext i16 %and to i32
+  %simdShuffle = call i32 @llvm.genx.GenISA.WaveShuffleIndex.i32(i32 %x, i32 %and.i, i32 0)
+  ret void
+}
+; CHECK-LABEL: @test_no_constant_and_xor
+; CHECK: call i32 @llvm.genx.GenISA.WaveShuffleIndex.{{.*}}(i32 %x, i32 %and.i, i32 0)

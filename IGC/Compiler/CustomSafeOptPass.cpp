@@ -506,7 +506,7 @@ void CustomSafeOptPass::visitShuffleIndex(llvm::CallInst *I) {
         ConstantInt *andValueConstant = dyn_cast<ConstantInt>(VI->getOperand(1));
         // We handle "redundant values", so those which bits enable all of
         // 32 lanes, so 31, 63 (spotted in nature), 127, 255 etc.
-        if (andValueConstant && ((andValueConstant->getZExtValue() & 31) != 31)) {
+        if (!andValueConstant || ((andValueConstant->getZExtValue() & 31) != 31)) {
           return nullptr;
         }
         V = VI->getOperand(0); // Skip over and
