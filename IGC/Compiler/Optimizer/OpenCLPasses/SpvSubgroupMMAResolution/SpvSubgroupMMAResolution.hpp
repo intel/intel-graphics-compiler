@@ -21,6 +21,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/Pass.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 #include "Compiler/CodeGenContextWrapper.hpp"
 #include "Compiler/CISACodeGen/helper.h"
@@ -131,11 +132,10 @@ public:
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrapper. name() returns the legacy pass argument so that
 // PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
-class SpvSubgroupMMAResolutionNPM : public llvm::PassInfoMixin<SpvSubgroupMMAResolutionNPM> {
+class SpvSubgroupMMAResolutionNPM : public IGCLLVM::RequiredPassInfoMixin<SpvSubgroupMMAResolutionNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-spv-subgroup-mma-resolution"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 } // namespace IGC

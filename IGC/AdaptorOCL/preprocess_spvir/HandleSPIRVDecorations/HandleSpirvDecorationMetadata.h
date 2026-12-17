@@ -14,6 +14,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 #include "llvmWrapper/IR/Module.h"
 
 #include "Compiler/MetaDataUtilsWrapper.h"
@@ -99,11 +100,10 @@ public:
 
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrapper.
-class HandleSpirvDecorationMetadataNPM : public llvm::PassInfoMixin<HandleSpirvDecorationMetadataNPM> {
+class HandleSpirvDecorationMetadataNPM : public IGCLLVM::RequiredPassInfoMixin<HandleSpirvDecorationMetadataNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-handle-spirv-decoration-metadata"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 } // namespace IGC

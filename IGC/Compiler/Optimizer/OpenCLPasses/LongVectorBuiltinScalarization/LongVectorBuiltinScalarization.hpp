@@ -12,6 +12,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/PassManager.h>
 #include <llvm/Pass.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 #include "Compiler/CodeGenContextWrapper.hpp"
 
@@ -49,11 +50,10 @@ public:
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrapper. name() returns the legacy pass argument so that
 // PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
-class LongVectorBuiltinScalarizationNPM : public llvm::PassInfoMixin<LongVectorBuiltinScalarizationNPM> {
+class LongVectorBuiltinScalarizationNPM : public IGCLLVM::RequiredPassInfoMixin<LongVectorBuiltinScalarizationNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-long-vector-builtin-scalarization"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 } // namespace IGC

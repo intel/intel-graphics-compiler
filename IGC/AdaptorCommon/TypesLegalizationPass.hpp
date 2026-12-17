@@ -12,6 +12,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/InstVisitor.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 #include <llvmWrapper/IR/IRBuilder.h>
 #include "Compiler/IGCPassSupport.h"
 
@@ -71,13 +72,12 @@ public:
 
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrapper around TypesLegalizationPass. Add it to a module pass
-// manager via createModuleToFunctionPassAdaptor(...). isRequired() so it runs on
+// manager via createModuleToFunctionPassAdaptor(...). It is required so it runs on
 // optnone functions too, matching the legacy path: the pass intentionally
 // legalizes (and cleans up) optnone functions rather than skipping them.
-class TypesLegalizationPassNPM : public llvm::PassInfoMixin<TypesLegalizationPassNPM> {
+class TypesLegalizationPassNPM : public IGCLLVM::RequiredPassInfoMixin<TypesLegalizationPassNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Function &F, llvm::FunctionAnalysisManager &AM);
   static llvm::StringRef name() { return "types-legalization-pass"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16

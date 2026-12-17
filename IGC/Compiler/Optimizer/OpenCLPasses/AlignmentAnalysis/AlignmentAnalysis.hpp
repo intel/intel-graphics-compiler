@@ -15,6 +15,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/InstVisitor.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 #include "llvmWrapper/Support/Alignment.h"
 
 namespace IGC {
@@ -114,12 +115,11 @@ public:
 // has no analysis dependencies) so that it is added directly to the module pass manager and gets the
 // same per-pass IR dump as the legacy pass. name() returns the legacy pass argument so that
 // PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
-class AlignmentAnalysisNPM : public llvm::PassInfoMixin<AlignmentAnalysisNPM> {
+class AlignmentAnalysisNPM : public IGCLLVM::RequiredPassInfoMixin<AlignmentAnalysisNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-fix-alignment"; }
   static llvm::StringRef getPassName() { return "AlignmentAnalysisPass"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 

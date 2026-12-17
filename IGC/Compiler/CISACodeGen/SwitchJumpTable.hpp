@@ -14,6 +14,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/PassManager.h>
 #include <llvm/Pass.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 #include <optional>
 
@@ -50,11 +51,11 @@ bool shouldPropagateSwitches(const CodeGenContext &Ctx);
 llvm::ModulePass *createLowerSwitchExceptJumpTableCandidatesPass(bool EstimateIfUniform = true);
 
 #if LLVM_VERSION_MAJOR >= 16
-class LowerSwitchExceptJumpTableCandidatesNPM : public llvm::PassInfoMixin<LowerSwitchExceptJumpTableCandidatesNPM> {
+class LowerSwitchExceptJumpTableCandidatesNPM
+    : public IGCLLVM::RequiredPassInfoMixin<LowerSwitchExceptJumpTableCandidatesNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-lower-switch-except-jump-table-candidates"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 

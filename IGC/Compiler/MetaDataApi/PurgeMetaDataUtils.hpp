@@ -12,6 +12,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/Pass.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 #include "Compiler/MetaDataUtilsWrapper.h"
 
 namespace IGC {
@@ -53,11 +54,10 @@ private:
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrapper. name() returns the legacy pass argument so that
 // PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
-class PurgeMetaDataUtilsNPM : public llvm::PassInfoMixin<PurgeMetaDataUtilsNPM> {
+class PurgeMetaDataUtilsNPM : public IGCLLVM::RequiredPassInfoMixin<PurgeMetaDataUtilsNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-purgeMetaDataUtils-import"; }
-  static bool isRequired() { return true; }
 
 private:
   PurgeMetaDataUtils m_impl;

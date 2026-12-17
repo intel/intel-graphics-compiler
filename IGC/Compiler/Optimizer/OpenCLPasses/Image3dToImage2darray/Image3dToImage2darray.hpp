@@ -17,6 +17,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/Instruction.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 namespace IGC {
 /// @brief Mark 3d images as 2d image arrays if possible.
@@ -78,11 +79,10 @@ private:
 // functions: the seeded MetaDataUtilsAnalysis is module-level, and IGC passes never
 // use skipFunction, so the per-function result is identical. name() returns the
 // legacy pass argument so PrintBefore/PrintAfter=<pass argument> matches.
-class Image3dToImage2darrayNPM : public llvm::PassInfoMixin<Image3dToImage2darrayNPM> {
+class Image3dToImage2darrayNPM : public IGCLLVM::RequiredPassInfoMixin<Image3dToImage2darrayNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-3d-to-2darray"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 

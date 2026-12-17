@@ -14,6 +14,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/PassRegistry.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 namespace IGC {
 
@@ -23,11 +24,10 @@ llvm::ModulePass *createKernelFunctionCloningPass();
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrapper. name() returns the legacy pass argument so that
 // PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
-class KernelFunctionCloningNPM : public llvm::PassInfoMixin<KernelFunctionCloningNPM> {
+class KernelFunctionCloningNPM : public IGCLLVM::RequiredPassInfoMixin<KernelFunctionCloningNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-kernel-function-cloning"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 

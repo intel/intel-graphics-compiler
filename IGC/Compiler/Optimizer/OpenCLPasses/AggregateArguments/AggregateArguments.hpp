@@ -16,6 +16,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/DataLayout.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 #include <llvmWrapper/IR/IRBuilder.h>
 
 namespace IGC {
@@ -63,11 +64,10 @@ public:
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrapper. name() returns the legacy pass argument so that
 // PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
-class AggregateArgumentsAnalysisNPM : public llvm::PassInfoMixin<AggregateArgumentsAnalysisNPM> {
+class AggregateArgumentsAnalysisNPM : public IGCLLVM::RequiredPassInfoMixin<AggregateArgumentsAnalysisNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-agg-arg-analysis"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 
@@ -128,11 +128,10 @@ private:
 // functions (the seeded MetaDataUtilsAnalysis is module-level; IGC passes never use
 // skipFunction). name() returns the legacy pass argument so PrintBefore/PrintAfter
 // matches under the new pass manager.
-class ResolveAggregateArgumentsNPM : public llvm::PassInfoMixin<ResolveAggregateArgumentsNPM> {
+class ResolveAggregateArgumentsNPM : public IGCLLVM::RequiredPassInfoMixin<ResolveAggregateArgumentsNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-agg-arg"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 

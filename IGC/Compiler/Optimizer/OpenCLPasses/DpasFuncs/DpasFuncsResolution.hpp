@@ -17,6 +17,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/InstVisitor.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 #include "IGC/common/Types.hpp"
 
 namespace llvm {
@@ -30,12 +31,11 @@ llvm::FunctionPass *createDpasFuncsResolutionPass();
 // New Pass Manager wrapper. Modeled as a module pass that loops over the defined functions (the
 // seeded CodeGenContextAnalysis is module-level; IGC passes never use skipFunction). name() returns
 // the legacy pass argument so PrintBefore/PrintAfter matches under the new pass manager.
-class DpasFuncsResolutionNPM : public llvm::PassInfoMixin<DpasFuncsResolutionNPM> {
+class DpasFuncsResolutionNPM : public IGCLLVM::RequiredPassInfoMixin<DpasFuncsResolutionNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-arith-funcs-translation"; }
   static llvm::StringRef getPassName() { return "ArithmeticFuncsTranslation"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 } // namespace IGC

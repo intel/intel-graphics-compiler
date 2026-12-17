@@ -15,6 +15,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/Operator.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 namespace IGC {
 /// @brief  This pass sets llvm fast math flags to relevant instructions, according
@@ -85,7 +86,7 @@ private:
 // New Pass Manager wrapper. Carries the same configuration as the legacy pass via
 // its constructors. name() returns the legacy pass argument so PrintBefore/PrintAfter
 // matches under the new pass manager.
-class SetFastMathFlagsNPM : public llvm::PassInfoMixin<SetFastMathFlagsNPM> {
+class SetFastMathFlagsNPM : public IGCLLVM::RequiredPassInfoMixin<SetFastMathFlagsNPM> {
 public:
   SetFastMathFlagsNPM() {}
   SetFastMathFlagsNPM(llvm::FastMathFlags Mask) : m_impl(Mask) {}
@@ -93,7 +94,6 @@ public:
 
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-set-fast-math-flags"; }
-  static bool isRequired() { return true; }
 
 private:
   SetFastMathFlags m_impl;

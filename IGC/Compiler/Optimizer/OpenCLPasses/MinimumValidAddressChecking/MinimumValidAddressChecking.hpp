@@ -18,6 +18,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 #include "llvmWrapper/IR/Module.h"
 
 namespace IGC {
@@ -76,13 +77,12 @@ private:
 // New Pass Manager wrapper. Carries the same configuration as the legacy pass via its
 // constructor. name() returns the legacy pass argument so PrintBefore/PrintAfter matches
 // under the new pass manager.
-class MinimumValidAddressCheckingNPM : public llvm::PassInfoMixin<MinimumValidAddressCheckingNPM> {
+class MinimumValidAddressCheckingNPM : public IGCLLVM::RequiredPassInfoMixin<MinimumValidAddressCheckingNPM> {
 public:
   MinimumValidAddressCheckingNPM(uint64_t minimumValidAddress = 0) : m_impl(minimumValidAddress) {}
 
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-minimum-valid-address-checking"; }
-  static bool isRequired() { return true; }
 
 private:
   MinimumValidAddressChecking m_impl;

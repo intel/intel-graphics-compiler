@@ -18,6 +18,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/PassManager.h>
 #include <llvm/IR/InstVisitor.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 #include "Compiler/CodeGenContextWrapper.hpp"
 #include "Compiler/CISACodeGen/helper.h"
@@ -136,11 +137,10 @@ public:
 
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrapper.
-class Subgroup2DBlockIoResolutionNPM : public llvm::PassInfoMixin<Subgroup2DBlockIoResolutionNPM> {
+class Subgroup2DBlockIoResolutionNPM : public IGCLLVM::RequiredPassInfoMixin<Subgroup2DBlockIoResolutionNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-subgroup-2dblockio-resolution"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 } // namespace IGC

@@ -18,6 +18,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/PassManager.h>
 #include <llvm/Pass.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 #define BIF_FLAG_CONTROL(BIF_FLAG_TYPE, BIF_FLAG_NAME) BIF_FLAG_CTRL_N_S(BIF_FLAG_NAME),
 
@@ -86,12 +87,11 @@ private:
 // New Pass Manager wrapper. The CodeGenContext comes from the seeded
 // CodeGenContextAnalysis. name() returns the legacy pass argument so PrintBefore/PrintAfter
 // matches under the new pass manager.
-class BIFFlagCtrlResolutionNPM : public llvm::PassInfoMixin<BIFFlagCtrlResolutionNPM> {
+class BIFFlagCtrlResolutionNPM : public IGCLLVM::RequiredPassInfoMixin<BIFFlagCtrlResolutionNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-bif-flag-control-resolution"; }
   static llvm::StringRef getPassName() { return "BIFFlagCtrlResolution"; }
-  static bool isRequired() { return true; }
 
 private:
   BIFFlagCtrlResolution m_impl;

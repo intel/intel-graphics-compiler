@@ -16,6 +16,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/InstVisitor.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 #include "IGC/common/Types.hpp"
 
 namespace IGC {
@@ -112,14 +113,13 @@ private:
 // New Pass Manager wrapper. Carries the same configuration as the legacy pass via its
 // constructors. name() returns the legacy pass argument so PrintBefore/PrintAfter
 // matches under the new pass manager.
-class NamedBarriersResolutionNPM : public llvm::PassInfoMixin<NamedBarriersResolutionNPM> {
+class NamedBarriersResolutionNPM : public IGCLLVM::RequiredPassInfoMixin<NamedBarriersResolutionNPM> {
 public:
   NamedBarriersResolutionNPM() {}
   NamedBarriersResolutionNPM(GFXCORE_FAMILY GFX_CORE) : m_impl(GFX_CORE) {}
 
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-named-barriers-resolution"; }
-  static bool isRequired() { return true; }
 
 private:
   NamedBarriersResolution m_impl;

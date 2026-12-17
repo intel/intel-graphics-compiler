@@ -20,6 +20,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/ADT/StringRef.h>
 #include <llvm/Analysis/CallGraph.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 #include <map>
 #include <set>
@@ -101,11 +102,10 @@ private:
 // New Pass Manager wrapper. The call graph comes from LLVM's standard CallGraphAnalysis
 // (registered by PassBuilder::registerModuleAnalyses in IGCNewPassManager). name() returns
 // the legacy pass argument so PrintBefore/PrintAfter matches under the new pass manager.
-class InlineLocalsResolutionNPM : public llvm::PassInfoMixin<InlineLocalsResolutionNPM> {
+class InlineLocalsResolutionNPM : public IGCLLVM::RequiredPassInfoMixin<InlineLocalsResolutionNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-resolve-inline-locals"; }
-  static bool isRequired() { return true; }
 
 private:
   InlineLocalsResolution m_impl;

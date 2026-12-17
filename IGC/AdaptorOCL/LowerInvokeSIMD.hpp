@@ -14,6 +14,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/ValueMap.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 #include <llvmWrapper/IR/IRBuilder.h>
 
 #include "Compiler/CodeGenContextWrapper.hpp"
@@ -73,11 +74,10 @@ private:
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrapper. name() returns the legacy pass argument so that
 // PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
-class LowerInvokeSIMDNPM : public llvm::PassInfoMixin<LowerInvokeSIMDNPM> {
+class LowerInvokeSIMDNPM : public IGCLLVM::RequiredPassInfoMixin<LowerInvokeSIMDNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-lower-invoke-simd"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 } // namespace IGC

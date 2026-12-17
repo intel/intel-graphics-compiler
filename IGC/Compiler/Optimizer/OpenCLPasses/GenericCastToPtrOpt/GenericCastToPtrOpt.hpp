@@ -15,6 +15,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/Analysis/CallGraph.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 using namespace llvm;
 
@@ -60,11 +61,10 @@ private:
 // the module + call graph + context). The call graph comes from LLVM's standard CallGraphAnalysis
 // (registered by PassBuilder::registerModuleAnalyses in IGCNewPassManager). name() returns the
 // legacy pass argument so PrintBefore/PrintAfter matches under the new pass manager.
-class GenericCastToPtrOptNPM : public llvm::PassInfoMixin<GenericCastToPtrOptNPM> {
+class GenericCastToPtrOptNPM : public IGCLLVM::RequiredPassInfoMixin<GenericCastToPtrOptNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-generic-cast-to-ptr-opt"; }
-  static bool isRequired() { return true; }
 
 private:
   GenericCastToPtrOpt m_impl;

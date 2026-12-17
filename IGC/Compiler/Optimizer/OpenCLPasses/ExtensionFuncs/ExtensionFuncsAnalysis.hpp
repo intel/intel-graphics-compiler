@@ -16,6 +16,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/PassManager.h>
 #include <llvm/ADT/StringRef.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 namespace IGC {
 /// @brief  ExtensionFuncsAnalysis pass used for analyzing if VME functions are used in the
@@ -90,11 +91,10 @@ public:
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrapper. name() returns the legacy pass argument so that
 // PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
-class ExtensionFuncsAnalysisNPM : public llvm::PassInfoMixin<ExtensionFuncsAnalysisNPM> {
+class ExtensionFuncsAnalysisNPM : public IGCLLVM::RequiredPassInfoMixin<ExtensionFuncsAnalysisNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-extension-funcs-analysis"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 

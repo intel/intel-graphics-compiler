@@ -12,6 +12,7 @@ SPDX-License-Identifier: MIT
 #include "common/LLVMWarningsPush.hpp"
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 using namespace llvm;
 using namespace IGC;
@@ -56,11 +57,10 @@ private:
 // New Pass Manager wrapper. Modeled as a module pass that computes the CastToGASAnalysis result
 // inline (the seeded analyses are module-level) then loops the defined functions. name() returns
 // the legacy pass argument so PrintBefore/PrintAfter matches under the new pass manager.
-class StaticGASResolutionNPM : public llvm::PassInfoMixin<StaticGASResolutionNPM> {
+class StaticGASResolutionNPM : public IGCLLVM::RequiredPassInfoMixin<StaticGASResolutionNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "static-gas-resolution"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 } // End namespace IGC

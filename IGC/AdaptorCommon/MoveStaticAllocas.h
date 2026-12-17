@@ -18,6 +18,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/InstVisitor.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 namespace IGC {
 /*
@@ -53,11 +54,10 @@ public:
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrapper. name() returns the legacy pass argument so that
 // PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
-class MoveStaticAllocasNPM : public llvm::PassInfoMixin<MoveStaticAllocasNPM> {
+class MoveStaticAllocasNPM : public IGCLLVM::RequiredPassInfoMixin<MoveStaticAllocasNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Function &F, llvm::FunctionAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-move-static-allocas"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 

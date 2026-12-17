@@ -17,6 +17,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/DataLayout.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 namespace IGC {
 /// @brief This pass allocates UAV and SRV numbers to kernel arguments.
@@ -66,11 +67,10 @@ private:
 // New Pass Manager wrapper. The ExtensionArgAnalysis result is computed inline per kernel
 // (it depends only on the function + MetaDataUtils, no analysis-manager state). name() returns
 // the legacy pass argument so PrintBefore/PrintAfter matches under the new pass manager.
-class ResourceAllocatorNPM : public llvm::PassInfoMixin<ResourceAllocatorNPM> {
+class ResourceAllocatorNPM : public IGCLLVM::RequiredPassInfoMixin<ResourceAllocatorNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-resource-allocator"; }
-  static bool isRequired() { return true; }
 
 private:
   ResourceAllocator m_impl;

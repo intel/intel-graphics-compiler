@@ -15,6 +15,7 @@ SPDX-License-Identifier: MIT
 #include "llvm/ADT/StringSwitch.h"
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 #include "llvmWrapper/IR/DerivedTypes.h"
 #include <llvmWrapper/IR/Instructions.h>
 #include <llvmWrapper/IR/IRBuilder.h>
@@ -82,10 +83,9 @@ private:
   FoldZeroInitAllocaIntoMemset m_impl;
 };
 
-class FoldZeroInitAllocaIntoMemsetNPM : public llvm::PassInfoMixin<FoldZeroInitAllocaIntoMemsetNPM> {
+class FoldZeroInitAllocaIntoMemsetNPM : public IGCLLVM::RequiredPassInfoMixin<FoldZeroInitAllocaIntoMemsetNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-fold-zeroinit-alloca-into-memset"; }
-  static bool isRequired() { return true; }
 };
 } // namespace IGC

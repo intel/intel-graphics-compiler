@@ -16,6 +16,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/InstVisitor.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 #include "IGC/common/Types.hpp"
 
 namespace IGC {
@@ -165,12 +166,11 @@ public:
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrapper. name() returns the legacy pass argument so that
 // PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
-class ManageableBarriersResolutionNPM : public llvm::PassInfoMixin<ManageableBarriersResolutionNPM> {
+class ManageableBarriersResolutionNPM : public IGCLLVM::RequiredPassInfoMixin<ManageableBarriersResolutionNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-manage-barriers-resolution"; }
   static llvm::StringRef getPassName() { return "ManageableBarriersResolution"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 

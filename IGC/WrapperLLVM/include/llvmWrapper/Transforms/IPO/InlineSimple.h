@@ -24,6 +24,7 @@ SPDX-License-Identifier: MIT
 #include "llvm/Transforms/IPO.h"
 #include "llvm/Transforms/IPO/Inliner.h"
 #include "IGC/common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 using namespace llvm;
 
@@ -81,7 +82,7 @@ Pass *createLegacyWrappedSimpleInlinerPass(const LLVMContext &C, int Threshold);
 // advisor-based algorithm). The optional TargetLibraryInfoImpl seeds the inner
 // TargetLibraryInfoWrapperPass so the inliner sees the same library configuration (the OCL pipeline
 // disables all library functions). name() returns the legacy pass argument for dump/skip matching.
-class SimpleInlinerNPMWrapper : public llvm::PassInfoMixin<SimpleInlinerNPMWrapper> {
+class SimpleInlinerNPMWrapper : public IGCLLVM::RequiredPassInfoMixin<SimpleInlinerNPMWrapper> {
   llvm::InlineParams Params;
   const llvm::TargetLibraryInfoImpl *TLII;
 
@@ -91,7 +92,6 @@ public:
 
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "inline-legacy-wrapped"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 

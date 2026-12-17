@@ -12,6 +12,7 @@ SPDX-License-Identifier: MIT
 #include "llvm/Pass.h"
 #include "llvm/IR/PassManager.h"
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 namespace IGC {
 
@@ -24,14 +25,13 @@ llvm::FunctionPass *createPromoteConstantPass();
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrappers. name() returns the legacy pass argument so that
 // PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
-class SimplifyConstantNPM : public llvm::PassInfoMixin<SimplifyConstantNPM> {
+class SimplifyConstantNPM : public IGCLLVM::RequiredPassInfoMixin<SimplifyConstantNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "SimplifyConstant"; }
-  static bool isRequired() { return true; }
 };
 
-class PromoteConstantNPM : public llvm::PassInfoMixin<PromoteConstantNPM> {
+class PromoteConstantNPM : public IGCLLVM::OptionalPassInfoMixin<PromoteConstantNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Function &F, llvm::FunctionAnalysisManager &AM);
   static llvm::StringRef name() { return "PromoteConstant"; }

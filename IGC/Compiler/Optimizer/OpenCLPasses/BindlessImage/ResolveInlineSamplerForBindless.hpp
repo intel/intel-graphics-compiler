@@ -25,6 +25,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/InstVisitor.h>
 #include <llvm/IR/PassManager.h>
 #include <common/LLVMWarningsPop.hpp>
+#include "llvmWrapper/IR/PassManager.h"
 
 namespace IGC {
 
@@ -78,11 +79,10 @@ private:
 // functions (the seeded MetaDataUtilsAnalysis is module-level; IGC passes never use
 // skipFunction). name() returns the legacy pass argument so PrintBefore/PrintAfter
 // matches under the new pass manager.
-class ResolveInlineSamplerForBindlessNPM : public llvm::PassInfoMixin<ResolveInlineSamplerForBindlessNPM> {
+class ResolveInlineSamplerForBindlessNPM : public IGCLLVM::RequiredPassInfoMixin<ResolveInlineSamplerForBindlessNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "resolve-inline-sampler-for-bindless"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 

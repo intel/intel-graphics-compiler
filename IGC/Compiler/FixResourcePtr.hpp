@@ -17,6 +17,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/InstVisitor.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 namespace IGC {
 /// @brief  This pass fixes the usage of GetBufferPtr, remove the combination of GetBufferPtr and GetElementPtr
@@ -79,11 +80,10 @@ public:
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrapper. No analysis dependencies, so a plain function pass. name()
 // returns the legacy pass argument so PrintBefore/PrintAfter matches under the new pass manager.
-class FixResourcePtrNPM : public llvm::PassInfoMixin<FixResourcePtrNPM> {
+class FixResourcePtrNPM : public IGCLLVM::RequiredPassInfoMixin<FixResourcePtrNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Function &F, llvm::FunctionAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-fix-resource-ptr"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 

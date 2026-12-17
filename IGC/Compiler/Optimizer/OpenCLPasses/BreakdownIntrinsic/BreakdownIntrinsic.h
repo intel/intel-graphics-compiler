@@ -17,6 +17,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/InstVisitor.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 namespace IGC {
 // Shared implementation. Holds the logic and is used by both the legacy and the
@@ -75,11 +76,10 @@ private:
 // functions: the seeded IGC context analyses are module-level, and IGC passes never
 // use skipFunction, so the per-function result is identical. name() returns the
 // legacy pass argument so PrintBefore/PrintAfter=<pass argument> matches.
-class BreakdownIntrinsicPassNPM : public llvm::PassInfoMixin<BreakdownIntrinsicPassNPM> {
+class BreakdownIntrinsicPassNPM : public IGCLLVM::RequiredPassInfoMixin<BreakdownIntrinsicPassNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "breakdown-intrinsics"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 

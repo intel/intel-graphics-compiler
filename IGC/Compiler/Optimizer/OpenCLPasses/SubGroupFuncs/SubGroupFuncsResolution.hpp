@@ -16,6 +16,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/InstVisitor.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 #include "IGC/common/Types.hpp"
 
 namespace IGC {
@@ -275,11 +276,10 @@ private:
 // functions (the seeded context analyses are module-level; IGC passes never use
 // skipFunction). name() returns the legacy pass argument so PrintBefore/PrintAfter
 // matches under the new pass manager.
-class SubGroupFuncsResolutionNPM : public llvm::PassInfoMixin<SubGroupFuncsResolutionNPM> {
+class SubGroupFuncsResolutionNPM : public IGCLLVM::RequiredPassInfoMixin<SubGroupFuncsResolutionNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-sub-group-func-resolution"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 

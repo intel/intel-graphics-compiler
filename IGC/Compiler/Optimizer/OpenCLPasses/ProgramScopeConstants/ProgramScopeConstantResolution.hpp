@@ -14,6 +14,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/Pass.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 namespace IGC {
 /// @brief  This pass resolves references to inline constants
@@ -65,13 +66,12 @@ private:
 // New Pass Manager wrapper. Carries the same configuration as the legacy pass via its
 // constructor. name() returns the legacy pass argument so PrintBefore/PrintAfter matches
 // under the new pass manager.
-class ProgramScopeConstantResolutionNPM : public llvm::PassInfoMixin<ProgramScopeConstantResolutionNPM> {
+class ProgramScopeConstantResolutionNPM : public IGCLLVM::RequiredPassInfoMixin<ProgramScopeConstantResolutionNPM> {
 public:
   ProgramScopeConstantResolutionNPM(bool RunCautiously = false) : m_impl(RunCautiously) {}
 
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-programscope-constant-resolve"; }
-  static bool isRequired() { return true; }
 
 private:
   ProgramScopeConstantResolution m_impl;

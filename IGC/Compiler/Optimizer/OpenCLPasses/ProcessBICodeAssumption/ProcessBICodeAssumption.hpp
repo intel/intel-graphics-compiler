@@ -12,6 +12,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/Pass.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 namespace IGC {
 llvm::FunctionPass *createProcessBICodeAssumptionPass();
@@ -19,11 +20,10 @@ llvm::FunctionPass *createProcessBICodeAssumptionPass();
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrapper. name() returns the legacy pass argument so that
 // PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
-class ProcessBICodeAssumptionNPM : public llvm::PassInfoMixin<ProcessBICodeAssumptionNPM> {
+class ProcessBICodeAssumptionNPM : public IGCLLVM::RequiredPassInfoMixin<ProcessBICodeAssumptionNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Function &F, llvm::FunctionAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-process-bi-code-assumption"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 } // namespace IGC

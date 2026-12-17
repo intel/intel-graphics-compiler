@@ -13,6 +13,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 #include "llvmWrapper/IR/DerivedTypes.h"
 
 #include <string>
@@ -132,11 +133,10 @@ public:
 
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrapper.
-class PromoteSubByteNPM : public llvm::PassInfoMixin<PromoteSubByteNPM> {
+class PromoteSubByteNPM : public IGCLLVM::RequiredPassInfoMixin<PromoteSubByteNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-promote-sub-byte"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 } // namespace IGC

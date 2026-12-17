@@ -12,6 +12,7 @@ SPDX-License-Identifier: MIT
 #include "llvm/Pass.h"
 #include "llvm/IR/PassManager.h"
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 namespace IGC {
 llvm::FunctionPass *CreateFoldKnownWorkGroupSizes();
@@ -21,11 +22,10 @@ void initializeFoldKnownWorkGroupSizesLPMPass(llvm::PassRegistry &);
 // New Pass Manager wrapper. Modeled as a module pass that loops over the defined functions
 // (the seeded CodeGenContextAnalysis is module-level; IGC passes never use skipFunction). name()
 // returns the legacy pass argument so PrintBefore/PrintAfter matches under the new pass manager.
-class FoldKnownWorkGroupSizesNPM : public llvm::PassInfoMixin<FoldKnownWorkGroupSizesNPM> {
+class FoldKnownWorkGroupSizesNPM : public IGCLLVM::RequiredPassInfoMixin<FoldKnownWorkGroupSizesNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-fold-workgroup-sizes"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 } // namespace IGC

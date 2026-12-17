@@ -15,6 +15,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/Pass.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 namespace IGC {
 /// @brief  This inserts calls to stack overflow detection builtins.
@@ -79,14 +80,13 @@ private:
 // New Pass Manager wrapper. Carries the same configuration as the legacy pass via its
 // constructors. name() returns the legacy pass argument so PrintBefore/PrintAfter
 // matches under the new pass manager.
-class StackOverflowDetectionPassNPM : public llvm::PassInfoMixin<StackOverflowDetectionPassNPM> {
+class StackOverflowDetectionPassNPM : public IGCLLVM::RequiredPassInfoMixin<StackOverflowDetectionPassNPM> {
 public:
   StackOverflowDetectionPassNPM() {}
   StackOverflowDetectionPassNPM(StackOverflowDetectionPass::Mode mode_) : m_impl(mode_) {}
 
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-stackoverflow-detection"; }
-  static bool isRequired() { return true; }
 
 private:
   StackOverflowDetectionPass m_impl;

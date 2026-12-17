@@ -17,6 +17,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/PassManager.h>
 #include <llvm/ADT/StringRef.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 namespace IGC {
 /// @brief  WIFuncsAnalysis pass used for analyzing which OpenCL WI (work item) functions
@@ -140,11 +141,10 @@ public:
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrapper. name() returns the legacy pass argument so that
 // PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
-class WIFuncsAnalysisNPM : public llvm::PassInfoMixin<WIFuncsAnalysisNPM> {
+class WIFuncsAnalysisNPM : public IGCLLVM::RequiredPassInfoMixin<WIFuncsAnalysisNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-wi-func-analysis"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 

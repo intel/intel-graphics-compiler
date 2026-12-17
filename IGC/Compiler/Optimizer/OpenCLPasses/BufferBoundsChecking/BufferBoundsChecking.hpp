@@ -18,6 +18,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 #include <memory>
 #include "llvmWrapper/IR/Module.h"
 
@@ -114,11 +115,10 @@ private:
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrapper. name() returns the legacy pass argument so that
 // PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
-class BufferBoundsCheckingNPM : public llvm::PassInfoMixin<BufferBoundsCheckingNPM> {
+class BufferBoundsCheckingNPM : public IGCLLVM::RequiredPassInfoMixin<BufferBoundsCheckingNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-buffer-bounds-checking"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 } // namespace IGC

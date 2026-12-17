@@ -28,6 +28,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/PassManager.h>
 #include <llvm/ADT/DenseSet.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 #include <set>
 #include <utility>
 
@@ -301,7 +302,7 @@ private:
 // seeded CodeGenContextAnalysis is module-level; the DominatorTree is pulled per function from the
 // function analysis manager) and runs doFinalization once at the end. name() returns the legacy
 // pass argument so PrintBefore/PrintAfter matches under the new pass manager.
-class ScalarizeFunctionNPM : public llvm::PassInfoMixin<ScalarizeFunctionNPM> {
+class ScalarizeFunctionNPM : public IGCLLVM::RequiredPassInfoMixin<ScalarizeFunctionNPM> {
   // The ScalarizeFunction engine is non-copyable/non-movable (owns allocation buffers), so the
   // wrapper stores only the configuration and constructs the engine inside run().
   SelectiveScalarizer m_mode;
@@ -311,7 +312,6 @@ public:
 
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-scalarize"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 

@@ -20,6 +20,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/Analysis/CallGraphSCCPass.h>
 #include <llvm/ADT/SCCIterator.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 #include <vector>
 
@@ -98,11 +99,10 @@ private:
 // New Pass Manager wrapper. Modeled as a module pass that walks the call-graph SCCs itself (the
 // call graph comes from LLVM's standard CallGraphAnalysis, registered by registerModuleAnalyses).
 // name() returns the legacy pass argument so PrintBefore/PrintAfter matches under the new PM.
-class PoisonFP64KernelsNPM : public llvm::PassInfoMixin<PoisonFP64KernelsNPM> {
+class PoisonFP64KernelsNPM : public IGCLLVM::RequiredPassInfoMixin<PoisonFP64KernelsNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-poison-fp64-kernels"; }
-  static bool isRequired() { return true; }
 
 private:
   PoisonFP64Kernels m_impl;

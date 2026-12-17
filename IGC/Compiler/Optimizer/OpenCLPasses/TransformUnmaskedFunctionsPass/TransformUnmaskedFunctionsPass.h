@@ -16,6 +16,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/InstVisitor.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 namespace IGC {
 // Checks if function can be unmased and transforms the attributes of
@@ -64,11 +65,10 @@ private:
 // New Pass Manager wrapper. Modeled as a module pass that loops over the defined functions
 // (the seeded CodeGenContextAnalysis is module-level; IGC passes never use skipFunction). name()
 // returns the legacy pass argument so PrintBefore/PrintAfter matches under the new pass manager.
-class TransformUnmaskedFunctionsPassNPM : public llvm::PassInfoMixin<TransformUnmaskedFunctionsPassNPM> {
+class TransformUnmaskedFunctionsPassNPM : public IGCLLVM::RequiredPassInfoMixin<TransformUnmaskedFunctionsPassNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "transform-unmasked"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 

@@ -12,6 +12,7 @@ SPDX-License-Identifier: MIT
 #include "llvm/Analysis/CallGraph.h"
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 using namespace IGC;
 
@@ -76,11 +77,10 @@ private:
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrapper. name() returns the legacy pass argument so that
 // PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
-class GASRetValuePropagatorNPM : public llvm::PassInfoMixin<GASRetValuePropagatorNPM> {
+class GASRetValuePropagatorNPM : public IGCLLVM::RequiredPassInfoMixin<GASRetValuePropagatorNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-gas-ret-value-propagator"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 } // End namespace IGC

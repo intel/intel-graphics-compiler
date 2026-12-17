@@ -13,6 +13,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/Analysis/LoopInfo.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 #define DEBUG_TYPE "gas-resolver"
 
@@ -87,11 +88,10 @@ private:
 // and, per defined function, the LoopInfo + AAManager results from the function analysis manager
 // (the IGCNewPassManager registers the default AA pipeline). name() returns the legacy pass
 // argument so PrintBefore/PrintAfter matches under the new pass manager.
-class GASResolvingNPM : public llvm::PassInfoMixin<GASResolvingNPM> {
+class GASResolvingNPM : public IGCLLVM::RequiredPassInfoMixin<GASResolvingNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-gas-resolve"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 } // End namespace IGC

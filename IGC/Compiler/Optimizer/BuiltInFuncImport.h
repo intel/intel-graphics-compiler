@@ -15,6 +15,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/Pass.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 #include "AdaptorOCL/CLElfLib/ElfReader.h"
 
@@ -98,12 +99,11 @@ private:
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrapper. name() returns the legacy pass argument so that
 // PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
-class BIImportNPM : public llvm::PassInfoMixin<BIImportNPM> {
+class BIImportNPM : public IGCLLVM::RequiredPassInfoMixin<BIImportNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-builtin-import"; }
   static llvm::StringRef getPassName() { return "BIImport"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 
@@ -177,11 +177,10 @@ private:
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrapper. name() returns the legacy pass argument so that
 // PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
-class PreBIImportAnalysisNPM : public llvm::PassInfoMixin<PreBIImportAnalysisNPM> {
+class PreBIImportAnalysisNPM : public IGCLLVM::RequiredPassInfoMixin<PreBIImportAnalysisNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-Pre-BIImport-Analysis"; }
-  static bool isRequired() { return true; }
 
 private:
   PreBIImportAnalysis m_impl;

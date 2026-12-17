@@ -13,6 +13,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/Pass.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 #include "Compiler/CISACodeGen/ShaderCodeGen.hpp"
 
@@ -23,11 +24,10 @@ void initializeAddrSpaceCastFixingLPMPass(llvm::PassRegistry &);
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrapper. A plain function pass (no analysis deps). name() returns the legacy
 // pass argument so PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
-class AddrSpaceCastFixingNPM : public llvm::PassInfoMixin<AddrSpaceCastFixingNPM> {
+class AddrSpaceCastFixingNPM : public IGCLLVM::RequiredPassInfoMixin<AddrSpaceCastFixingNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Function &F, llvm::FunctionAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-addrspacecast-fix"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 } // End namespace IGC

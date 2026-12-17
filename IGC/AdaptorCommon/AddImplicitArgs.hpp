@@ -17,6 +17,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/Analysis/CallGraph.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 #include <set>
 #include <map>
@@ -121,11 +122,10 @@ private:
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrapper. name() returns the legacy pass argument so that
 // PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
-class AddImplicitArgsNPM : public llvm::PassInfoMixin<AddImplicitArgsNPM> {
+class AddImplicitArgsNPM : public IGCLLVM::RequiredPassInfoMixin<AddImplicitArgsNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-add-implicit-args"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 
@@ -193,11 +193,10 @@ private:
 // New Pass Manager wrapper. The call graph comes from LLVM's standard CallGraphAnalysis
 // (registered by PassBuilder::registerModuleAnalyses in IGCNewPassManager). name() returns
 // the legacy pass argument so PrintBefore/PrintAfter matches under the new pass manager.
-class BuiltinCallGraphAnalysisNPM : public llvm::PassInfoMixin<BuiltinCallGraphAnalysisNPM> {
+class BuiltinCallGraphAnalysisNPM : public IGCLLVM::RequiredPassInfoMixin<BuiltinCallGraphAnalysisNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-callgraphscc-analysis"; }
-  static bool isRequired() { return true; }
 };
 #endif // LLVM_VERSION_MAJOR >= 16
 

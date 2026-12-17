@@ -18,6 +18,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/PassManager.h>
 #include <llvm/Analysis/AssumptionCache.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 namespace IGC {
 // forward decl
@@ -92,11 +93,10 @@ private:
 #if LLVM_VERSION_MAJOR >= 16
 // New Pass Manager wrapper. name() returns the legacy pass argument so that
 // PrintBefore/PrintAfter=<pass argument> matches under the new pass manager.
-class CodeAssumptionNPM : public llvm::PassInfoMixin<CodeAssumptionNPM> {
+class CodeAssumptionNPM : public IGCLLVM::RequiredPassInfoMixin<CodeAssumptionNPM> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-codeassumption"; }
-  static bool isRequired() { return true; }
 
 private:
   CodeAssumption m_impl;

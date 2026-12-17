@@ -15,6 +15,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/InstVisitor.h>
 #include <llvm/IR/PassManager.h>
 #include "common/LLVMWarningsPop.hpp"
+#include "llvmWrapper/IR/PassManager.h"
 
 namespace IGC {
 /// @brief  if the proper compiler option is present, makes sure usages of single precision floating point
@@ -91,14 +92,13 @@ private:
 // New Pass Manager wrapper. Carries the same configuration as the legacy pass via
 // its constructors. name() returns the legacy pass argument so PrintBefore/PrintAfter
 // matches under the new pass manager.
-class CorrectlyRoundedDivSqrtNPM : public llvm::PassInfoMixin<CorrectlyRoundedDivSqrtNPM> {
+class CorrectlyRoundedDivSqrtNPM : public IGCLLVM::RequiredPassInfoMixin<CorrectlyRoundedDivSqrtNPM> {
 public:
   CorrectlyRoundedDivSqrtNPM() {}
   CorrectlyRoundedDivSqrtNPM(bool forceCR, bool HasHalf) : m_impl(forceCR, HasHalf) {}
 
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &AM);
   static llvm::StringRef name() { return "igc-correctly-rounded-div-sqrt"; }
-  static bool isRequired() { return true; }
 
 private:
   CorrectlyRoundedDivSqrt m_impl;
