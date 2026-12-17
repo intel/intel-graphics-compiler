@@ -5938,6 +5938,15 @@ VISAKernel *CEncoder::shaderOverrideVISASecondPassOrInlineAsm(bool visaAsmOverri
 void CEncoder::Compile(bool hasSymbolTable, GenXFunctionGroupAnalysis *&pFGA) {
   IGC_ASSERT(nullptr != m_program);
   CodeGenContext *const context = m_program->GetContext();
+
+  // Once an error has been reported (e.g. kernel inputs that exceed the
+  // register file), the emitted vISA need not be valid and the build fails
+  // anyway. Compiling it can trip assertions in vISA instead.
+  if (context->HasError()) {
+    COMPILER_TIME_END(context, TIME_CG_vISACompile);
+    return;
+  }
+
   SProgramOutput *const pOutput = m_program->ProgramOutput();
   const std::vector<const char *> *additionalVISAAsmToLink = nullptr;
   bool emitVisaOnly = false;
