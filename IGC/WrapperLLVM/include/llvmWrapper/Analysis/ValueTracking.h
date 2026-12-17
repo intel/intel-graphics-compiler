@@ -65,6 +65,14 @@ inline llvm::ConstantRange computeConstantRange(const llvm::Value *V, bool ForSi
   return llvm::computeConstantRange(V, ForSigned, UseInstrInfo, AC, CtxI, DT, Depth);
 #endif
 }
+
+inline unsigned computeNumSignBits(const llvm::Value *V, const llvm::DataLayout &DL) {
+#if LLVM_VERSION_MAJOR >= 24
+  return llvm::computeNumSignBits(V, llvm::SimplifyQuery(DL));
+#else
+  return llvm::ComputeNumSignBits(V, DL);
+#endif
+}
 } // namespace IGCLLVM
 
 #endif
