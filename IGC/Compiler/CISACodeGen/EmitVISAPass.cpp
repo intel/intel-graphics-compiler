@@ -14871,14 +14871,11 @@ void EmitPass::emitReductionClusteredInPlace(e_opcode op, VISA_Type type, uint c
   // Example, i64 SIMD32, layer 1:
   //   add (M1_NM, 8) A(0,0)<2> A(0,1)<2;1,0> A(0,0)<2;1,0>
   //   add (M5_NM, 8) A(2,0)<2> A(2,1)<2;1,0> A(2,0)<2;1,0>
-  // Steps that write src use NoMask. The last step writes dst with the execution mask.
   auto emitParts = [&](CVariable *d, uint execLanes, uint dstStride, uint src0SubReg, const uint(&src0Region)[3],
                        uint src1SubReg, const uint(&src1Region)[3]) {
     for (uint i = 0; i < instsPerStep; ++i) {
       m_encoder->SetSimdSize(lanesToSIMDMode(execLanes / instsPerStep));
-      if (d != dst) {
-        m_encoder->SetNoMask();
-      }
+      m_encoder->SetNoMask();
       m_encoder->SetMask(i == 1 ? EMASK_H2 : EMASK_H1);
       m_encoder->SetSrcRegion(0, src0Region[0], src0Region[1], src0Region[2]);
       m_encoder->SetSrcSubVar(0, i * 2);
