@@ -10,6 +10,7 @@ SPDX-License-Identifier: MIT
 #include "Compiler/IGCPassSupport.h"
 #include "Compiler/MetaDataApi/IGCMetaDataHelper.h"
 #include "Compiler/Optimizer/BuiltInFuncImport.h"
+#include "Compiler/PointersSettings.h"
 #include "llvmWrapper/IR/DerivedTypes.h"
 #include "llvmWrapper/IR/Type.h"
 #include "Probe/Assertion.h"
@@ -584,8 +585,62 @@ void BIImport::addOCLObjectCastFunctionDefinitions(llvm::Module &M) {
   }
 }
 
+static bool isLegacySampledImageRead(const Function &func) {
+  if (!func.isDeclaration() || func.use_empty() || func.arg_size() < 3 || !func.getArg(1)->getType()->isIntegerTy(32))
+    return false;
+
+  // The mangling distinguishes a sampler from an ordinary integer coordinate or sample index.
+  StringRef name = func.getName();
+  return name.contains("11ocl_sampler") &&
+         (IGCLLVM::starts_with(name, "_Z11read_imagef") || IGCLLVM::starts_with(name, "_Z11read_imagei") ||
+          IGCLLVM::starts_with(name, "_Z11read_imageh") || IGCLLVM::starts_with(name, "_Z12read_imageui"));
+}
+
+// Legacy SPIR can pass sampler flags as i32. With opaque pointers the linker can
+// resolve the builtin name without reconciling the call's i32 with its sampler
+// pointer. Translate literals before linking so the BiF selects the binding mode.
+static void upgradeLegacyImageReadSamplers(Module &module) {
+  if (!AreOpaquePointersEnabled(module.getContext()))
+    return;
+
+  for (Function &imageRead : llvm::make_early_inc_range(module)) {
+    if (!isLegacySampledImageRead(imageRead))
+      continue;
+
+    // Changing the declaration requires updating every use. A dynamic sampler
+    // may already be a handle and must not be interpreted as literal flags.
+    auto isInlineSamplerCall = [&imageRead](User *user) {
+      auto *call = dyn_cast<CallInst>(user);
+      return call && call->getCalledFunction() == &imageRead && isa<ConstantInt>(call->getArgOperand(1));
+    };
+    if (!llvm::all_of(imageRead.users(), isInlineSamplerCall))
+      continue;
+
+    auto *oldTy = imageRead.getFunctionType();
+    auto *samplerTy = PointerType::get(module.getContext(), ADDRESS_SPACE_CONSTANT);
+    SmallVector<Type *, 4> params(oldTy->param_begin(), oldTy->param_end());
+    params[1] = samplerTy;
+    auto *newTy = FunctionType::get(oldTy->getReturnType(), params, oldTy->isVarArg());
+    auto *updatedRead = Function::Create(newTy, imageRead.getLinkage(), imageRead.getAddressSpace(), "", &module);
+    updatedRead->takeName(&imageRead);
+    updatedRead->setCallingConv(imageRead.getCallingConv());
+
+    auto initializer = module.getOrInsertFunction("__translate_sampler_initializer", samplerTy, oldTy->getParamType(1));
+    for (User *user : llvm::make_early_inc_range(imageRead.users())) {
+      auto *call = cast<CallInst>(user);
+      IRBuilder<> builder(call);
+      auto *sampler = builder.CreateCall(initializer, {call->getArgOperand(1)});
+      sampler->setCallingConv(CallingConv::SPIR_FUNC);
+      call->setArgOperand(1, sampler);
+      call->setCalledFunction(updatedRead);
+    }
+    imageRead.eraseFromParent();
+  }
+}
+
 bool BIImport::run(Module &M, CodeGenContext *Ctx, IGC::IGCMD::MetaDataUtils *MdUtils) {
   fixSPIRFunctionsReturnType(M);
+  upgradeLegacyImageReadSamplers(M);
 
   for (auto &F : M) {
     if (F.isDeclaration()) {
