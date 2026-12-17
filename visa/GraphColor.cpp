@@ -4948,23 +4948,28 @@ void Augmentation::handleNonLoopBackEdges(FuncInfo *funcInfo) {
   // the backedge destination. In above snippet, it means
   // extending P21 to "up" so that it overlaps with P5.
 
-  auto AllJIPTargetBBs = getAllJIPTargetBBs(funcInfo);
-
-  // Return true if there's any JIP incoming edge within interval
-  auto hasIncomingJIPEdge = [&AllJIPTargetBBs](const vISA::Interval &Interval) {
-    for (auto *JIPTargetBB : AllJIPTargetBBs) {
-      vISA::Interval Temp(JIPTargetBB->front(), JIPTargetBB->front());
-      if (Interval.intervalsOverlap(Temp))
-        return true;
-    }
-    return false;
-  };
-
   auto NonLoopBackEdges = getNonLoopBackEdges(funcInfo);
   if (NonLoopBackEdges.empty()) {
     VISA_DEBUG_VERBOSE({ std::cout << "No non-loop backedges found\n"; });
     return;
   }
+
+  // Sorted lexical ids of JIP targets, for a binary search per interval.
+  auto AllJIPTargetBBs = getAllJIPTargetBBs(funcInfo);
+  if (AllJIPTargetBBs.empty())
+    return;
+  std::vector<unsigned> JIPTargetLexIds;
+  JIPTargetLexIds.reserve(AllJIPTargetBBs.size());
+  for (auto *JIPTargetBB : AllJIPTargetBBs)
+    JIPTargetLexIds.push_back(JIPTargetBB->front()->getLexicalId());
+  std::sort(JIPTargetLexIds.begin(), JIPTargetLexIds.end());
+
+  // Return true if there's any JIP incoming edge within interval
+  auto hasIncomingJIPEdge = [&JIPTargetLexIds](const vISA::Interval &Interval) {
+    auto It = std::lower_bound(JIPTargetLexIds.begin(), JIPTargetLexIds.end(),
+                               Interval.start->getLexicalId());
+    return It != JIPTargetLexIds.end() && *It <= Interval.end->getLexicalId();
+  };
 
   auto getNonLoopBackEdgesInInterval =
       [&NonLoopBackEdges](const vISA::Interval &Interval) {
