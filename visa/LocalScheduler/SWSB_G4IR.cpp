@@ -229,13 +229,14 @@ static bool hasSamePredicatorAndWriteEnable(const G4_INST *inst1, const G4_INST 
     unsigned short refOff2 = pred2->getBase()->ExRegNum(flagRegNumValid);
     unsigned short subRefOff2 = pred2->getBase()->asRegVar()->getPhyRegOff();
 
-    if (refOff1 == refOff2 && subRefOff1 == subRefOff2) {
-      return true;
+    // Same flag register is not enough, (f0.0) and (~f0.0) enable
+    // complementary channels.
+    if (refOff1 != refOff2 || subRefOff1 != subRefOff2 ||
+        pred1->getState() != pred2->getState() ||
+        pred1->getControl() != pred2->getControl()) {
+      return false;
     }
-    return false;
-  }
-
-  if (pred1 || pred2) {
+  } else if (pred1 || pred2) {
     return false;
   }
 
@@ -6916,6 +6917,10 @@ bool G4_BB_SB::dpasCanFwd(SBNode &curNode, SBNode &nextNode) const {
   if (cur.opcode() != next.opcode())
     return false;
 
+  // 0.1. predicate and WriteEnable should be the same
+  if (!hasSamePredicatorAndWriteEnable(&cur, &next))
+    return false;
+
   // 1. this and next DPAS are dpas8x8
   if (cur.getSystolicDepth() != 8 || cur.getRepeatCount() != 8)
     return false;
@@ -7079,6 +7084,7 @@ bool G4_BB_SB::isCandidateOfDpasGroupForSrc1RsWA(
 //           c) Only instructions that read 4 Src2 registers can have Src2
 //           suppression
 //      8.3, Fwd is set
+//          0) Current and next dpas have the same predicate and WriteEnable
 //          1) Current and next dpas are both dpas8x8
 //          2) Next DPAS's src0 and dst are both identical to current DPAS's dst
 //             when its datatype is int32
