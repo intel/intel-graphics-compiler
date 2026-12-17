@@ -21,6 +21,12 @@
 # CHECK-NEXT:     - id: 4212
 # CHECK-NEXT:       name: Float8EXT
 #
+# CHECK-NEXT: - name: SPV_EXT_ocp_microscaling_types
+# CHECK-NEXT:   spec_url: 'https://github.khronos.org/SPIRV-Registry/extensions/EXT/SPV_EXT_ocp_microscaling_types.html'
+# CHECK-NEXT:   supported_capabilities:
+# CHECK-NEXT:     - id: 4229
+# CHECK-NEXT:       name: Float4EXT
+#
 # CHECK-NEXT: - name: SPV_EXT_optnone
 # CHECK-NEXT:   spec_url: 'https://github.khronos.org/SPIRV-Registry/extensions/EXT/SPV_EXT_optnone.html'
 # CHECK-NEXT:   supported_capabilities:

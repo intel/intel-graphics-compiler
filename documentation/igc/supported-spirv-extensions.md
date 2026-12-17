@@ -43,7 +43,7 @@ This document lists all SPIR-V extensions supported by IGC and their platform re
 
 **Specification**: https://github.khronos.org/SPIRV-Registry/extensions/EXT/SPV_EXT_ocp_microscaling_types.html
 
-> **Experimentally supported on**: XE3P+ (NVL P, CRI)
+> **Supported on**: XE3P+ (NVL P, CRI)
 
 **Capabilities**:
 

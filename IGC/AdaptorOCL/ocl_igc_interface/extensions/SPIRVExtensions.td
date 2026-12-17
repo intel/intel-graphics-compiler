@@ -542,7 +542,7 @@ def SPV_INTEL_subgroup_bitcast_shuffle : ExperimentalExtension<
   isCoreChildOf<IGFX_XE_HPC_CORE>
 >;
 
-def SPV_EXT_ocp_microscaling_types : ExperimentalExtension<
+def SPV_EXT_ocp_microscaling_types : Extension<
   "SPV_EXT_ocp_microscaling_types",
   [ Capability<"Float4EXT"> ],
   "https://github.khronos.org/SPIRV-Registry/extensions/EXT/SPV_EXT_ocp_microscaling_types.html",
