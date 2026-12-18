@@ -164,18 +164,18 @@ public:
 
 public:
   CloneableAlignedPtr<SProgramOutput> m_programBin; //<! Must be 16 byte aligned, and padded to a 64 byte boundary
-  unsigned int m_programSize = 0;              //<! Number of bytes of program data (including padding)
-  unsigned int m_unpaddedProgramSize = 0;      //<! program size without padding used for binary linking
-  unsigned int m_startReg = 0;                 //<! Which GRF to start with
-  unsigned int m_scratchSpaceUsedBySpills = 0; //<! amount of scratch space needed for BE stack (spilling and call)
-  unsigned int m_scratchSpaceUsedByShader = 0; //<! amount of scratch space needed by shader
-  unsigned int m_scratchSpaceUsedByGtpin = 0;  //<! amount of scratch space used by gtpin
-  CloneableAlignedPtr<SProgramOutput> m_debugData; //<! elf file containing debug information (source->genIsa)
-  unsigned int m_debugDataSize = 0; //<! size of the elf file containing debug information
+  unsigned int m_programSize = 0;                   //<! Number of bytes of program data (including padding)
+  unsigned int m_unpaddedProgramSize = 0;           //<! program size without padding used for binary linking
+  unsigned int m_startReg = 0;                      //<! Which GRF to start with
+  unsigned int m_scratchSpaceUsedBySpills = 0;      //<! amount of scratch space needed for BE stack (spilling and call)
+  unsigned int m_scratchSpaceUsedByShader = 0;      //<! amount of scratch space needed by shader
+  unsigned int m_scratchSpaceUsedByGtpin = 0;       //<! amount of scratch space used by gtpin
+  CloneableAlignedPtr<SProgramOutput> m_debugData;  //<! elf file containing debug information (source->genIsa)
+  unsigned int m_debugDataSize = 0;                 //<! size of the elf file containing debug information
   // TODO: m_debugDataGenISA and m_debugDataGenISASize
   // are not really needed, consider removal
   CloneableAlignedPtr<SProgramOutput> m_debugDataGenISA; //<! GenISA debug data (VISA -> GenISA)
-  unsigned int m_debugDataGenISASize = 0; //<! Number of bytes of GenISA debug data
+  unsigned int m_debugDataGenISASize = 0;                //<! Number of bytes of GenISA debug data
   unsigned int m_InstructionCount = 0;
   unsigned int m_BasicBlockCount = 0;
   CloneableMallocPtr<SProgramOutput> m_gtpinBuffer; // Populated by VISA only when special switch is passed by gtpin
@@ -1177,8 +1177,12 @@ public:
   // provided externally.
   size_t m_numBifModules = 0;
   BifLLVMModule *m_bifModules = nullptr;
-  // If this flag is enabled, STOC level emulation will be added to every AnyHitShader.
-  bool m_enableSubTriangleOpacityEmulation = false;
+
+  // Set if opacity micromaps (OMM) may be used: the application declared them (RT pipeline OMM flag, OMM
+  // execution mode, RayQuery2) or they have to be assumed (Vulkan shaders without the KHR OMM capability).
+  // It is a compile-time over-approximation and does not depend on the platform.
+  bool m_mayUseOpacityMicromap = false;
+
   // If this flag is enabled, MBlur emulation code will be added to every AnyHitShader.
   bool m_enableMotionBlurEmulation = false;
   void *gtpin_init = nullptr;
