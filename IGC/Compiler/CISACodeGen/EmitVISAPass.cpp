@@ -10565,7 +10565,7 @@ void EmitPass::EmitInlineAsm(llvm::CallInst *inst) {
   SmallVector<StringRef, 8> constraints;
   DenseMap<CVariable *, Instruction *> DstOpndMap;
 
-  if (asmStr.empty())
+  if (asmStr.empty() && inst->getType()->isVoidTy())
     return;
 
   if (!validateInlineAsmConstraints(inst, constraints)) {
@@ -10634,6 +10634,11 @@ void EmitPass::EmitInlineAsm(llvm::CallInst *inst) {
       }
     }
   }
+
+  // An empty template has no text to emit, but its tied outputs ("+rw") still
+  // need the input values copied in above.
+  if (asmStr.empty())
+    return;
 
   for (unsigned i = 0; i < opnds.size(); i++) {
     CVariable *opVar = opnds[i];
