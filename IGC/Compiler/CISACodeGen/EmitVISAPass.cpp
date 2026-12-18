@@ -14818,6 +14818,7 @@ void EmitPass::ReductionClusteredExpandHelper(e_opcode op, VISA_Type type, SIMDM
       const uint srcSubReg = i * (clusterSize == 8 ? 2 : 0);
 
       m_encoder->SetSimdSize(lanesToSIMDMode(numLanes(simd) / numInst));
+      m_encoder->SetNoMask();
       const e_mask mask = secondHalf ? (i == 1 ? EMASK_Q4 : EMASK_Q3) : (i == 1 ? EMASK_Q2 : EMASK_Q1);
       m_encoder->SetMask(mask);
       m_encoder->SetSrcRegion(0, 2, clusterSize, 0);
