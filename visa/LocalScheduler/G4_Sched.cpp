@@ -480,6 +480,7 @@ struct SchedConfig {
     MASK_SKIP_HOLD = 1U << 4,
     MASK_NOT_ITERATE = 1U << 5,
     MASK_TRY_SUBTREE_SCHEDULE = 1U << 6,
+    MASK_VRT_RETRY = 1U << 7,
   };
   unsigned Dump : 1;
   unsigned UseLatency : 1;
@@ -488,6 +489,7 @@ struct SchedConfig {
   unsigned SkipHoldList : 1; // default 0 i.e. use hold list in latency-hiding
   unsigned DoNotIterate : 1; // default 0 i.e. iterative latency-scheduling
   unsigned TrySubtreeSchedule : 1; // prefer sub-tree schedule heuristic
+  unsigned VRTRetry : 1;
 
   explicit SchedConfig(unsigned Config)
       : Dump((Config & MASK_DUMP) != 0),
@@ -496,7 +498,8 @@ struct SchedConfig {
         SkipClustering((Config & MASK_SKIP_CLUSTER) != 0),
         SkipHoldList((Config & MASK_SKIP_HOLD) != 0),
         DoNotIterate((Config & MASK_NOT_ITERATE) != 0),
-        TrySubtreeSchedule((Config & MASK_TRY_SUBTREE_SCHEDULE) != 0) {}
+        TrySubtreeSchedule((Config & MASK_TRY_SUBTREE_SCHEDULE) != 0),
+        VRTRetry((Config & MASK_VRT_RETRY) != 0) {}
 };
 
 #define SCHED_DUMP(X)                                                          \
@@ -561,7 +564,7 @@ private:
   void relocatePseudoKills();
   // Commit this scheduling if it reduces register pressure.
   bool commitIfBeneficial(unsigned &MaxRPE, bool IsTopDown = false,
-                          unsigned NumGrfs = 128);
+                          unsigned NumGrfs = 128, unsigned PressureLimit = 0);
   // save the original inst list
   void saveOriginalList() {
     INST_LIST &CurInsts = getBB()->getInstList();
@@ -1876,14 +1879,34 @@ private:
 bool BB_Scheduler::scheduleBlockForLatency(unsigned &MaxPressure,
                                            bool ReassignID,
                                            unsigned UpperBoundGRF) {
-  auto tryLatencyHiding = [this, UpperBoundGRF, MaxPressure](unsigned nr) {
+  unsigned RetryLimit = 0;
+  auto tryLatencyHiding = [&](unsigned nr) {
     if (!config.UseLatency)
       return false;
 
     // UpperBoundGRF == 0 means we are scheduling for the fixed number of GRF
     if (UpperBoundGRF == 0 &&
-        MaxPressure >= getLatencyHidingThreshold(kernel, nr))
-      return false;
+        MaxPressure >= getLatencyHidingThreshold(kernel, nr)) {
+      if (!config.VRTRetry || !kernel.useAutoGRFSelection() || MaxPressure <= nr)
+        return false;
+
+      // VRT can provision fewer GRFs than the block already needs. Try
+      // overlapping reads, leaving one response worth of headroom for
+      // allocation in the same occupancy class. Wide reads also need
+      // space for the next set of address calculations.
+      unsigned Cap = kernel.grfMode.getMaxGRFWithSameThreads(MaxPressure);
+      unsigned Width = 0;
+      for (auto *Inst : *ddd.getBB()) {
+        if (Inst->isSend() && Inst->getMsgDesc()->isRead())
+          Width = std::max(Width, unsigned(Inst->getMsgDesc()->getDstLenRegs()));
+      }
+      if (!Width || MaxPressure + 2 * Width > Cap)
+        return false;
+      unsigned Extra = Width >= 8 && MaxPressure + 3 * Width <= Cap
+                           ? 2 * Width
+                           : Width;
+      RetryLimit = MaxPressure + Extra;
+    }
 
     // simple ROI check.
     unsigned NumOfHighLatencyInsts = 0;
@@ -1904,6 +1927,12 @@ bool BB_Scheduler::scheduleBlockForLatency(unsigned &MaxPressure,
 
   if (!tryLatencyHiding(NumGrfs))
     return false;
+
+  if (RetryLimit) {
+    ddd.reset(ReassignID);
+    LatencyScheduling(RetryLimit);
+    return commitIfBeneficial(MaxPressure, true, NumGrfs, RetryLimit);
+  }
 
   // UpperBoundGRF == 0 means we only schedule under single NumGRF
   // setting for this block instead of trying to find the best schedule
@@ -2375,7 +2404,7 @@ void BB_Scheduler::relocatePseudoKills() {
 
 // Commit this scheduling if it is better.
 bool BB_Scheduler::commitIfBeneficial(unsigned &MaxRPE, bool IsTopDown,
-                                      unsigned NumGrfs) {
+                                      unsigned NumGrfs, unsigned PressureLimit) {
   INST_LIST &CurInsts = getBB()->getInstList();
   if (schedule.size() != CurInsts.size()) {
     SCHED_DUMP(std::cerr << "schedule reverted due to mischeduling.\n\n");
@@ -2402,7 +2431,7 @@ bool BB_Scheduler::commitIfBeneficial(unsigned &MaxRPE, bool IsTopDown,
   rp.recompute(getBB());
   unsigned NewRPE = rp.getPressure(getBB());
   unsigned LatencyPressureThreshold =
-      getLatencyHidingThreshold(kernel, NumGrfs);
+      PressureLimit ? PressureLimit : getLatencyHidingThreshold(kernel, NumGrfs);
   if (config.UseLatency && IsTopDown) {
     // For hiding latency.
     if (NewRPE <= LatencyPressureThreshold) {

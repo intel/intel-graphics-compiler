@@ -943,6 +943,8 @@ public:
   std::set<std::string> earlyRetryKernelSet;
   /// the set of OCL kernels that need to skip recompilation
   std::set<std::string> kernelSkip;
+  // First attempts where loop sinking reduced pressure but exceeded every VRT budget.
+  std::set<std::string> partialVRTSinks;
   // Set of functions within a function group that should be retried
   std::set<std::string> PerFuncRetrySet;
 
