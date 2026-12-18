@@ -1078,18 +1078,11 @@ IGCLLVM::FixedVectorType *TransposePrivMem::getMultiChunkVecTy(Type *Ty) const {
   // the two cannot drift apart.
   if (IGC_IS_FLAG_DISABLED(EnableAggressiveSOAPromotion))
     return nullptr;
-  uint32_t Bytes = (uint32_t)m_DL.getTypeStoreSize(Ty);
-  if (Bytes <= m_chunkBytes || (Bytes % m_chunkBytes) != 0)
-    return nullptr;
-  // A fixed vector of chunk-sized elements is split as it is. Anything else -- a scalar spanning
+  // A fixed vector of chunk-wide elements is split as it is. Anything else -- a scalar spanning
   // several chunks (e.g. i64 = 2x4B, from LLVM's 64-bit memcpy lowering) or a vector of smaller
   // elements -- is reinterpreted as <N x iChunk>. Doing so at IR level avoids any endian-specific
   // shift/or logic: the bitcast preserves the little-endian memory layout transparently.
-  auto *VTy = dyn_cast<IGCLLVM::FixedVectorType>(Ty);
-  if (VTy && m_DL.getTypeStoreSize(VTy->getElementType()) == m_chunkBytes)
-    return VTy;
-  Type *ChunkIntTy = Type::getIntNTy(Ty->getContext(), m_chunkBytes * 8);
-  return IGCLLVM::FixedVectorType::get(ChunkIntTy, Bytes / m_chunkBytes);
+  return getSoAMultiChunkVecTy(Ty, m_chunkBytes, m_DL);
 }
 
 Value *TransposePrivMem::getChunkPtr(IGCLLVM::IRBuilder<> &IRB, Type *ChunkTy, Value *pScalarizedIdx, uint32_t ChunkIdx,
@@ -1135,6 +1128,7 @@ void TransposePrivMem::handleLoadInst(LoadInst *pLoad, Value *pScalarizedIdx) {
     return;
   }
 
+  IGC_ASSERT_MESSAGE(m_DL.getTypeStoreSize(pLoad->getType()) <= m_chunkBytes, "access cannot be split into chunks");
   Value *gep =
       getTransposedEltPtr(IRB, pLoad->getType(), pScalarizedIdx, VALUE_NAME(pLoad->getName() + ".SOAPrivMemGEP"));
   auto newAlign = IGCLLVM::getAlign(MinAlign(m_chunkBytes, IGCLLVM::getAlign(*pLoad).value()));
@@ -1164,6 +1158,7 @@ void TransposePrivMem::handleStoreInst(StoreInst *pStore, Value *pScalarizedIdx)
     return;
   }
 
+  IGC_ASSERT_MESSAGE(m_DL.getTypeStoreSize(ValTy) <= m_chunkBytes, "access cannot be split into chunks");
   Value *gep = getTransposedEltPtr(IRB, ValTy, pScalarizedIdx, VALUE_NAME(pStore->getName() + ".SOAPrivMemGEP"));
   auto newAlign = IGCLLVM::getAlign(MinAlign(m_chunkBytes, IGCLLVM::getAlign(*pStore).value()));
   IRB.CreateAlignedStore(pStore->getValueOperand(), gep, newAlign);
@@ -1259,6 +1254,7 @@ void TransposePrivMem::handlePredicatedLoadInst(PredicatedLoadIntrinsic *pPredLo
     return;
   }
 
+  IGC_ASSERT_MESSAGE(m_DL.getTypeStoreSize(loadTy) <= m_chunkBytes, "access cannot be split into chunks");
   Value *gep = getTransposedEltPtr(IRB, loadTy, pScalarizedIdx, VALUE_NAME(pPredLoad->getName() + ".SOAPrivMemGEP"));
 
   Type *ITys[3] = {loadTy, gep->getType(), loadTy};

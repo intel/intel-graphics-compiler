@@ -8,6 +8,7 @@
 
 ; Tests that non stack variables on O2 aren't inlined.
 ; With optimizations disabled there's no guarantee that the offsets in registers will live throughout the entire variable lifetime.
+; The escaped address keeps the array in AoS layout; an SoA-transposed alloca gets no DW_AT_location.
 
 ; UNSUPPORTED: sys32
 ; REQUIRES: regkeys, oneapi-readelf, dg2-supported, llvm-16-plus
@@ -41,6 +42,7 @@ define spir_kernel void @foo(i64 %0) {
 
 6:                                                ; preds = %1
   store i8 0, ptr %2, align 4, !dbg !21
+  store ptr %2, ptr addrspace(1) null, align 8
   %.phi.trans.insert = getelementptr [81 x float], ptr %2, i64 0, i64 %0, !dbg !21
   %.pre = load float, ptr %.phi.trans.insert, align 4, !dbg !21
   br label %.loopexit2

@@ -15,6 +15,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/Pass.h>
 #include "common/LLVMWarningsPop.hpp"
 #include "common/igc_regkeys.hpp"
+#include "llvmWrapper/IR/DerivedTypes.h"
 
 #include <vector>
 #include <memory>
@@ -35,6 +36,11 @@ enum StatusPrivArr2Reg {
   OutOfMaxGRFPressure,
   NotZeroCost
 };
+
+// Return the vector type TransposePrivMem splits an access of type Ty into, one ChunkBytes chunk per element, or
+// nullptr if Ty does not span several whole chunks. A vector of chunk-wide elements is split as it is; any other type
+// is bitcast to <N x iChunk>.
+IGCLLVM::FixedVectorType *getSoAMultiChunkVecTy(llvm::Type *Ty, uint64_t ChunkBytes, const llvm::DataLayout &DL);
 
 enum MismatchDetectionStrategy {
   UseScratchSpacePrivateMemoryOrUseStatelessStrategy, // TransposeHelperPrivateMem/TransposePrivMem algorithm
@@ -172,6 +178,9 @@ private:
   //   with minimum value being 4. It is selected to be the larger
   //   of 4 and size of any scalar element type.
   uint32_t SOAPartitionBytes = 4;
+  // Result of canUseMixedWidthScalarSOA, set by getOrGatherInfo when it selects the new algorithm, before the users
+  // are checked. Its inputs do not change afterwards.
+  bool MixedWidthScalarSOA = false;
   // newAlgoControl
   //   The old algo : array of DW[xn]
   //   the new algo : array of DW{xn], array of QW[xn],
@@ -202,6 +211,15 @@ private:
   // Gating those rules individually, rather than useNewAlgo(), leaves the pre-existing
   // array-of-struct support (EnablePrivMemNewSOATranspose on its own) with its original rules.
   bool useAggressiveStructSOA() const;
+  // Return true if the accesses of this scalar array alloca may differ in width from its element type. The value is
+  // cached by getOrGatherInfo.
+  bool useMixedWidthScalarSOA() const { return MixedWidthScalarSOA; }
+  // Return true if EnableSOAMixedWidthAccess applies to this alloca: the new transpose algorithm is selected for a
+  // scalar array, EnableAggressiveSOAPromotion is set, and the alloca is not passed to a callee.
+  bool canUseMixedWidthScalarSOA() const;
+  // Return true if TransposePrivMem can lower an access of type Ty: a power-of-2 access within one chunk, or one it
+  // can split into whole chunks (getSoAMultiChunkVecTy).
+  bool isTransposableAccessType(llvm::Type *Ty) const;
 
   bool hasUnprofitableAllocaAccess() const;
   // Collect the distinct constant indices of the alloca accessed through V, which can point at each of VOffsets bytes

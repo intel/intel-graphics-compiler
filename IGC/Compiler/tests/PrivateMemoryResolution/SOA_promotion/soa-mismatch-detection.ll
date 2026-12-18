@@ -42,8 +42,12 @@ exit:
   %arr2 = alloca [1024 x i32], align 4
   %l = load <2 x float>, ptr %arr2
 
-; This case is not valid because i32 and i8 have different sizes
-; CHECK: %load2 = load i8, ptr {{.*}}
+; This case is not valid because i32 and i8 have different sizes, unless the
+; array is lowered byte-precisely (aggressive promotion): the byte is then read
+; at its offset within the element of the lane.
+; NOAGG:    %load2 = load i8, ptr {{.*}}
+; AGG:      [[ARR3_GEP:%.*]] = getelementptr i8, ptr {{%.*}}, i32 0
+; AGG-NEXT: load i8, ptr [[ARR3_GEP]], align 1
   %arr3 = alloca [512 x i32]
   %load2 = load i8, ptr %arr3
 

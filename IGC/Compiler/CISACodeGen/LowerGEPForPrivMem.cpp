@@ -549,10 +549,10 @@ bool SOALayoutChecker::hasUnsupportedAccess(bool IsNewAlgo) const {
       // calculation and larger due to splitting in partition sized chunks.
       if (!isAlignedChain(Ptr, (AccBytes < SOAPartitionBytes) ? AccBytes : SOAPartitionBytes))
         return true;
-      // Accesses greater than partition size are not supported unless EnableAggressiveSOAPromotion is on and their
-      // size is a multiple of the partition size - refer to getMultiChunkVecTy.
-      if (AccBytes > SOAPartitionBytes &&
-          (IGC_IS_FLAG_DISABLED(EnableAggressiveSOAPromotion) || (AccBytes % SOAPartitionBytes) != 0))
+      // Accesses greater than partition size are not supported unless EnableAggressiveSOAPromotion is on and
+      // TransposePrivMem can split them into whole partitions - refer to getSoAMultiChunkVecTy.
+      if (AccBytes > SOAPartitionBytes && (IGC_IS_FLAG_DISABLED(EnableAggressiveSOAPromotion) ||
+                                           !getSoAMultiChunkVecTy(AccTy, SOAPartitionBytes, *pDL)))
         return true;
     } else if (MismatchDetectionStrategy == DefaultLowerGEPStrategy) {
       // DefaultLowerGEPStrategy uses its own transpose helper - TransposeHelperPromote
@@ -681,6 +681,7 @@ SOALayoutInfo SOALayoutChecker::getOrGatherInfo() {
 
     if (isPowerOf2_32(SOAPartitionBytes) && !HasUnsupportedAccess && !PartialTailChunk) {
       pInfo->useNewAlgoTranspose = true;
+      MixedWidthScalarSOA = canUseMixedWidthScalarSOA();
       pInfo->canUseSOALayout = checkUsers(allocaRef);
       pInfo->SOAPartitionBytes = SOAPartitionBytes;
       return *pInfo;
@@ -851,6 +852,9 @@ SmallVector<uint64_t> SOALayoutChecker::collectAllConstArrayIndices(Value *V, ui
                                                                     ArrayRef<int64_t> VOffsets) const {
   if (ElemSize == 0)
     return {};
+  // An access of a scalar array lowered byte-precisely may start inside an element; it touches every element its
+  // bytes overlap.
+  const bool CountPartialElements = useMixedWidthScalarSOA();
   SmallVector<uint64_t> Indices;
   // Pointers derived from V, with their constant byte offset from V.
   SmallVector<std::pair<Value *, int64_t>, 8> WorkList;
@@ -891,10 +895,9 @@ SmallVector<uint64_t> SOALayoutChecker::collectAllConstArrayIndices(Value *V, ui
       uint64_t AccessSize = pDL->getTypeStoreSize(AccessType);
       for (int64_t VOffset : VOffsets) {
         int64_t AccessOffset = VOffset + PtrOffset;
-        if (AccessOffset < 0 || AccessOffset % (int64_t)ElemSize != 0)
+        if (AccessOffset < 0 || (!CountPartialElements && AccessOffset % (int64_t)ElemSize != 0))
           return {};
-        uint64_t First = AccessOffset / ElemSize;
-        for (uint64_t I = First, E = First + divideCeil(AccessSize, ElemSize); I < E; ++I)
+        for (uint64_t I = AccessOffset / ElemSize, E = divideCeil(AccessOffset + AccessSize, ElemSize); I < E; ++I)
           Indices.push_back(I);
       }
     }
@@ -988,10 +991,37 @@ bool SOALayoutChecker::useAggressiveStructSOA() const {
          pInfo->baseType->isStructTy() && useNewAlgo(pInfo->baseType);
 }
 
+// Called once hasUnsupportedAccess(true) has accepted every access: each access within a chunk is a power of 2 aligned
+// to its size, and each larger one is partition-aligned. TransposePrivMem splits the byte offset of an access into a
+// chunk number and an intra-chunk offset, so neither the GEP types nor the access width need to match the element
+// type. An alloca passed to a callee keeps the element-type rules, because its accesses in the callee are not relaxed.
+bool SOALayoutChecker::canUseMixedWidthScalarSOA() const {
+  if (IGC_IS_FLAG_DISABLED(EnableSOAMixedWidthAccess) || IGC_IS_FLAG_DISABLED(EnableAggressiveSOAPromotion))
+    return false;
+  if (MismatchDetectionStrategy == DefaultLowerGEPStrategy || !pInfo || !pInfo->useNewAlgoTranspose ||
+      !pInfo->baseType || pInfo->baseType->isStructTy())
+    return false;
+  if (SupportedFnArgs) {
+    for (const auto &[F, ArgInfos] : *SupportedFnArgs)
+      if (llvm::any_of(ArgInfos, [&](const SoAArgInfo &Info) { return Info.traces(&allocaRef); }))
+        return false;
+  }
+  return true;
+}
+
+bool SOALayoutChecker::isTransposableAccessType(Type *Ty) const {
+  if (Ty->isAggregateType() || Ty->getScalarType()->isPointerTy())
+    return false;
+  uint64_t Bytes = pDL->getTypeStoreSize(Ty);
+  if (Bytes <= SOAPartitionBytes)
+    return Bytes > 0 && isPowerOf2_64(Bytes);
+  return getSoAMultiChunkVecTy(Ty, SOAPartitionBytes, *pDL) != nullptr;
+}
+
 // An SoA-transposed access must cover whole chunks of SOAPartitionBytes, in one of the shapes that
 // TransposePrivMem's load/store handlers know how to split:
 //   1. exactly one chunk (e.g. float/i32 for a 4-byte partition, or <2 x i16>) - single-chunk path;
-//   2. a fixed vector of chunk-sized elements (LLVM's memcpy lowering of float3 sub-fields, e.g.
+//   2. a fixed vector of chunk-wide elements (LLVM's memcpy lowering of float3 sub-fields, e.g.
 //      <3 x i32>) - multi-chunk path, split element by element;
 //   3. a scalar spanning several chunks (LLVM's 64-bit memcpy lowering, e.g. i64 = 2x4B) - multi-chunk
 //      path, recast to <N x iChunk> and split.
@@ -1004,9 +1034,21 @@ bool SOALayoutChecker::isChunkSpanningType(Type *Ty) const {
   uint64_t Bytes = pDL->getTypeStoreSize(Ty);
   if (Bytes == SOAPartitionBytes)
     return true;
-  if (auto *VTy = dyn_cast<IGCLLVM::FixedVectorType>(Ty))
-    return pDL->getTypeStoreSize(VTy->getElementType()) == SOAPartitionBytes;
-  return !Ty->isVectorTy() && Bytes > SOAPartitionBytes && (Bytes % SOAPartitionBytes) == 0;
+  auto *WorkTy = getSoAMultiChunkVecTy(Ty, SOAPartitionBytes, *pDL);
+  return WorkTy && (WorkTy == Ty || !Ty->isVectorTy());
+}
+
+IGCLLVM::FixedVectorType *IGC::getSoAMultiChunkVecTy(Type *Ty, uint64_t ChunkBytes, const DataLayout &DL) {
+  if (ChunkBytes == 0 || Ty->isAggregateType() || Ty->getScalarType()->isPointerTy())
+    return nullptr;
+  uint64_t Bytes = DL.getTypeStoreSize(Ty);
+  if (Bytes <= ChunkBytes || (Bytes % ChunkBytes) != 0)
+    return nullptr;
+  auto *VTy = dyn_cast<IGCLLVM::FixedVectorType>(Ty);
+  if (VTy && DL.getTypeStoreSize(VTy->getElementType()) == ChunkBytes)
+    return VTy;
+  return IGCLLVM::FixedVectorType::get(Type::getIntNTy(Ty->getContext(), (unsigned)ChunkBytes * 8),
+                                       (unsigned)(Bytes / ChunkBytes));
 }
 
 bool SOALayoutChecker::hasNonNegativeIndices(const llvm::GetElementPtrInst &GEP) const {
@@ -1335,7 +1377,32 @@ uint64_t SOALayoutChecker::getByteGEPIndexUnit() const {
   return pDL->getTypeAllocSize(unitTy);
 }
 
+// Return true if GEP indexes into the elements of a vector whose element type has padding bits, e.g. <4 x i24>. The
+// stride of such an index depends on the LLVM version: LLVM 16 uses the allocation size of the element, LLVM 23 the
+// packed element size.
+static bool indexesPaddedVectorElements(const GetElementPtrInst &GEP, const DataLayout &DL) {
+  // The first index steps over the source element type, so only a later one can index into a vector. A GEP may have
+  // no indices at all.
+  if (GEP.getNumIndices() < 2)
+    return false;
+  Type *Ty = GEP.getSourceElementType();
+  for (auto I = GEP.idx_begin() + 1, E = GEP.idx_end(); I != E; ++I) {
+    // Vector elements are not aggregates, so a vector can only be indexed by the last index.
+    if (auto *VTy = dyn_cast<VectorType>(Ty))
+      return DL.getTypeSizeInBits(VTy->getElementType()) != DL.getTypeAllocSizeInBits(VTy->getElementType());
+    Ty = GetElementPtrInst::getTypeAtIndex(Ty, I->get());
+    if (!Ty)
+      return true;
+  }
+  return false;
+}
+
 bool SOALayoutChecker::visitGetElementPtrInst(GetElementPtrInst &GEP) {
+  // handleGEPInstNew steps a vector index by the allocation size of the element, which is the LLVM stride on every
+  // version only for elements without padding bits.
+  if (pInfo && pInfo->useNewAlgoTranspose && indexesPaddedVectorElements(GEP, *pDL))
+    return false;
+
   // If the GEP indexes through a simple scalar whose store size
   // differs from the alloca's base scalar type, the old algorithm's
   // handleGEPInst cannot compute correct promoted-vector indices.
@@ -1343,7 +1410,8 @@ bool SOALayoutChecker::visitGetElementPtrInst(GetElementPtrInst &GEP) {
   // Skip this check for heterogeneous-struct baseType (useNewAlgo struct path):
   // mixed-size i8/per-field GEPs are expected there and handled by the new-algo
   // transpose path; the scalar-size match only applies to the flat scalar path.
-  if (pInfo && pInfo->baseType && !useAggressiveStructSOA()) {
+  // Skip it as well for a scalar array lowered byte-precisely (useMixedWidthScalarSOA).
+  if (pInfo && pInfo->baseType && !useAggressiveStructSOA() && !useMixedWidthScalarSOA()) {
     const uint64_t IndexUnitBytes = getByteGEPIndexUnit();
     // A byte-array GEP whose stride splits an element has no element index, under
     // either strategy.
@@ -1575,10 +1643,12 @@ bool IGC::SOALayoutChecker::MismatchDetected(Instruction &I) {
   uint64_t allocaEltBitsSize = pDL->getTypeStoreSizeInBits(allocaEltTy);
   IGC_ASSERT(allocaEltBitsSize > 0);
   const uint64_t indexUnitBytes = getByteGEPIndexUnit();
+  // A scalar array lowered byte-precisely skips the element-type checks below; only its access type is checked.
+  const bool IsMixedWidthScalarSoA = useMixedWidthScalarSOA();
 
   // Check for byte-level access patterns. This detects memcpy-like patterns where an alloca with multi-byte elements
   // (e.g., [4 x float]) is accessed through i8 GEPs, which the promotion transformation cannot handle correctly.
-  if (!allocaEltTy->isIntegerTy(8) && allocaEltBitsSize > 8) {
+  if (!IsMixedWidthScalarSoA && !allocaEltTy->isIntegerTy(8) && allocaEltBitsSize > 8) {
     SmallVector<Value *, 16> worklist;
     SmallPtrSet<Value *, 16> visited;
 
@@ -1638,7 +1708,7 @@ bool IGC::SOALayoutChecker::MismatchDetected(Instruction &I) {
     if (auto *GEP = dyn_cast<GetElementPtrInst>(U)) {
       auto gepBitsSize = pDL->getTypeStoreSizeInBits(extractArrayOrVecEleType(GEP->getSourceElementType()));
       if (allocaEltBitsSize != gepBitsSize && GEP->getNumOperands() > 1 && !isa<ConstantInt>(GEP->getOperand(1)) &&
-          !isElementStrideByteArrayGEP(*GEP, indexUnitBytes) && !IsAggressiveStructSoA) {
+          !isElementStrideByteArrayGEP(*GEP, indexUnitBytes) && !IsAggressiveStructSoA && !IsMixedWidthScalarSoA) {
         pInfo->canUseSOALayout = false;
         return true;
       }
@@ -1663,6 +1733,13 @@ bool IGC::SOALayoutChecker::MismatchDetected(Instruction &I) {
   // 0 for a struct, so when the parent GEP's result element type is an aggregate too both
   // sides of the pgepTySize != vecTySize comparison are 0 and the whole block is skipped.
   if (pUserTy->isAggregateType()) {
+    pInfo->canUseSOALayout = false;
+    return true;
+  }
+
+  if (IsMixedWidthScalarSoA) {
+    if (isTransposableAccessType(pUserTy))
+      return false;
     pInfo->canUseSOALayout = false;
     return true;
   }
@@ -2245,7 +2322,10 @@ void TransposeHelper::handleGEPInst(llvm::GetElementPtrInst *pGEP, llvm::Value *
 
 void TransposeHelper::handleGEPInstNew(llvm::GetElementPtrInst *pGEP, llvm::Value *idx) {
   IGC_ASSERT(nullptr != pGEP);
-  IGC_ASSERT(static_cast<ADDRESS_SPACE>(pGEP->getPointerAddressSpace()) == ADDRESS_SPACE_PRIVATE);
+  // SOALayoutChecker walks through addrspacecasts, so the chain may continue in the generic address space. The
+  // load/store handlers address the SoA buffer through a private pointer either way.
+  IGC_ASSERT(static_cast<ADDRESS_SPACE>(pGEP->getPointerAddressSpace()) == ADDRESS_SPACE_PRIVATE ||
+             static_cast<ADDRESS_SPACE>(pGEP->getPointerAddressSpace()) == ADDRESS_SPACE_GENERIC);
   // Add GEP instruction to remove list
   m_toBeRemovedGEP.push_back(pGEP);
   if (pGEP->use_empty()) {
@@ -2259,7 +2339,10 @@ void TransposeHelper::handleGEPInstNew(llvm::GetElementPtrInst *pGEP, llvm::Valu
   };
 
   IRBuilder<> IRB(pGEP);
-  // linearOffset : byte offset of int32 (could be negative, no overflow).
+  // linearOffset : byte offset of int32 (could be negative). An inbounds GEP keeps every intermediate address within
+  // the alloca, so its narrowed arithmetic cannot overflow. Without inbounds the offsets may wrap and cancel out later
+  // in the chain, so the narrowed arithmetic has to wrap as well.
+  const bool NoSignedWrap = pGEP->isInBounds();
   Value *linearOffset = IRB.getInt32(0);
   gep_type_iterator GTI = gep_type_begin(pGEP);
   for (auto OI = pGEP->op_begin() + 1, E = pGEP->op_end(); OI != E; ++OI, ++GTI) {
@@ -2277,7 +2360,7 @@ void TransposeHelper::handleGEPInstNew(llvm::GetElementPtrInst *pGEP, llvm::Valu
       } else {
         Type *Ty = GTI.getIndexedType();
         uint64_t tyBytes = m_DL.getTypeAllocSize(Ty);
-        OffsetVal = IRB.CreateNSWMul(NewIx, IRB.getInt32((uint32_t)tyBytes));
+        OffsetVal = IRB.CreateMul(NewIx, IRB.getInt32((uint32_t)tyBytes), "", /*HasNUW=*/false, NoSignedWrap);
       }
     }
     // linearOffset += OffsetVal
@@ -2285,7 +2368,7 @@ void TransposeHelper::handleGEPInstNew(llvm::GetElementPtrInst *pGEP, llvm::Valu
       if (isIntZero(linearOffset))
         linearOffset = OffsetVal;
       else
-        linearOffset = IRB.CreateNSWAdd(linearOffset, OffsetVal);
+        linearOffset = IRB.CreateAdd(linearOffset, OffsetVal, "", /*HasNUW=*/false, NoSignedWrap);
     }
   }
   // linearOffset += idx

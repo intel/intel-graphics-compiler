@@ -2419,6 +2419,10 @@ DECLARE_IGC_REGKEY(bool, EnableAggressiveSOAPromotion, true,
                    ALWAYS)
 DECLARE_IGC_REGKEY(bool, EnableAggressiveSOAProfitabilityCheck, true,
                    "If true, checks allocas for profitability before applying aggressive SoA promotion", ALWAYS)
+DECLARE_IGC_REGKEY(bool, EnableSOAMixedWidthAccess, true,
+                   "If true, a scalar array alloca can be SoA-promoted when it is accessed with types narrower or "
+                   "wider than its element type, e.g. byte stores into an int array",
+                   ALWAYS)
 DECLARE_IGC_REGKEY(bool, EnableSOAAcrossCalls, true, "Allow cross functions SoA promotion", ALWAYS)
 DECLARE_IGC_REGKEY(DWORD, SOASequentialRunThreshold, 4,
                    "Minimal run of consecutive constant indices within an array of an alloca, accessed directly or "
