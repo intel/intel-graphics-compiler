@@ -5944,114 +5944,105 @@ INITIALIZE_PASS_END(GenXFinalizer, "GenXFinalizer", "GenXFinalizer", false,
 
 ModulePass *llvm::createGenXFinalizerPass() { return new GenXFinalizer(); }
 
+// Arguments the vISA builder has to parse: user options and -debug.
 static SmallVector<const char *, 8>
-collectFinalizerArgs(StringSaver &Saver, const GenXSubtarget &ST,
-                     GenXModule::InfoForFinalizer Info,
+collectFinalizerArgs(StringSaver &Saver, GenXModule::InfoForFinalizer Info,
                      const GenXBackendConfig &BC) {
   SmallVector<const char *, 8> Argv;
-  auto addArgument = [&Argv, &Saver](StringRef Arg) {
-    // String saver guarantees that string is null-terminated.
-    Argv.push_back(Saver.save(Arg).data());
-  };
+  // -debug enables dependent options in the parser, keep it in argv.
+  if (Info.DisableFinalizerOpts)
+    Argv.push_back("-debug");
 
-  const WA_TABLE *WATable = BC.getWATable();
-  // enable preemption if subtarget supports it
-  if (ST.hasPreemption()) {
-    if (ST.getVisaPlatform() >= TARGET_PLATFORM::Xe2)
-      addArgument("-enablePreemptionR0Only");
-    else
-      addArgument("-enablePreemption");
-  }
-
-  // enable Send WAR WA for PVC
-  if (((ST.getTargetId() == GenXSubtarget::XeHPC) ||
-       (ST.getTargetId() == GenXSubtarget::XeHPCVG)) &&
-      !BC.isSendWARWADisabled()) {
-    addArgument("-PVCSendWARWA");
-  }
-
-  if (ST.hasHalfSIMDLSC())
-    addArgument("-enableHalfLSC");
-
-  if (ST.useMulDDQ())
-    addArgument("-wideMulMadOpsEn");
-  if (ST.hasEfficient64b())
-    addArgument("-enableEfficient64b");
-  if (ST.getTargetId() == GenXSubtarget::Xe3PLPG)
-    addArgument("-enable320and448Vrt");
-
+  // Handle user-defined finalizer options
   for (const auto &Fos : BC.getFinalizerOpts())
     cl::TokenizeGNUCommandLine(Fos, Saver, Argv);
-
-  if (!ST.hasAdd64())
-    addArgument("-hasNoInt64Add");
-  if (Info.EmitDebugInformation)
-    addArgument("-generateDebugInfo");
-  if (Info.EmitCrossThreadOffsetRelocation)
-    addArgument("-emitCrossThreadOffR0Reloc");
-  if (Info.DisableFinalizerOpts)
-    addArgument("-debug");
-
-  bool usingL0DbgApi = ST.getVisaPlatform() >= TARGET_PLATFORM::Xe_DG2;
-  if (BC.emitBreakpointAtKernelEntry() && !usingL0DbgApi) {
-    addArgument("-addKernelID");
-    addArgument("-setstartbp");
-  }
-  if (BC.asmDumpsEnabled()) {
-    addArgument("-dumpcommonisa");
-    addArgument("-output");
-    addArgument("-binary");
-  }
-  if (BC.emitInstOffsets())
-    addArgument("-printInstOffsetInAsm");
-
-  if (ST.needsWANoMaskFusedEU() && !BC.disableNoMaskWA())
-    addArgument("-noMaskWA");
-
-  if (ST.hasFusedEU()) {
-    addArgument("-fusedCallWA");
-    addArgument("1");
-  }
-  addArgument("-abiver");
-  if (ST.hasEfficient64b())
-    addArgument("3");
-  else if (BC.getBinaryFormat() == vc::BinaryKind::ZE)
-    addArgument("2");
-  else
-    addArgument("1");
-  if (WATable && WATable->Wa_14012437816)
-    addArgument("-LSCFenceWA");
-
-  if (BC.isHashMovsEnabled()) {
-    uint64_t Hash = BC.getAsmHash();
-    uint32_t HashLo = Hash;
-    uint32_t HashHi = Hash >> 32;
-
-    addArgument("-hashmovs");
-    addArgument(std::to_string(HashHi));
-    addArgument(std::to_string(HashLo));
-
-    if (BC.isHashMovsAtPrologueEnabled())
-      addArgument("-hashatprologue");
-  }
-
-  if (BC.isCostModelEnabled())
-    addArgument("-kernelCostInfo");
-
-  if (ST.getTargetId() >= GenXSubtarget::Xe2 && !ST.hasEfficient64b())
-    addArgument("-samplerHeaderWA");
 
   return Argv;
 }
 
-static void dumpFinalizerArgs(const SmallVectorImpl<const char *> &Argv,
-                              StringRef CPU) {
-  // NOTE: CPU is not the Platform used by finalizer
-  // The mapping is described by getVisaPlatform from GenXSubtarget.h
-  outs() << "GenXCpu: " << CPU << "\nFinalizer Parameters:";
-  std::for_each(Argv.begin(), Argv.end(),
-                [](const char *Arg) { outs() << " " << Arg; });
-  outs() << "\n";
+// Applied after creation so VC options override conflicting user ones.
+// Groups: output, common, target-specific, feature-specific, workarounds;
+// options are sorted by identifier (case-insensitive) within a group.
+static void applyVCFinalizerOptions(VISABuilder &VB, const GenXSubtarget &ST,
+                                    const GenXBackendConfig &BC,
+                                    GenXModule::InfoForFinalizer Info,
+                                    vISABuilderMode Mode) {
+  const WA_TABLE *WATable = BC.getWATable();
+  const auto Target = ST.getTargetId();
+
+  const bool UsingL0DbgApi = Target >= GenXSubtarget::XeHPG;
+  const bool EmitBreakpoint =
+      BC.emitBreakpointAtKernelEntry() && !UsingL0DbgApi;
+
+  // Output.
+  if (BC.asmDumpsEnabled()) {
+    VB.SetOption(vISA_GenerateBinary, true);
+    VB.SetOption(vISA_GenerateISAASM, true);
+    VB.SetOption(vISA_outputToFile, true);
+    if (Mode == vISA_DEFAULT)
+      VB.SetOption(vISA_EmitLocation, true);
+  }
+  if (BC.emitInstOffsets())
+    VB.SetOption(vISA_PrintInstOffsetInAsm, true);
+
+  // Common.
+  if (Info.EmitCrossThreadOffsetRelocation)
+    VB.SetOption(vISA_emitCrossThreadOffR0Reloc, true);
+  if (Info.EmitDebugInformation)
+    VB.SetOption(vISA_GenerateDebugInfo, true);
+
+  if (EmitBreakpoint) {
+    VB.SetOption(vISA_AddKernelID, true);
+    VB.SetOption(vISA_setStartBreakPoint, true);
+  }
+  if (BC.isHashMovsEnabled()) {
+    // The parser enables hash movs when -hashmovs is set, SetOption does not.
+    VB.SetOption(vISA_HashVal, static_cast<uint64_t>(BC.getAsmHash()));
+    VB.SetOption(vISA_InsertHashMovs, true);
+    if (BC.isHashMovsAtPrologueEnabled())
+      VB.SetOption(vISA_HashMovsAtPrologue, true);
+  }
+  if (BC.isCostModelEnabled())
+    VB.SetOption(vISA_KernelCostInfo, true);
+
+  // Target-specific.
+  switch (Target) {
+  case GenXSubtarget::Xe3PLPG:
+    VB.SetOption(vISA_enable320and448Vrt, true);
+    break;
+  default:
+    break;
+  }
+
+  // Feature-specific.
+  if (ST.hasPreemption()) {
+    const bool R0OnlyPreemption = Target >= GenXSubtarget::Xe2;
+    VB.SetOption(R0OnlyPreemption ? vISA_enablePreemptionR0Only
+                                  : vISA_enablePreemption,
+                 true);
+  }
+
+  if (ST.hasEfficient64b())
+    VB.SetOption(vISA_enableEfficient64b, true);
+  if (!ST.hasAdd64())
+    VB.SetOption(vISA_HasNoInt64Add, true);
+  if (ST.hasHalfSIMDLSC())
+    VB.SetOption(vISA_LSCEnableHalfSIMD, true);
+  if (ST.useMulDDQ())
+    VB.SetOption(vISA_WideMulMadOpsEnable, true);
+
+  // Workarounds.
+  if (ST.hasFusedEU())
+    VB.SetOption(vISA_fusedCallWA, 1u);
+  if (WATable && WATable->Wa_14012437816)
+    VB.SetOption(vISA_LSCFenceWA, true);
+  if (ST.needsWANoMaskFusedEU() && !BC.disableNoMaskWA())
+    VB.SetOption(vISA_noMaskWA, true);
+  if ((Target == GenXSubtarget::XeHPC || Target == GenXSubtarget::XeHPCVG) &&
+      !BC.isSendWARWADisabled())
+    VB.SetOption(vISA_PVCSendWARWA, true);
+  if (Target >= GenXSubtarget::Xe2 && !ST.hasEfficient64b())
+    VB.SetOption(vISA_samplerHeaderWA, true);
 }
 
 LLVMContext &GenXModule::getContext() {
@@ -6073,10 +6064,7 @@ static VISABuilder *createVISABuilder(const GenXSubtarget &ST,
 
   // Prepare array of arguments for Builder API.
   StringSaver Saver{Alloc};
-  SmallVector<const char *, 8> Argv = collectFinalizerArgs(Saver, ST, Info, BC);
-
-  if (BC.printFinalizerOptions())
-    dumpFinalizerArgs(Argv, ST.getCPU());
+  SmallVector<const char *, 8> Argv = collectFinalizerArgs(Saver, Info, BC);
 
   // Special error processing here related to strange case where on Windows
   // machines only we had failures, reproducible only when shader dumps are
@@ -6096,6 +6084,15 @@ static VISABuilder *createVISABuilder(const GenXSubtarget &ST,
 
     vc::diagnose(Ctx, "GenXCisaBuilder", ErrMsg);
     return nullptr;
+  }
+
+  applyVCFinalizerOptions(*VB, ST, BC, Info, Mode);
+
+  if (BC.printFinalizerOptions()) {
+    // NOTE: CPU is not the Platform used by finalizer
+    // The mapping is described by getVisaPlatform from GenXSubtarget.h
+    outs() << "GenXCpu: " << ST.getCPU()
+           << "\nFinalizer Parameters: " << VB->GetFullArgString() << "\n";
   }
 
   std::unordered_set<std::string> DirectCallFunctions;

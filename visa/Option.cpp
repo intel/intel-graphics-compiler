@@ -521,6 +521,18 @@ void Options::setOptionInternally(vISAOptions option, uint32_t value) {
 #endif
 }
 
+void Options::setOptionInternally(vISAOptions option, uint64_t value) {
+  m_vISAOptions.setUint64(option, value);
+
+#if (defined(_DEBUG) || defined(_INTERNAL))
+  if (m_vISAOptions.getBool(vISA_dumpVISAOptions)) {
+    std::cerr << std::setw(30) << vISAOptionsToStr[option] << " ";
+    m_vISAOptions.dump(option);
+    std::cerr << "\n";
+  }
+#endif
+}
+
 void Options::setOptionInternally(vISAOptions option, const char *str) {
   m_vISAOptions.setCstr(option, str);
 
@@ -539,6 +551,11 @@ void Options::setOption(vISAOptions option, bool val) {
 }
 
 void Options::setOption(vISAOptions option, uint32_t value) {
+  m_vISAOptions.setArgSetByUser(option);
+  setOptionInternally(option, value);
+}
+
+void Options::setOption(vISAOptions option, uint64_t value) {
   m_vISAOptions.setArgSetByUser(option);
   setOptionInternally(option, value);
 }

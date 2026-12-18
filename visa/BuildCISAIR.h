@@ -87,10 +87,16 @@ public:
   VISA_BUILDER_API void SetOption(vISAOptions option, uint32_t val) override {
     m_options.setOption(option, val);
   }
+  VISA_BUILDER_API void SetOption(vISAOptions option, uint64_t val) override {
+    m_options.setOption(option, val);
+  }
   VISA_BUILDER_API void SetOption(vISAOptions option,
                                   const char *val) override {
     const char* strval = ((val && val[0] != 0) ? val : nullptr);
     m_options.setOption(option, strval);
+  }
+  VISA_BUILDER_API std::string GetFullArgString() const override {
+    return m_options.getFullArgString();
   }
 
   // Used for inline asm code generation

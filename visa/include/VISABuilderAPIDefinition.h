@@ -1433,8 +1433,10 @@ public:
   VISA_BUILDER_API virtual bool GetOption(vISAOptions option) = 0;
   VISA_BUILDER_API virtual void SetOption(vISAOptions option, bool val) = 0;
   VISA_BUILDER_API virtual void SetOption(vISAOptions option, uint32_t val) = 0;
+  VISA_BUILDER_API virtual void SetOption(vISAOptions option, uint64_t val) = 0;
   VISA_BUILDER_API virtual void SetOption(vISAOptions option,
                                           const char *val) = 0;
+  VISA_BUILDER_API virtual std::string GetFullArgString() const = 0;
 
   VISA_BUILDER_API virtual void SetDirectCallFunctionSet(
       const std::unordered_set<std::string> &directCallFunctions) = 0;

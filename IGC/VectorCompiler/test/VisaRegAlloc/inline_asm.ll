@@ -10,8 +10,15 @@
 ; RUN: -finalizer-opts='-dumpcommonisa -isaasmToConsole' -o /dev/null | FileCheck %s
 ; RUN: %llc_opaque_ptrs %s -march=genx64 -mcpu=XeHPG -vc-skip-ocl-runtime-info \
 ; RUN: -finalizer-opts='-dumpcommonisa -isaasmToConsole' -o /dev/null | FileCheck %s
+; RUN: %llc_opaque_ptrs %s -march=genx64 -mcpu=XeHPG -vc-skip-ocl-runtime-info -genx-enable-asm-dumps -cg-print-finalizer-args -finalizer-opts='-emitLocation' -o %t.emit.out > %t.emit.log
+; RUN: FileCheck %s --check-prefix=EMIT-LOCATION < %t.emit.log
+; RUN: %llc_opaque_ptrs %s -march=genx64 -mcpu=XeHPG -vc-skip-ocl-runtime-info -genx-enable-asm-dumps -cg-print-finalizer-args -finalizer-opts='' -o %t.omit.out > %t.omit.log
+; RUN: FileCheck %s --check-prefix=NO-EMIT-LOCATION < %t.omit.log
 
 ; CHECK-NOT: (P{{[0-9]+}}) add (M1, 8) [[OUT:V[0-9]+]](0,0)<1> [[OUT]](0,0)<1;1,0> V{{[0-9]+}}(0,0)<1;1,0>
+; EMIT-LOCATION: Finalizer Parameters: -emitLocation
+; NO-EMIT-LOCATION: Finalizer Parameters:
+; NO-EMIT-LOCATION-NOT: -emitLocation
 
 target datalayout = "e-p:64:64-p3:32:32-p6:32:32-i64:64-n8:16:32:64"
 target triple = "spir64-unknown-unknown"

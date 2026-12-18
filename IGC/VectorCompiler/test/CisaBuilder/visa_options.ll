@@ -7,12 +7,18 @@
 ;============================ end_copyright_notice =============================
 
 
-; RUN: %llc_typed_ptrs  %s -march=genx64 -mcpu=Xe3PLPG -vc-skip-ocl-runtime-info -finalizer-opts='-dumpcommonisa -isaasmToConsole' -o /dev/null | FileCheck %s --check-prefixes=CHECK,CHECK-XE3PLPG
-; RUN: %llc_opaque_ptrs %s -march=genx64 -mcpu=Xe3PLPG -vc-skip-ocl-runtime-info -finalizer-opts='-dumpcommonisa -isaasmToConsole' -o /dev/null | FileCheck %s --check-prefixes=CHECK,CHECK-XE3PLPG
+; RUN: %llc_typed_ptrs  %s -march=genx64 -mcpu=Xe3PLPG -vc-skip-ocl-runtime-info -finalizer-opts='-dumpcommonisa -isaasmToConsole -abiver 7' -o /dev/null | FileCheck %s --check-prefixes=CHECK,CHECK-XE3PLPG
+; RUN: %llc_opaque_ptrs %s -march=genx64 -mcpu=Xe3PLPG -vc-skip-ocl-runtime-info -finalizer-opts='-dumpcommonisa -isaasmToConsole -abiver 7' -o /dev/null | FileCheck %s --check-prefixes=CHECK,CHECK-XE3PLPG
+; RUN: %llc_opaque_ptrs %s -march=genx64 -mcpu=Xe3PLPG -vc-skip-ocl-runtime-info -genx-enable-asm-dumps -cg-print-finalizer-args -finalizer-opts='-dumpcommonisa -isaasmToConsole -abiver 7 -hashmovs 17 34' -o - > %t
+; RUN: FileCheck %s --check-prefix=DIAG < %t
+; RUN: %llc_opaque_ptrs %s -march=genx64 -mcpu=Xe3PLPG -vc-skip-ocl-runtime-info -cg-print-finalizer-args -finalizer-opts='-dumpcommonisa' -o /dev/null | FileCheck %s --check-prefix=NO-ABIVER
 
 
 
 ; CHECK: Build option:
+; DIAG: Finalizer Parameters: {{.*}}-emitLocation{{.*}}-abiver 7{{.*}}-output{{.*}}-dumpcommonisa{{.*}}-hashmovs 17 34{{.*}}-enable320and448Vrt
+; NO-ABIVER: Finalizer Parameters:
+; NO-ABIVER-NOT: -abiver
 
 ; CHECK-XE3PLPG-DAG: -enable320and448Vrt
 
