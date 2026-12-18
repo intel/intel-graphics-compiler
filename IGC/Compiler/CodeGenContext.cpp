@@ -816,7 +816,8 @@ uint32_t CodeGenContext::getExpGRFSize() const { return 0; }
 
 bool CodeGenContext::allowATOB() {
   bool allow = type == ShaderType::COMPUTE_SHADER ||
-               (type == ShaderType::OPENCL_SHADER && !(getModuleMetaData()->NBarrierCnt > 0));
+               (type == ShaderType::OPENCL_SHADER && !(getModuleMetaData()->NBarrierCnt > 0) &&
+                !m_instrTypes.hasInlineAsmNamedBarrier);
 
   if (m_instrTypes.hasSplitBarrier && m_instrTypes.hasWorkgroupBarrier) {
     // The regular and split barrier cannnot share the
