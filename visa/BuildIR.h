@@ -2677,7 +2677,7 @@ public:
                          int &status) const;
   void lscEncodeDataOrder(LSC_DATA_ORDER t, uint32_t &desc, int &status) const;
   void lscEncodeCachingOpts(const LscOpInfo &opInfo, LSC_CACHE_OPTS cacheOpts,
-                            uint32_t &desc, int &status) const;
+                            uint32_t &desc, int &status);
   void lscEncodeAddrType(LSC_ADDR_TYPE at, uint32_t &desc, int &status) const;
 
   /// These functions are compute only variants of the encode functions used in

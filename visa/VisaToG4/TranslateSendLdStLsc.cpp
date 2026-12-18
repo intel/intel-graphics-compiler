@@ -871,6 +871,16 @@ int IR_Builder::translateLscUntypedInstUnified(
            opInfo.kind == LscOpInfo::ATOMIC,
         "unhandled LSC op class");
 
+  // Only some L1/L2/L3 combinations have an encoding (e.g. a two-level .ri.ca
+  // from vISA text becomes .ri.ca.uc, which has none). Report it instead of
+  // aborting in LSCComputeCachingEncodingLoad/Store.
+  uint32_t cacheEnc = 0;
+  if (!opInfo.isAtomic() &&
+      !LscTryEncodeCacheOptsL1L2L3(opInfo, cacheOpts, cacheEnc))
+    return recordInputError(opInfo.isLoad()
+                                ? "invalid cache-control options for load"
+                                : "invalid cache-control options for store");
+
   // if we have a stateful access and SS_IDX is out of bounds, then emulate
   // the offset
   const auto addrSizeType =
@@ -2104,13 +2114,11 @@ void IR_Builder::lscEncodeDataOrder(LSC_DATA_ORDER order, uint32_t &desc,
 
 void IR_Builder::lscEncodeCachingOpts(const LscOpInfo &opInfo,
                                       LSC_CACHE_OPTS cacheOpts, uint32_t &desc,
-                                      int &status) const {
+                                      int &status) {
   uint32_t cacheEnc = 0;
   if (!LscTryEncodeCacheOpts(opInfo, cacheOpts, cacheEnc,
-                             isLSCCacheOpt17_19())) {
-    vISA_ASSERT_INPUT(false, "unsupported caching options");
-    status = VISA_FAILURE;
-  }
+                             isLSCCacheOpt17_19()))
+    status = recordInputError("unsupported caching options");
 
   desc |= cacheEnc;
 }
