@@ -17,6 +17,7 @@ SPDX-License-Identifier: MIT
 #include "common/igc_regkeys.hpp"
 
 #include "common/LLVMWarningsPush.hpp"
+#include <llvm/ADT/DenseMap.h>
 #include <llvm/ADT/SetVector.h>
 #include <llvm/Analysis/PostDominators.h>
 #include <llvm/Analysis/ValueTracking.h>
@@ -58,6 +59,70 @@ bool IGC::shouldPropagateSwitches(const CodeGenContext &Ctx) {
 }
 
 namespace {
+// Like LowerSwitch, uses the most popular case destination if the default is unreachable.
+BasicBlock *getReachableDefault(const SwitchInst &SI) {
+  BasicBlock *Default = SI.getDefaultDest();
+  if (!isa<UnreachableInst>(IGCLLVM::getFirstNonPHIOrDbg(Default)))
+    return Default;
+
+  SmallDenseMap<BasicBlock *, unsigned, 8> Popularity;
+  unsigned MaxPopularity = 0;
+  BasicBlock *MostPopular = Default;
+
+  for (auto &Case : SI.cases()) {
+    BasicBlock *Dest = SI.getSuccessor(Case.getSuccessorIndex());
+    unsigned Count = ++Popularity[Dest];
+
+    if (Count > MaxPopularity) {
+      MaxPopularity = Count;
+      MostPopular = Dest;
+    }
+  }
+  return MostPopular;
+}
+
+// Replaces an unreachable default of SI, which would later become a jump to the
+// function exit, with the most popular case destination.
+bool replaceUnreachableDefault(SwitchInst &SI) {
+  BasicBlock *OldDefault = SI.getDefaultDest();
+  BasicBlock *NewDefault = getReachableDefault(SI);
+  if (NewDefault == OldDefault)
+    return false;
+
+  BasicBlock *BB = SI.getParent();
+  OldDefault->removePredecessor(BB);
+  SI.setDefaultDest(NewDefault);
+
+  unsigned NumRemoved = 0;
+  for (auto It = SI.case_begin(); It != SI.case_end();) {
+    if (It->getCaseSuccessor() == NewDefault) {
+      It = SI.removeCase(It);
+      ++NumRemoved;
+    } else {
+      ++It;
+    }
+  }
+
+  // Keep one PHI entry for the new default edge.
+  for (unsigned I = 1; I < NumRemoved; ++I)
+    NewDefault->removePredecessor(BB, /*KeepOneInputPHIs=*/true);
+
+  // The branch weights no longer match the cases.
+  SI.setMetadata(LLVMContext::MD_prof, nullptr);
+  return true;
+}
+
+// Replaces the unreachable defaults of the switches in F. Only the lowerings
+// after the optimizer do it: the optimizer still uses an unreachable default
+// (e.g. GVN learns the value in each case) and SimplifyCFG puts it back.
+bool replaceUnreachableDefaults(Function &F) {
+  bool Changed = false;
+  for (BasicBlock &BB : F)
+    if (auto *SI = dyn_cast<SwitchInst>(BB.getTerminator()))
+      Changed |= replaceUnreachableDefault(*SI);
+  return Changed;
+}
+
 // Returns whether a switch fits in a jump table that is likely faster than a compare tree.
 bool mayBecomeJumpTable(const SwitchInst &SI) {
   std::optional<SwitchJumpTable> Table = getSwitchJumpTable(SI);
@@ -65,7 +130,7 @@ bool mayBecomeJumpTable(const SwitchInst &SI) {
     return false;
 
   // The destination of each table entry.
-  const BasicBlock *Default = SI.getDefaultDest();
+  const BasicBlock *Default = getReachableDefault(SI);
   SmallVector<const BasicBlock *, 64> Entries(Table->NumEntries, Default);
   for (auto &Case : SI.cases())
     Entries[Table->getEntry(Case.getCaseValue()->getValue())] = Case.getCaseSuccessor();
@@ -316,8 +381,10 @@ public:
     } else {
       // The divergent switches were lowered in the first run; the ones found
       // later are left for WIAnalysis.
-      for (Function &F : M)
+      for (Function &F : M) {
         Changed |= lowerSwitchesExcept(F, mayBecomeJumpTable, FAM);
+        Changed |= replaceUnreachableDefaults(F);
+      }
     }
     FAM.clear();
     return Changed;
@@ -344,7 +411,9 @@ public:
     auto BecomesJumpTable = [&](const SwitchInst &SI) {
       return WI.isUniform(SI.getCondition()) && mayBecomeJumpTable(SI);
     };
-    return lowerSwitchesExcept(F, BecomesJumpTable, FAM);
+    bool Changed = lowerSwitchesExcept(F, BecomesJumpTable, FAM);
+    Changed |= replaceUnreachableDefaults(F);
+    return Changed;
   }
 
 private:
