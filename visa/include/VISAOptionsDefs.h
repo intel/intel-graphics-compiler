@@ -628,8 +628,8 @@ DEF_VISA_OPTION(vISA_LraFFWindowSize, ET_INT32, "-lraFFWindowSize", UNUSED, 12)
 DEF_VISA_OPTION(vISA_RAAntiDepRecolorRotation, ET_INT32,
                 "-raAntiDepRecolorRotation", UNUSED, 3)
 
-DEF_VISA_OPTION(vISA_RABlockLocalScan, ET_BOOL, "-raBlockLocalScan", UNUSED,
-                false)
+DEF_VISA_OPTION(vISA_RABlockLocalScan, ET_BOOL_TRUE, "-raBlockLocalScan",
+                UNUSED, true)
 // How far either side of a send the block-local scan reaches, in instructions.
 //
 // The window does two jobs, and both want the same reach. It bounds which

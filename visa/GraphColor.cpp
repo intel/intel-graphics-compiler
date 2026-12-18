@@ -8444,17 +8444,17 @@ bool GraphColor::assignColors(ColorHeuristic colorHeuristicGRF,
   // block-local value rather than only the reused SLM load dests, so it takes
   // the kernel when it is eligible and the rotation is the fallback.
   //
-  // Eligible means: vISA_RABlockLocalScan asked for, the FIRST_FIT path,
-  // coloring succeeded with no spills, and no stack calls, whose ABI pins
-  // registers this has no model of.
+  // Eligible means: vISA_RABlockLocalScan on (the default), the FIRST_FIT
+  // path, coloring succeeded with no spills, and no stack calls, whose ABI
+  // pins registers this has no model of.
   //
   // breakSLMLoadSendAntiDep re-tests the first three itself and returns if they
   // do not hold, so the else branch costs nothing when the kernel was simply
   // ineligible for both. It does NOT exclude stack calls, which is deliberate:
   // a stack-call kernel falls to the rotation and is still served, because the
   // rotation only relabels registers coloring already assigned and so needs no
-  // model of the ABI. The same applies when vISA_RABlockLocalScan is off, which
-  // is the default.
+  // model of the ABI. The same applies when -raBlockLocalScan false turns the
+  // scan off.
   if (builder.getOption(vISA_RABlockLocalScan) &&
       colorHeuristicGRF == FIRST_FIT && spilledLRs.empty() &&
       liveAnalysis.livenessClass(G4_GRF) && !kernel.fg.getHasStackCalls() &&
