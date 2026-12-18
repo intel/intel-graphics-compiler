@@ -1038,6 +1038,8 @@ int Optimizer::optimization() {
   // rename registers.
   runPass(PI_renameRegister);
 
+  runPass(PI_localCSEForSendPayloadCopy);
+
   runPass(PI_localDefHoisting);
 
   runPass(PI_removePartialMovs);
@@ -1046,8 +1048,6 @@ int Optimizer::optimization() {
 
   // remove redundant movs and fold some other patterns
   runPass(PI_localCopyPropagation);
-
-  runPass(PI_localCSEForSendPayloadCopy);
 
   // fold some binary operations
   runPass(PI_localInstCombine);
@@ -3147,331 +3147,312 @@ void Optimizer::removePartialMovs() {
   }
 }
 
-// Check if the src1 preparation instructions are all mov or not
-static bool isAllDefinedByCopy(
-    G4_INST *send,
-    std::map<G4_INST *, std::vector<G4_INST *>> &sendPayLoadCopyMap) {
-  int src1DefNum = 0;
-  for (auto DI = send->def_begin(), DE = send->def_end(); DI != DE; ++DI) {
-    if ((*DI).second == Opnd_src1)
-      src1DefNum++;
-  }
-  return src1DefNum == sendPayLoadCopyMap[send].size();
+namespace {
+// Local CSE of send payload copies (localCSEForSendPayloadCopy).
+//
+// The translator builds a fresh payload variable for every send, e.g.
+//
+//   mov (32) M1(0,0) U          mov (32) M2(0,0) U
+//   mov (32) M1(2,0) V          mov (32) M2(2,0) V
+//   send ... M1 ...             send ... M2 ...
+//
+// When a later send in the same BB has a payload operand built only from
+// copies that write the same values to the same payload locations as an
+// earlier send's copies, the later send can read the earlier payload (M1) and
+// its own copies (into M2) are removed. One differing copy is allowed: it is
+// kept and retargeted into the shared payload.
+
+// Payload copies of one payload operand of one send, sorted by dst offset.
+using PayloadCopies = std::vector<G4_INST *>;
+// Local ids of the instructions writing each root declare of a BB, ascending.
+using WriteIdMap = std::unordered_map<const G4_Declare *, std::vector<int>>;
+
+G4_Declare *getRootDcl(G4_Operand *opnd) {
+  G4_Declare *dcl = opnd ? opnd->getTopDcl() : nullptr;
+  return dcl ? dcl->getRootDeclare() : nullptr;
 }
 
-// Check if the source operands of the payload mov instructions of the sends are
-// same same or not
-bool canDoCSEForSendPayloadCopies(
-    G4_INST *prevInst, G4_INST *succInst,
-    std::map<G4_INST *, std::vector<G4_INST *>> &sendPayLoadCopyMap,
-    std::map<G4_INST *, std::vector<G4_INST *>> &sendPayLoadRedefinedCopyMap,
-    std::map<G4_INST *, std::vector<std::pair<G4_INST *, G4_INST *>>>
-        &sendUnRemovedPayLoadCopyMap,
-    IR_Builder &builder) {
-  if (prevInst->getMaskOffset() != succInst->getMaskOffset()) {
+// Return true if an instruction with a local id in (lo, hi) writes dcl.
+bool isWrittenBetween(const WriteIdMap &writes, const G4_Declare *dcl, int lo,
+                      int hi) {
+  auto it = writes.find(dcl);
+  if (it == writes.end())
     return false;
-  }
+  auto next = std::upper_bound(it->second.begin(), it->second.end(), lo);
+  return next != it->second.end() && *next < hi;
+}
 
-  if (prevInst->getExecSize() != succInst->getExecSize()) {
+// A payload copy must be an unpredicated mov of an immediate or of a direct
+// GRF region whose writes are all visible as dsts (not address taken, not a
+// flag written by condMod). canPropagate() has already rejected non-movs, sat,
+// condMod and global dsts.
+bool isTrackablePayloadCopy(G4_INST *copy) {
+  if (copy->getPredicate())
     return false;
-  }
+  G4_DstRegRegion *dst = copy->getDst();
+  if (dst->isIndirect() || !getRootDcl(dst))
+    return false;
+  G4_Operand *src = copy->getSrc(0);
+  if (src->isImm())
+    return true;
+  if (!src->isSrcRegRegion() || src->asSrcRegRegion()->isIndirect() ||
+      src->isAreg())
+    return false;
+  G4_Declare *srcDcl = getRootDcl(src);
+  return srcDcl && srcDcl->useGRF() && !srcDcl->getAddressed();
+}
 
-  // Same SFID
-  G4_SendgDesc *prevSendDesc =
-      static_cast<G4_SendgDesc *>(prevInst->getMsgDesc());
-  G4_SendgDesc *succSendDesc =
-      static_cast<G4_SendgDesc *>(succInst->getMsgDesc());
-  if (!prevSendDesc || !succSendDesc)
-    return false;
-  if (prevSendDesc->getSFID() != succSendDesc->getSFID())
-    return false;
+// Return true if the copies write the same payload bytes under the same
+// execution control.
+bool isSameCopyLayout(G4_INST *a, G4_INST *b) {
+  G4_DstRegRegion *dstA = a->getDst();
+  G4_DstRegRegion *dstB = b->getDst();
+  return a->getExecSize() == b->getExecSize() &&
+         a->getMaskOffset() == b->getMaskOffset() &&
+         a->isWriteEnableInst() == b->isWriteEnableInst() &&
+         dstA->getLeftBound() == dstB->getLeftBound() &&
+         dstA->getRightBound() == dstB->getRightBound() &&
+         dstA->getHorzStride() == dstB->getHorzStride() &&
+         dstA->getType() == dstB->getType();
+}
 
-  if (!prevInst->getSrc(1) || !prevInst->getSrc(1)->getTopDcl() ||
-      !succInst->getSrc(1) || !succInst->getSrc(1)->getTopDcl())
-    return false;
-  // Same variable size
-  if (prevInst->getSrc(1)->getTopDcl()->getByteSize() !=
-      succInst->getSrc(1)->getTopDcl()->getByteSize())
-    return false;
+// Return true if the copies read the same value, provided that the source is
+// not written between them. compareOperand() is not enough here: it compares
+// footprints and ignores source modifiers and types.
+bool isSameCopySource(G4_INST *a, G4_INST *b) {
+  G4_Operand *srcA = a->getSrc(0);
+  G4_Operand *srcB = b->getSrc(0);
+  if (srcA->isImm() || srcB->isImm())
+    return srcA->isImm() && srcB->isImm() &&
+           srcA->asImm()->isEqualTo(*srcB->asImm());
+  return srcA->asSrcRegRegion()->sameSrcRegRegion(*srcB->asSrcRegRegion());
+}
 
-  // Same variable already, no need
-  if (prevInst->getSrc(1)->getTopDcl()->getRootDeclare() ==
-      succInst->getSrc(1)->getTopDcl()->getRootDeclare())
-    return false;
-
-  // Same mov instruction number
-  if (sendPayLoadCopyMap[prevInst].size() !=
-      sendPayLoadCopyMap[succInst].size())
-    return false;
-
-  // Same destination offset
-  std::vector<std ::pair<G4_INST *, G4_INST *>> diffCopies;
-  for (size_t i = 0; i < sendPayLoadCopyMap[prevInst].size(); i++) {
-    G4_Operand *src1 = sendPayLoadCopyMap[prevInst][i]->getSrc(0);
-    G4_Operand *src2 = sendPayLoadCopyMap[succInst][i]->getSrc(0);
-    G4_Operand *dst1 = sendPayLoadCopyMap[prevInst][i]->getDst();
-    G4_Operand *dst2 = sendPayLoadCopyMap[succInst][i]->getDst();
-
-    if (sendPayLoadCopyMap[prevInst][i]->getMaskOffset() !=
-        sendPayLoadCopyMap[succInst][i]->getMaskOffset()) {
+// Sort the copies by dst offset. Return true if
+// - no two copies write the same bytes, so that the payload content does not
+//   depend on the copy order,
+// - every copy writes only bytes that the payload operand reads, so that a
+//   copy retargeted into the shared payload cannot clobber other bytes of it,
+// - the copies write every byte that the payload operand reads, so that no
+//   part of the payload comes from another def or another BB.
+bool sortAndCheckCopies(G4_Operand *payload, PayloadCopies &copies,
+                        const IR_Builder &builder) {
+  std::sort(copies.begin(), copies.end(), [](G4_INST *a, G4_INST *b) {
+    return a->getDst()->getLeftBound() < b->getDst()->getLeftBound();
+  });
+  for (size_t i = 1; i < copies.size(); ++i)
+    if (copies[i - 1]->getDst()->getRightBound() >=
+        copies[i]->getDst()->getLeftBound())
       return false;
-    }
-
-    if (sendPayLoadCopyMap[prevInst][i]->getExecSize() !=
-        sendPayLoadCopyMap[succInst][i]->getExecSize()) {
-      return false;
-    }
-
-    if ((dst1->asDstRegRegion()->getRegOff() !=
-         dst2->asDstRegRegion()->getRegOff()) ||
-        (dst1->asDstRegRegion()->getSubRegOff() !=
-         dst2->asDstRegRegion()->getSubRegOff())) {
-      return false;
-    }
-    if (src1->compareOperand(src2, builder) != Rel_eq) {
-      diffCopies.push_back(std::make_pair(sendPayLoadCopyMap[succInst][i],
-                                          sendPayLoadCopyMap[prevInst][i]));
-    }
-  }
-
-  // More than 1 diff
-  if (diffCopies.size() > 1) {
+  if (copies.front()->getDst()->getLeftBound() < payload->getLeftBound() ||
+      copies.back()->getDst()->getRightBound() > payload->getRightBound())
     return false;
-  }
 
-  // Too many different copies
-  if (((float)diffCopies.size() / sendPayLoadCopyMap[prevInst].size()) > 0.15) {
+  G4_Declare *dcl = getRootDcl(payload);
+  BitSet unwritten(dcl->getByteSize(), false);
+  payload->updateFootPrint(unwritten, true, builder);
+  for (G4_INST *copy : copies) {
+    if (getRootDcl(copy->getDst()) != dcl)
+      return false;
+    copy->getDst()->updateFootPrint(unwritten, false, builder);
+  }
+  return unwritten.isEmpty();
+}
+
+// Payload copy CSE for one payload operand (src0 or src1) of the sends in bb.
+// Return true if the IR changed.
+bool cseSendPayloadCopiesInBB(G4_BB *bb, Gen4_Operand_Number opndNum,
+                              IR_Builder &builder) {
+  vASSERT(opndNum == Opnd_src0 || opndNum == Opnd_src1);
+  const int srcIdx = opndNum == Opnd_src0 ? 0 : 1;
+  bb->resetLocalIds();
+
+  std::unordered_map<G4_INST *, PayloadCopies> sendCopies;
+  std::vector<G4_INST *> sends;
+  WriteIdMap writes;
+  for (G4_INST *inst : *bb) {
+    if (inst->isSend())
+      sends.push_back(inst);
+    G4_DstRegRegion *dst = inst->getDst();
+    if (!dst || dst->isNullReg())
+      continue;
+    if (G4_Declare *dcl = getRootDcl(dst))
+      writes[dcl].push_back(inst->getLocalId());
+
+    if (inst->canPropagate() == G4_INST::SuperMov || inst->use_size() != 1)
+      continue;
+    G4_INST *useInst = inst->use_front().first;
+    if (useInst->isSend() && inst->use_front().second == opndNum &&
+        isTrackablePayloadCopy(inst))
+      sendCopies[useInst].push_back(inst);
+  }
+  if (sendCopies.size() < 2)
     return false;
-  }
 
-  if (diffCopies.size()) {
-    auto iter = sendPayLoadRedefinedCopyMap.find(prevInst);
-    bool hasPartialDefined = (iter != sendPayLoadRedefinedCopyMap.end());
-    // If there is un-removed copy instructions in previous send payload
-    // removing, in the following send, the redefine can only happen in the
-    // un-revmoed copy instructions. Otherwise, wrong value will be used in
-    // following send.
-    //
-    // Such as in following sends, if M4 is replaced with M2, the source of
-    // first M4 mov must be kept because of redefine. In this case M2 cannot be
-    // used to replace M8. Because M2(0,0) value is redefined by V0048.
-    //
-    // mov (32)             M2(0,0)<1>:w
-    // V0045(0,0)<1;1,0>:w
-    // mov (32)             M2(1,0)<1>:w  V0046(0,0)<1;1,0>:w
-    // sends.smpl (32)      V0047(0,0):w samplerHeader(0,0) M2(0,0) ...
-    //
-    // mov (32)             M4(0,0)<1>:w  V0048(0,0)<1;1,0>:w
-    // mov (32)             M4(1,0)<1>:w  V0046(0,0)<1;1,0>:w
-    // sends.smpl (32)      V0049(0,0):w samplerHeader(0,0) M4(0,0)
-    //
-    // mov (32)             M8(0,0)<1>:w  V0045(0,0)<1;1,0>:w
-    // mov (32)             M8(1,0)<1>:w  V0050(0,0)<1;1,0>:w
-    // sends.smpl (32)      V0052(0,0):w samplerHeader(0,0) M8(0,0) ...
-    if (hasPartialDefined) {
-      for (auto diffCopy : diffCopies) {
-        auto orgCopy = diffCopy.second;
-        if (std::find((*iter).second.begin(), (*iter).second.end(), orgCopy) ==
-            (*iter).second.end()) {
-          return false;
+  // Return the copies of the send's payload operand if they alone define it.
+  auto getPayloadCopies = [&](G4_INST *send) -> PayloadCopies * {
+    auto it = sendCopies.find(send);
+    if (it == sendCopies.end())
+      return nullptr;
+    // A message header may be updated in place by later passes. The src1 of a
+    // non-split send is the message descriptor, not a payload. An EOT send's
+    // payload is bound to the last GRFs; sharing it would extend that binding.
+    if ((opndNum == Opnd_src0 && send->getMsgDescRaw() &&
+         send->getMsgDescRaw()->isHeaderPresent()) ||
+        (opndNum == Opnd_src1 && !send->isSplitSend()) || send->isEOT())
+      return nullptr;
+    G4_Operand *payload = send->getSrc(srcIdx);
+    if (!payload || !payload->isSrcRegRegion() || !getRootDcl(payload) ||
+        !getRootDcl(payload)->useGRF())
+      return nullptr;
+    unsigned numDefs = 0;
+    for (auto I = send->def_begin(), E = send->def_end(); I != E; ++I)
+      if (I->second == opndNum)
+        ++numDefs;
+    if (numDefs != it->second.size() ||
+        !sortAndCheckCopies(payload, it->second, builder))
+      return nullptr;
+    return &it->second;
+  };
+
+  // Sends whose payload operand is defined only by its copies, in program
+  // order.
+  std::vector<std::pair<G4_INST *, PayloadCopies *>> candidates;
+  for (G4_INST *send : sends)
+    if (PayloadCopies *copies = getPayloadCopies(send))
+      candidates.emplace_back(send, copies);
+  if (candidates.size() < 2)
+    return false;
+
+  // Retargeted copies write candidate payloads, and these writes are not in
+  // the write map, so copies that read a candidate payload are not compared.
+  std::unordered_set<const G4_Declare *> payloadDcls;
+  for (auto &candidate : candidates)
+    payloadDcls.insert(getRootDcl(candidate.first->getSrc(srcIdx)));
+
+  std::unordered_set<G4_INST *> reusesOtherPayload;
+  std::unordered_set<G4_INST *> removedCopies;
+  for (size_t t = 0; t < candidates.size(); ++t) {
+    G4_INST *target = candidates[t].first;
+    PayloadCopies *targetCopies = candidates[t].second;
+    if (reusesOtherPayload.count(target))
+      continue;
+    G4_Operand *payload = target->getSrc(srcIdx);
+    G4_Declare *payloadDcl = getRootDcl(payload);
+    G4_SendDesc *targetDesc = target->getMsgDesc();
+    const int targetId = target->getLocalId();
+    // The copies that define the current content of the shared payload. A
+    // retargeted copy of a reusing send replaces the entry it overwrites.
+    PayloadCopies current = *targetCopies;
+    // The last send that reads the shared payload.
+    int lastReaderId = targetId;
+    // Once the shared payload is overwritten (including by the target's own
+    // dst), no later send can read it.
+    int payloadLimitId = INT_MAX;
+    auto payloadWrites = writes.find(payloadDcl);
+    if (payloadWrites != writes.end()) {
+      auto next = std::lower_bound(payloadWrites->second.begin(),
+                                   payloadWrites->second.end(), targetId);
+      if (next != payloadWrites->second.end())
+        payloadLimitId = *next;
+    }
+
+    for (size_t s = t + 1; s < candidates.size(); ++s) {
+      G4_INST *send = candidates[s].first;
+      PayloadCopies *copies = candidates[s].second;
+      const int sendId = send->getLocalId();
+      if (sendId > payloadLimitId)
+        break;
+      // Already reads the payload of an earlier send.
+      if (reusesOtherPayload.count(send) || copies->size() != current.size())
+        continue;
+      G4_Operand *sendPayload = send->getSrc(srcIdx);
+      G4_Declare *sendPayloadDcl = getRootDcl(sendPayload);
+      G4_SendDesc *sendDesc = send->getMsgDesc();
+      // The shared payload must be aligned at least as strictly as the one it
+      // replaces.
+      if (sendPayloadDcl == payloadDcl ||
+          (sendPayloadDcl->isEvenAlign() && !payloadDcl->isEvenAlign()) ||
+          sendPayloadDcl->getSubRegAlign() > payloadDcl->getSubRegAlign() ||
+          getRootDcl(send->getDst()) == payloadDcl ||
+          sendPayload->getLeftBound() != payload->getLeftBound() ||
+          sendPayload->getRightBound() != payload->getRightBound() ||
+          send->getExecSize() != target->getExecSize() ||
+          send->getMaskOffset() != target->getMaskOffset() ||
+          send->isWriteEnableInst() != target->isWriteEnableInst() ||
+          !sendDesc || !targetDesc ||
+          sendDesc->getSFID() != targetDesc->getSFID())
+        continue;
+
+      std::vector<size_t> diffs;
+      bool canReuse = true;
+      for (size_t i = 0; i < current.size() && canReuse && diffs.size() <= 1;
+           ++i) {
+        G4_INST *cur = current[i];
+        G4_INST *copy = (*copies)[i];
+        if (!isSameCopyLayout(cur, copy)) {
+          canReuse = false;
+        } else if (!isSameCopySource(cur, copy)) {
+          // The copy is kept and writes the shared payload, so every send
+          // that reads the old content must come before it.
+          diffs.push_back(i);
+          canReuse = copy->getLocalId() > lastReaderId;
+        } else if (!cur->getSrc(0)->isImm()) {
+          // The source must hold the same value at both copies.
+          G4_Declare *srcDcl = getRootDcl(cur->getSrc(0));
+          int lo = std::min(cur->getLocalId(), copy->getLocalId());
+          int hi = std::max(cur->getLocalId(), copy->getLocalId());
+          canReuse = !payloadDcls.count(srcDcl) &&
+                     !isWrittenBetween(writes, srcDcl, lo, hi);
         }
       }
-    }
-    for (auto diffCopy : diffCopies) {
-      auto eraseIter =
-          std::find(sendPayLoadCopyMap[succInst].begin(),
-                    sendPayLoadCopyMap[succInst].end(), diffCopy.first);
-      if (eraseIter != sendPayLoadCopyMap[succInst].end())
-        sendPayLoadCopyMap[succInst].erase(eraseIter);
-      sendUnRemovedPayLoadCopyMap[succInst].push_back(diffCopy);
-      if (!hasPartialDefined) {
-        sendPayLoadRedefinedCopyMap[prevInst].push_back(diffCopy.second);
+      // Allow at most one differing copy, and only if it is at most 15% of
+      // the copies.
+      if (!canReuse || diffs.size() > 1 ||
+          diffs.size() * 100 > current.size() * 15)
+        continue;
+
+      for (size_t i : diffs) {
+        G4_INST *copy = (*copies)[i];
+        copy->setDest(builder.duplicateOperand(current[i]->getDst()));
+        current[i] = copy;
       }
+      for (size_t i = 0; i < copies->size(); ++i) {
+        if (std::find(diffs.begin(), diffs.end(), i) != diffs.end())
+          continue;
+        G4_INST *copy = (*copies)[i];
+        copy->removeAllDefs();
+        copy->removeAllUses();
+        removedCopies.insert(copy);
+      }
+      send->setSrc(builder.duplicateOperand(payload), srcIdx);
+      reusesOtherPayload.insert(send);
+      lastReaderId = sendId;
     }
   }
 
-  return true;
+  for (auto it = bb->begin(); it != bb->end();) {
+    if (removedCopies.count(*it))
+      it = bb->erase(it);
+    else
+      ++it;
+  }
+  return !reusesOtherPayload.empty();
 }
+} // namespace
 
 void Optimizer::localCSEForSendPayloadCopy() {
-  for (G4_BB *bb : fg) {
-    bb->resetLocalIds();
-
-    // The mapping between send and payload copy instructions
-    std::map<G4_INST *, std::vector<G4_INST *>> sendPayLoadCopyMap;
-    std::map<G4_INST *, std::vector<std::pair<G4_INST *, G4_INST *>>>
-        sendUnRemovedPayLoadCopyMap;
-    std::map<G4_INST *, std::vector<G4_INST *>> sendPayLoadRedefinedCopyMap;
-    // bool, 0: send use instsruction, 1: define copy source instruction
-    std::vector<std::pair<G4_INST *, bool>> sendInstList;
-    // Declares used for redefine checking
-    std::vector<G4_Declare *> usedNoneLocalDeclares;
-
-    INST_LIST_ITER ii = bb->begin(), iend(bb->end());
-    while (ii != iend) {
-      G4_INST *inst = *ii;
-      G4_Operand *dst = inst->getDst();
-      if (!dst) {
-        ii++;
-        continue;
-      }
-
-      // If the copy source is redefined, insert the redefine instruction, which
-      // will be used to reset the CSE
-      G4_Declare *dstDcl = dst->getTopDcl();
-      if (dstDcl)
-        dstDcl = dstDcl->getRootDeclare();
-      if (dstDcl && usedNoneLocalDeclares.size() &&
-          std::find(usedNoneLocalDeclares.begin(), usedNoneLocalDeclares.end(),
-                    dstDcl) != usedNoneLocalDeclares.end()) {
-        sendInstList.push_back(std::make_pair(inst, 1));
-      }
-
-      // Use canPropagate to remove illegal mov
-      G4_INST::MovType MT = inst->canPropagate();
-      // Skip super mov.
-      if (MT == G4_INST::SuperMov) {
-        ii++;
-        continue;
-      }
-
-      // Will only be used in the send
-      if (inst->use_size() != 1) {
-        ii++;
-        continue;
-      }
-      G4_INST *useInst = inst->use_front().first;
-      if (!useInst->isSend()) {
-        ii++;
-        continue;
-      }
-
-      // Only handle the mov inststructoin for the src1 payload of send
-      if (inst->use_front().second != Opnd_src1) {
-        ii++;
-        continue;
-      }
-
-      if (inst->def_size() != 1) {
-        G4_Operand *src = inst->getSrc(0);
-        if (!src || (!src->isImm() && !src->getTopDcl())) {
-          ii++;
-          continue;
-        }
-        // The source of mov is not defined once, or is global
-        if (!src->isImm())
-          usedNoneLocalDeclares.push_back(src->getTopDcl()->getRootDeclare());
-      }
-
-      // Push the mov instruction to the map with send as key
-      sendPayLoadCopyMap[useInst].push_back(inst);
-      // Add the send instruction to a vector
-      if (std::find_if(sendInstList.begin(), sendInstList.end(),
-                       [&useInst](std::pair<G4_INST *, bool> &p) {
-                         return p.first == useInst && p.second == 0;
-                       }) == sendInstList.end())
-        sendInstList.push_back(std::make_pair(useInst, 0));
-
-      ii++;
-    }
-
-    // Sort according local ID of send instructions
-    std::sort(sendInstList.begin(), sendInstList.end(),
-              [&](std::pair<G4_INST *, bool> &pair1,
-                  std::pair<G4_INST *, bool> &pair2) {
-                if (pair1.first->getLocalId() < pair2.first->getLocalId())
-                  return true;
-                // if the send instruction redefined the source of a copy, put
-                // it in front
-                if (pair1.first->getLocalId() == pair2.first->getLocalId())
-                  return pair1.second == 1;
-                return false;
-              });
-
-    // Filter off the send instruction whose payload is not from mov instruction
-    std::vector<std::pair<G4_INST *, bool>> sendCopyInstList;
-    for (auto sendInst : sendInstList) {
-      if (sendInst.second ||
-          isAllDefinedByCopy(sendInst.first, sendPayLoadCopyMap))
-        sendCopyInstList.push_back(sendInst);
-    }
-
-    // Check if there is common mov instruction can be removed
-    std::vector<std::pair<G4_INST *, bool>>::iterator sendIterator =
-        sendCopyInstList.begin();
-    std::map<G4_INST *, std::vector<G4_INST *>> sendCSECopyMap;
-    std::vector<G4_INST *> sendCSECopyInstList;
-    std::vector<G4_INST *> sendsUseOtherCopies;
-    // Scan the ordered send instructions
-    while (sendIterator != sendCopyInstList.end()) {
-      // If find redefine of copy source
-      // FIXME, redefine of which?
-      if ((*sendIterator).second) {
-        sendIterator++;
-        continue;
-      }
-
-      G4_INST *CSECopyReuseTarget = (*sendIterator).first;
-      // Already use the variable of other send
-      if (std::find(sendsUseOtherCopies.begin(), sendsUseOtherCopies.end(),
-                    CSECopyReuseTarget) != sendsUseOtherCopies.end()) {
-        sendIterator++;
-        continue;
-      }
-
-      // Search following sends
-      std::vector<std::pair<G4_INST *, bool>>::iterator searchIterator =
-          sendIterator;
-      searchIterator++;
-      while (searchIterator != sendCopyInstList.end()) {
-        // Redefine happens
-        if ((*searchIterator).second) {
-          break;
-        }
-
-        G4_INST *sendInst = (*searchIterator).first;
-        // Check if all the source opearnds of mov instructions are same
-        if (canDoCSEForSendPayloadCopies(
-                CSECopyReuseTarget, sendInst, sendPayLoadCopyMap,
-                sendPayLoadRedefinedCopyMap, sendUnRemovedPayLoadCopyMap,
-                builder)) {
-          // Add send instruction to the array which can reuse the src1 of
-          // target send
-          sendCSECopyMap[CSECopyReuseTarget].push_back(sendInst);
-          sendsUseOtherCopies.push_back(sendInst);
-        }
-
-        searchIterator++;
-      }
-
-      sendIterator++;
-    }
-
-    // Remove the mov instruction and duplicate send src1 opearnd
-    for (auto sendCSECopy : sendCSECopyMap) {
-      G4_INST *orgInst = sendCSECopy.first;
-      G4_Operand *src1 = orgInst->getSrc(1);
-      for (auto sendInst : sendCSECopy.second) {
-        // Remove all the payload mov instructions of current send
-        for (auto copyInst : sendPayLoadCopyMap[sendInst]) {
-          bb->remove(copyInst);
-        }
-
-        // Change dst of un-removed payload copy
-        for (auto copyInst : sendUnRemovedPayLoadCopyMap[sendInst]) {
-          G4_INST *currCopy = copyInst.first;
-          G4_INST *orgCopy = copyInst.second;
-          currCopy->setDest(builder.duplicateOperand(orgCopy->getDst()));
-        }
-
-        // Replace the src1 with the src1 of previous send
-        G4_Operand *newSrc1 = builder.duplicateOperand(src1);
-        sendInst->setSrc(newSrc1, 1);
-      }
+  // src0 first: it is the address payload of sendg/LSC messages.
+  for (Gen4_Operand_Number opndNum : {Opnd_src0, Opnd_src1}) {
+    bool changed = false;
+    for (G4_BB *bb : fg)
+      changed |= cseSendPayloadCopiesInBB(bb, opndNum, builder);
+    if (changed) {
+      // Removed copies and rewritten payload operands invalidate def-use.
+      kernel.fg.resetLocalDataFlowData();
+      kernel.fg.localDataFlowAnalysis();
     }
   }
-  kernel.fg.resetLocalDataFlowData();
-  kernel.fg.localDataFlowAnalysis();
 }
 
 void Optimizer::localCopyPropagation() {
