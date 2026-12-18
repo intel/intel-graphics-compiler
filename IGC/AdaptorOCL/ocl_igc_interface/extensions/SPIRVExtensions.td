@@ -388,21 +388,17 @@ def SPV_INTEL_subgroup_matrix_multiply_accumulate : Extension<
   AllOf<[isCoreChildOf<IGFX_XE_HPG_CORE>, Not<ExactPlatform<IGFX_METEORLAKE>>, Not<ExactPlatform<IGFX_ARROWLAKE>>]>
 >;
 
-def SPV_INTEL_subgroup_matrix_multiply_accumulate_float4 : ExperimentalExtension<
+def SPV_INTEL_subgroup_matrix_multiply_accumulate_float4 : Extension<
   "SPV_INTEL_subgroup_matrix_multiply_accumulate_float4",
-  [ Capability<"MatrixAPackedFloat4E2M1INTEL">,
-    Capability<"MatrixBPackedFloat4E2M1INTEL"> ],
-  "https://github.com/intel/llvm/blob/sycl/sycl/doc/design/spirv-extensions/SPV_INTEL_subgroup_matrix_multiply_accumulate_float4.asciidoc",
+  [ CapabilityWithManualId<"Float4MatrixMultiplyAccumulateINTEL", 6210> ],
+  "https://github.khronos.org/SPIRV-Registry/extensions/INTEL/SPV_INTEL_subgroup_matrix_multiply_accumulate_float4.html",
   AllOf<[isCoreChildOf<IGFX_XE3P_CORE>, Not<ExactPlatform<IGFX_NVL>>]>
 >;
 
-def SPV_INTEL_subgroup_matrix_multiply_accumulate_float8 : ExperimentalExtension<
+def SPV_INTEL_subgroup_matrix_multiply_accumulate_float8 : Extension<
   "SPV_INTEL_subgroup_matrix_multiply_accumulate_float8",
-  [ Capability<"MatrixAPackedFloat8E4M3INTEL">,
-    Capability<"MatrixBPackedFloat8E4M3INTEL">,
-    Capability<"MatrixAPackedFloat8E5M2INTEL">,
-    Capability<"MatrixBPackedFloat8E5M2INTEL"> ],
-  "https://github.com/intel/llvm/blob/sycl/sycl/doc/design/spirv-extensions/SPV_INTEL_subgroup_matrix_multiply_accumulate_float8.asciidoc",
+  [ CapabilityWithManualId<"Float8MatrixMultiplyAccumulateINTEL", 6209> ],
+  "https://github.khronos.org/SPIRV-Registry/extensions/INTEL/SPV_INTEL_subgroup_matrix_multiply_accumulate_float8.html",
   isCoreChildOf<IGFX_XE3P_CORE>
 >;
 

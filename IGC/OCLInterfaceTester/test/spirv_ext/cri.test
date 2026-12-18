@@ -175,6 +175,18 @@
 # CHECK-NEXT:     - id: 6236
 # CHECK-NEXT:       name: SubgroupMatrixMultiplyAccumulateINTEL
 #
+# CHECK-NEXT: - name: SPV_INTEL_subgroup_matrix_multiply_accumulate_float4
+# CHECK-NEXT:   spec_url: 'https://github.khronos.org/SPIRV-Registry/extensions/INTEL/SPV_INTEL_subgroup_matrix_multiply_accumulate_float4.html'
+# CHECK-NEXT:   supported_capabilities:
+# CHECK-NEXT:     - id: 6210
+# CHECK-NEXT:       name: Float4MatrixMultiplyAccumulateINTEL
+#
+# CHECK-NEXT: - name: SPV_INTEL_subgroup_matrix_multiply_accumulate_float8
+# CHECK-NEXT:   spec_url: 'https://github.khronos.org/SPIRV-Registry/extensions/INTEL/SPV_INTEL_subgroup_matrix_multiply_accumulate_float8.html'
+# CHECK-NEXT:   supported_capabilities:
+# CHECK-NEXT:     - id: 6209
+# CHECK-NEXT:       name: Float8MatrixMultiplyAccumulateINTEL
+#
 # CHECK-NEXT: - name: SPV_INTEL_subgroups
 # CHECK-NEXT:   spec_url: 'https://github.khronos.org/SPIRV-Registry/extensions/INTEL/SPV_INTEL_subgroups.html'
 # CHECK-NEXT:   supported_capabilities:

@@ -523,29 +523,25 @@ This document lists all SPIR-V extensions supported by IGC and their platform re
 
 ## SPV_INTEL_subgroup_matrix_multiply_accumulate_float4
 
-**Specification**: https://github.com/intel/llvm/blob/sycl/sycl/doc/design/spirv-extensions/SPV_INTEL_subgroup_matrix_multiply_accumulate_float4.asciidoc
+**Specification**: https://github.khronos.org/SPIRV-Registry/extensions/INTEL/SPV_INTEL_subgroup_matrix_multiply_accumulate_float4.html
 
-> **Experimentally supported on**: XE3P+ except NVL P (CRI)
+> **Supported on**: XE3P+ except NVL P (CRI)
 
 **Capabilities**:
 
-- **MatrixAPackedFloat4E2M1INTEL**
-- **MatrixBPackedFloat4E2M1INTEL**
+- **Float4MatrixMultiplyAccumulateINTEL**
 
 ---
 
 ## SPV_INTEL_subgroup_matrix_multiply_accumulate_float8
 
-**Specification**: https://github.com/intel/llvm/blob/sycl/sycl/doc/design/spirv-extensions/SPV_INTEL_subgroup_matrix_multiply_accumulate_float8.asciidoc
+**Specification**: https://github.khronos.org/SPIRV-Registry/extensions/INTEL/SPV_INTEL_subgroup_matrix_multiply_accumulate_float8.html
 
-> **Experimentally supported on**: XE3P+ (NVL P, CRI)
+> **Supported on**: XE3P+ (NVL P, CRI)
 
 **Capabilities**:
 
-- **MatrixAPackedFloat8E4M3INTEL**
-- **MatrixBPackedFloat8E4M3INTEL**
-- **MatrixAPackedFloat8E5M2INTEL**
-- **MatrixBPackedFloat8E5M2INTEL**
+- **Float8MatrixMultiplyAccumulateINTEL**
 
 ---
 
