@@ -441,8 +441,8 @@ bool prefersSIMD16OnXE3VRT(const CodeGenContext *CTX, const llvm::Function *F, u
 
 // SIMD16 preference from SLM-bound occupancy: the static SLM of kernel F caps the work groups of
 // reqd_work_group_size resident on one Xe-core so far that SIMD32 runs fewer threads there than
-// the Xe-core has EUs, and SIMD16 runs more of them. XE2 and later, only when the SLM size of an
-// Xe-core is known: passed by the driver, or listed for the product in offline compiles.
+// the Xe-core has EUs, and SIMD16 runs more of them. PVC, XE2 and later, only when the SLM size of
+// an Xe-core is known: passed by the driver, or listed for the product in offline compiles.
 bool prefersSIMD16ForSLMOccupancy(const CodeGenContext *CTX, llvm::Function *F);
 
 // Resolves (and pins) the kernel sub-group/SIMD size for builtin-resolution passes that

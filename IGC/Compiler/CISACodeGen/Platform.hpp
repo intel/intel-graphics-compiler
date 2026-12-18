@@ -409,9 +409,13 @@ public:
   // The SLM size of an Xe-core in bytes. Offline compiles get no SLM size from the driver, so this falls back to the
   // size the driver reports for the product. Returns 0 for products without a listed size.
   unsigned getSlmSizePerXeCore() const {
+    constexpr unsigned KB = 1024;
+    // The Linux driver passes the SLM size of one Xe-core for PVC, which getSlmSizePerSsOrDss divides by the
+    // subslice count. Every PVC Xe-core has 128 KB, so the driver value is not read.
+    if (isPVC())
+      return 128 * KB;
     if (const unsigned slmSize = getSlmSizePerSsOrDss())
       return slmSize;
-    constexpr unsigned KB = 1024;
     if (m_platformInfo.eProductFamily == IGFX_BMG)
       return 160 * KB;
     if (isCoreXE2())

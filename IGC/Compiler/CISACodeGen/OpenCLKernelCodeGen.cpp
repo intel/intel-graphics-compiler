@@ -2956,6 +2956,7 @@ SIMDStatus COpenCLKernel::checkSIMDCompileCondsForMin16(SIMDMode simdMode, EmitP
     pCtx->getModuleMetaData()->csInfo.forcedSIMDSize = (unsigned char)numLanes(SIMDMode::SIMD16);
   }
 
+  bool isSupportedCore = pCtx->platform.isCoreXE2() || pCtx->platform.isCoreXE3();
   if (requiredSimdSize) {
     if (requiredSimdSize != numLanes(simdMode)) {
       pCtx->SetSIMDInfo(SIMD_SKIP_HW, simdMode, ShaderDispatchMode::NOT_APPLICABLE);
@@ -2984,19 +2985,24 @@ SIMDStatus COpenCLKernel::checkSIMDCompileCondsForMin16(SIMDMode simdMode, EmitP
       return (preferredMode == simdMode) ? SIMDStatus::SIMD_PASS : SIMDStatus::SIMD_FUNC_FAIL;
     }
 
-    if (simdMode == SIMDMode::SIMD16 && (!pCtx->platform.isCoreXE2() && !pCtx->platform.isCoreXE3()) &&
-        !hasSubGroupForce && !forceLowestSIMDForStackCalls && !hasSubroutine) {
+    // Cores without the SIMD16 drop below compile SIMD16 only on request, or when SLM-bound occupancy prefers it.
+    // The kernel decides for its whole group, so that subroutines get the same SIMD size.
+    llvm::Function *Kernel = FG ? FG->getHead() : &F;
+    bool SLMPrefersSIMD16 = !isSupportedCore && IGC_IS_FLAG_ENABLED(EnableOCLSIMD16) && isEntryFunc(pMdUtils, Kernel) &&
+                            IGC::prefersSIMD16ForSLMOccupancy(pCtx, Kernel);
+
+    if (simdMode == SIMDMode::SIMD16 && !isSupportedCore && !hasSubGroupForce && !forceLowestSIMDForStackCalls &&
+        !hasSubroutine && !SLMPrefersSIMD16) {
       pCtx->SetSIMDInfo(SIMD_SKIP_PERF, simdMode, ShaderDispatchMode::NOT_APPLICABLE);
       return SIMDStatus::SIMD_FUNC_FAIL;
     }
 
-    if (simdMode == SIMDMode::SIMD32 && hasSubGroupForce) {
+    if (simdMode == SIMDMode::SIMD32 && (hasSubGroupForce || SLMPrefersSIMD16)) {
       pCtx->SetSIMDInfo(SIMD_SKIP_PERF, simdMode, ShaderDispatchMode::NOT_APPLICABLE);
       return SIMDStatus::SIMD_FUNC_FAIL;
     }
   }
 
-  bool isSupportedCore = pCtx->platform.isCoreXE2() || pCtx->platform.isCoreXE3();
   // Keep SIMD32 when SIMD16 is disabled, as no other width is left to compile.
   if (EP.m_canAbortOnSpill && isSupportedCore && IGC_IS_FLAG_ENABLED(AllowSIMD16DropForXE2Plus) &&
       IGC_IS_FLAG_ENABLED(EnableOCLSIMD16)) {

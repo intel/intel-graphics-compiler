@@ -2516,7 +2516,7 @@ bool prefersSIMD16OnXE3VRT(const CodeGenContext *CTX, const llvm::Function *F, u
 }
 
 bool prefersSIMD16ForSLMOccupancy(const CodeGenContext *CTX, llvm::Function *F) {
-  if (IGC_IS_FLAG_DISABLED(EnableSLMOccupancySimd16Drop) || !CTX->platform.isCoreChildOf(IGFX_XE2_HPG_CORE))
+  if (IGC_IS_FLAG_DISABLED(EnableSLMOccupancySimd16Drop) || !CTX->platform.isCoreChildOf(IGFX_XE_HPC_CORE))
     return false;
   const ModuleMetaData *ModMD = CTX->getModuleMetaData();
   auto FuncInfo = ModMD->FuncMD.find(F);
