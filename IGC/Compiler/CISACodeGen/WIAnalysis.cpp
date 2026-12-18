@@ -1917,15 +1917,8 @@ WIAnalysis::WIDependancy WIAnalysisRunner::calculate_dep(const CallInst *inst) {
     }
 
     if (intrinsic_name == llvm_input || intrinsic_name == llvm_shaderinputvec) {
-      if (auto *CI = dyn_cast<ConstantInt>(inst->getOperand(1))) {
-        e_interpolation mode = (e_interpolation)CI->getZExtValue();
-        if (mode != EINTERPOLATION_CONSTANT
-        ) {
-          return WIAnalysis::RANDOM;
-        }
-      } else {
-        return WIAnalysis::RANDOM;
-      }
+      // Pixel shaders can be multi-poly, so even constant interpolated inputs are not uniform
+      return WIAnalysis::RANDOM;
     }
 
 
@@ -1937,9 +1930,9 @@ WIAnalysis::WIDependancy WIAnalysisRunner::calculate_dep(const CallInst *inst) {
       case RENDER_TARGET_ARRAY_INDEX: // render target array index from PS payload
       case VIEWPORT_INDEX:            // viewport index from PS payload
       {
+        // Pixel shaders can be multi-poly
         IGC_ASSERT(m_CGCtx->type == ShaderType::PIXEL_SHADER);
-        const bool hasMultipolyDispatch = m_CGCtx->platform.hasDualKSPPS() || m_CGCtx->platform.supportDualSimd8PS();
-        return hasMultipolyDispatch ? WIAnalysis::RANDOM : WIAnalysis::UNIFORM_THREAD;
+        return WIAnalysis::RANDOM;
       }
       case POSITION_X:              // position from VUE header in GS or pixel position X in PS
       case POSITION_Y:              // position from VUE header in GS or pixel position Y in PS

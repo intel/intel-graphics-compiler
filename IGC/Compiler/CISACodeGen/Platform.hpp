@@ -263,7 +263,6 @@ public:
 
   bool supportRotateInstruction() const { return m_platformInfo.eRenderCoreFamily >= IGFX_GEN11_CORE; }
   bool supportLRPInstruction() const { return m_platformInfo.eRenderCoreFamily < IGFX_GEN11_CORE; }
-  bool support16bitMSAAPayload() const { return m_platformInfo.eRenderCoreFamily >= IGFX_GEN11_CORE; }
   bool supportTwoStackTSG() const {
     // Will need check for specific skus where TwoStackTSG is enabled
     // Not all skus have it enabled
@@ -298,7 +297,6 @@ public:
 
   unsigned int GetLogBindlessSamplerSize() const { return (unsigned int)iSTD::Log2(GetBindlessSamplerSize()); }
 
-  bool SupportCPS() const { return (m_platformInfo.eRenderCoreFamily >= IGFX_GEN10_CORE); }
   bool hasUnifiedCoarseAndPixelDispatchRates() const {
     return isCoreChildOf(IGFX_XE3_CORE) && IGC_IS_FLAG_ENABLED(EnableUnifiedCoarseAndPixelDispatchRates);
   }
@@ -354,13 +352,7 @@ public:
            IGC_IS_FLAG_DISABLED(ForceSWCoalescingOfAtomicCounter);
   }
 
-  bool supportsMCSNonCompressedFix() const { return m_platformInfo.eRenderCoreFamily >= IGFX_GEN12_CORE; }
-
   bool hasHWDp4AddSupport() const { return m_platformInfo.eRenderCoreFamily >= IGFX_GEN12_CORE; }
-
-  // If true then screen space coordinates for upper-left vertex of a triangle
-  // being rasterized are delivered together with source depth or W deltas.
-  bool hasStartCoordinatesDeliveredWithDeltas() const { return m_platformInfo.eRenderCoreFamily >= IGFX_GEN12_CORE; }
 
   bool disableStaticVertexCount() const {
     return m_WaTable.Wa_14012504847 != 0 || IGC_IS_FLAG_ENABLED(ForceStaticToDynamic);
@@ -838,7 +830,7 @@ public:
            || isCoreChildOf(IGFX_XE2_HPG_CORE);
   }
 
-  bool supports16BitLdMcs() const { return isProductChildOf(IGFX_XE_HP_SDV) && IGC_IS_FLAG_ENABLED(Enable16BitLDMCS); }
+  bool supports16BitLdMcs() const { return IGC_IS_FLAG_ENABLED(Enable16BitLDMCS); }
 
   bool supportsGather4PO() const { return !isProductChildOf(IGFX_XE_HP_SDV); }
 
@@ -946,11 +938,7 @@ public:
             m_platformInfo.eProductFamily == IGFX_ARROWLAKE);
   }
 
-  bool supportDualSimd8PS() const { return (m_platformInfo.eRenderCoreFamily >= IGFX_GEN12_CORE); }
-
-  bool hasDualSimd8Payload() const {
-    return (m_platformInfo.eRenderCoreFamily >= IGFX_GEN12_CORE) && !isCoreChildOf(IGFX_XE2_HPG_CORE);
-  }
+  bool hasDualSimd8Payload() const { return !isCoreChildOf(IGFX_XE2_HPG_CORE); }
 
   unsigned int getMaxMeshShaderThreads() const { return m_caps.MediaShaderThreads - 1; }
 

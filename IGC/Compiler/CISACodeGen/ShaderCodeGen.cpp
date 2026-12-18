@@ -1589,7 +1589,7 @@ void OptimizeIR(CodeGenContext *const pContext) {
       // regardless of IPSCCP in this case. This pass is not available on
       // >= 12 version, but maybe SCCP pass would be suitable here.
     }
-    if (IGC_IS_FLAG_ENABLED(MSAA16BitPayloadEnable) && pContext->platform.support16bitMSAAPayload()) {
+    if (IGC_IS_FLAG_ENABLED(MSAA16BitPayloadEnable)) {
       mpm.add(new ConvertMSAAPayloadTo16Bit());
     }
 

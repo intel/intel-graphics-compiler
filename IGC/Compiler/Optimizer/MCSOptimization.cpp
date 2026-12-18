@@ -50,15 +50,6 @@ public:
   bool m_changed = false;
 
 private:
-  bool shaderSamplesCompressedSurfaces(CodeGenContext *ctx) {
-    ModuleMetaData *modMD = ctx->getModuleMetaData();
-    for (unsigned int i = 0; i < NUM_SHADER_RESOURCE_VIEW_SIZE; i++) {
-      if (modMD->m_ShaderResourceViewMcsMask[i] != 0) {
-        return true;
-      }
-    }
-    return false;
-  }
   llvm::SmallVector<LdmcsWork> m_candidates;
 
 protected:
@@ -85,37 +76,6 @@ void MCSOptimization::visitCallInst(llvm::CallInst &I) {
   IGCIRBuilder<> IRB(*F->getParent());
 
   if (LdmcsInstrinsic *ldMcs = dyn_cast<LdmcsInstrinsic>(&I)) {
-    CodeGenContext *ctx = getAnalysis<CodeGenContextWrapper>().getCodeGenContext();
-
-    {
-      if (!shaderSamplesCompressedSurfaces(ctx)) {
-        return;
-      }
-
-      llvm::Value *textureArgValue = ldMcs->getTextureValue();
-      uint textureIndex;
-      if (textureArgValue->getType()->isPointerTy()) {
-        uint addrSpace = textureArgValue->getType()->getPointerAddressSpace();
-        uint bufferIndex = 0;
-        bool directIdx = false;
-        DecodeAS4GFXResource(addrSpace, directIdx, bufferIndex);
-        textureIndex = bufferIndex;
-      } else {
-        textureIndex = int_cast<uint>(GetImmediateVal(textureArgValue));
-      }
-
-      const unsigned int shaderResourceViewMcsMaskIndex = textureIndex / BITS_PER_QWORD;
-      const unsigned long long resourceViewMcsMaskElement =
-          ctx->getModuleMetaData()->m_ShaderResourceViewMcsMask[shaderResourceViewMcsMaskIndex];
-      const unsigned int resourceViewMaskTextureBit = textureIndex % BITS_PER_QWORD;
-
-      IGC_ASSERT_MESSAGE(textureIndex <= 127, "Texture index is incorrectly extracted from ld_mcs");
-
-      unsigned long long resultBit = resourceViewMcsMaskElement >> resourceViewMaskTextureBit;
-      if ((resultBit & 1) == 0) {
-        return;
-      }
-    }
     ExtractElementInst *EEI = nullptr;
     for (auto useItr : ldMcs->users()) {
       if (ExtractElementInst *ee1 = dyn_cast<ExtractElementInst>(useItr)) {

@@ -1069,9 +1069,8 @@ void PushAnalysis::processInput(Instruction *inst, bool gsInstancingUsed) {
 }
 
 void PushAnalysis::processInputVec(Instruction *inst, bool gsInstancingUsed) {
-  // Multi-poly shaders cannot have mapped inputs
-  if (m_context->type == ShaderType::PIXEL_SHADER &&
-      (m_context->platform.hasDualKSPPS() || m_context->platform.supportDualSimd8PS()))
+  // Pixel shaders can be multi-poly and multi-poly shaders cannot have mapped inputs
+  if (m_context->type == ShaderType::PIXEL_SHADER)
     return;
 
   PushInfo &pushInfo = m_context->getModuleMetaData()->pushInfo;
