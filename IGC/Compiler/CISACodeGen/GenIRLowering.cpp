@@ -937,6 +937,16 @@ Value *GenIRLowering::rearrangeAdd(Value *val, Loop *loop) const {
   }
 }
 
+// Casts that EmitPass::emitAddrSpaceCast lowers to a move whatever its per-shader tagging state.
+static bool isAddrSpaceCastNoOp(const AddrSpaceCastInst *ASC, const CodeGenContext &Ctx) {
+  unsigned SrcAS = ASC->getSrcAddressSpace();
+  unsigned DstAS = ASC->getDestAddressSpace();
+  if (SrcAS == ADDRESS_SPACE_GLOBAL && DstAS == ADDRESS_SPACE_GENERIC)
+    return true;
+  return SrcAS == ADDRESS_SPACE_GENERIC && DstAS == ADDRESS_SPACE_GLOBAL &&
+         !Ctx.mustDistinguishBetweenPrivateAndGlobalPtr();
+}
+
 // Returns true if the value does not originate from a ptrtoint of a generic address space (AS4) pointer. Generic
 // pointers carry tag bits in the upper bits that encode the source address space. Reusing such an integer across an
 // addrspacecast (which would strip the tags) is incorrect.
@@ -1062,10 +1072,10 @@ bool GEPLowering::lowerGetElementPtrInst(GetElementPtrInst *GEP) {
 
   Value *PtrSource = PtrOp;
 
-  // First, look through address space casts. This is only valid if the value is free of generic pointer tag bits (from
-  // ptrtoint of AS4).
+  // First, look through address space casts that lower to a move. This is only valid if the value is free of generic
+  // pointer tag bits (from ptrtoint of AS4).
   AddrSpaceCastInst *ASC = dyn_cast<AddrSpaceCastInst>(PtrSource);
-  if (ASC)
+  if (ASC && isAddrSpaceCastNoOp(ASC, *m_ctx))
     PtrSource = ASC->getOperand(0);
 
   if (IntToPtrInst *I2PI = dyn_cast<IntToPtrInst>(PtrSource)) {
