@@ -15,7 +15,7 @@ SPDX-License-Identifier: MIT
 // use errorMsg to state where the error is detected (internal, input,
 // unreachable state)
 // use customMsg for descriptive reason behind assertion failure
-void assert_and_exit(std::string errorMsg, const char* const fileName,
+void assert_and_exit(const std::string &errorMsg, const char* const fileName,
                      const char* const functionName, const unsigned line,
                      std::string customMsg, ...);
 void assert_and_exit_generic(bool check);

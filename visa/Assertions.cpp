@@ -16,7 +16,7 @@ SPDX-License-Identifier: MIT
 
 #include <cstdarg>
 
-void assert_and_exit(std::string errorMsg, const char* const fileName,
+void assert_and_exit(const std::string &errorMsg, const char* const fileName,
     const char* const functionName, const unsigned int line, std::string customMsg, ...) {
   char causeMsg[1024];
   std::va_list vargs;

@@ -2809,7 +2809,7 @@ public:
                //   e.g. "(1.0/10.0):hf"
         uint64_t DROPPED_PAYLOAD =
             ~((uint64_t)F16_MANT_MASK) & (F64_MANT_MASK >> 1);
-        if (IS_NAN(val.f64) && (val.u64 & DROPPED_PAYLOAD)) {
+        if (IS_NAN(val.f64) && (FloatToBits(val.f64) & DROPPED_PAYLOAD)) {
           FailAtT(opStart, "NaN payload value overflows");
         }
         // uint64_t orginalValue = val.u64;
@@ -2858,7 +2858,7 @@ public:
           // the mantissa bits that will get truncated
           uint64_t DROPPED_PAYLOAD =
               ~((uint64_t)F32_MANT_MASK) & (F64_MANT_MASK >> 1);
-          if (IS_NAN(val.f64) && (val.u64 & DROPPED_PAYLOAD)) {
+          if (IS_NAN(val.f64) && (FloatToBits(val.f64) & DROPPED_PAYLOAD)) {
             FailS(opStart, "NaN payload value overflows");
           }
           //
