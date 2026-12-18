@@ -517,6 +517,10 @@ bool ManageableBarriersResolution::run(Module &M, ModuleMetaData *pModMD) {
     auto MD = pModMD;
     // Adding max as it could be dynamic
     MD->NBarrierCnt = getMaxNamedBarrierCount();
+    // Manageable barriers are not tracked per kernel, so every kernel gets the max.
+    for (Function &F : M)
+      if (F.getCallingConv() == CallingConv::SPIR_KERNEL)
+        MD->FuncMD[&F].NBarrierCnt = getMaxNamedBarrierCount();
     return true;
   }
   return false;
