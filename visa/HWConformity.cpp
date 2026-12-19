@@ -5455,7 +5455,10 @@ void HWConformity::fixSendInst(G4_BB *bb) {
       inst->setSrc(newSrc, isSrc0 ? 0 : 1);
     };
 
-    if (needsTempSrc(inst, src0TopDcl)) {
+    // The send encodes src0 as a GRF number only, so like dst and src1 it must
+    // start on a GRF boundary (inline vISA may pass a sub-GRF aligned scalar).
+    if (needsTempSrc(inst, src0TopDcl) ||
+        !builder.tryToAlignOperand(src0, kernel.numEltPerGRF<Type_UB>())) {
       fixSrc(inst, true);
     }
 
