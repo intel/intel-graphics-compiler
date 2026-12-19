@@ -29,15 +29,15 @@ entry:
   %xor8 = xor i16 %simdLaneId, 8
   %zext8 = zext i16 %xor8 to i32
   %simdShuffle20 = call float @llvm.genx.GenISA.WaveShuffleIndex.f32(float %0, i32 %zext8, i32 0)
-  %1 = fadd float %0, %simdShuffle20
+  %1 = fadd reassoc float %0, %simdShuffle20
   %xor4 = xor i16 %simdLaneId, 4
   %zext4 = zext i16 %xor4 to i32
   %simdShuffle23 = call float @llvm.genx.GenISA.WaveShuffleIndex.f32(float %1, i32 %zext4, i32 0)
-  %2 = fadd float %1, %simdShuffle23
+  %2 = fadd reassoc float %1, %simdShuffle23
   %xor2 = xor i16 %simdLaneId, 2
   %zext2 = zext i16 %xor2 to i32
   %simdShuffle26 = call float @llvm.genx.GenISA.WaveShuffleIndex.f32(float %2, i32 %zext2, i32 0)
-  %3 = fadd float %2, %simdShuffle26
+  %3 = fadd reassoc float %2, %simdShuffle26
   ret float %3
 }
 
@@ -50,11 +50,11 @@ entry:
   %xor8 = xor i16 %simdLaneId, 8
   %zext8 = zext i16 %xor8 to i32
   %simdShuffle20 = call float @llvm.genx.GenISA.WaveShuffleIndex.f32(float %0, i32 %zext8, i32 0)
-  %1 = fadd float %0, %simdShuffle20
+  %1 = fadd reassoc float %0, %simdShuffle20
   %xor4 = xor i16 %simdLaneId, 4
   %zext4 = zext i16 %xor4 to i32
   %simdShuffle23 = call float @llvm.genx.GenISA.WaveShuffleIndex.f32(float %1, i32 %zext4, i32 0)
-  %2 = fadd float %1, %simdShuffle23
+  %2 = fadd reassoc float %1, %simdShuffle23
   ret float %2
 }
 
@@ -67,7 +67,7 @@ entry:
   %xor8 = xor i16 %simdLaneId, 8
   %zext8 = zext i16 %xor8 to i32
   %simdShuffle20 = call float @llvm.genx.GenISA.WaveShuffleIndex.f32(float %0, i32 %zext8, i32 0)
-  %1 = fadd float %0, %simdShuffle20
+  %1 = fadd reassoc float %0, %simdShuffle20
   ret float %1
 }
 
@@ -85,11 +85,11 @@ entry:
   %xor4 = xor i16 %simdLaneId, 4
   %zext4 = zext i16 %xor4 to i32
   %simdShuffle23 = call float @llvm.genx.GenISA.WaveShuffleIndex.f32(float %0, i32 %zext4, i32 0)
-  %1 = fadd float %0, %simdShuffle23
+  %1 = fadd reassoc float %0, %simdShuffle23
   %xor2 = xor i16 %simdLaneId, 2
   %zext2 = zext i16 %xor2 to i32
   %simdShuffle26 = call float @llvm.genx.GenISA.WaveShuffleIndex.f32(float %1, i32 %zext2, i32 0)
-  %2 = fadd float %1, %simdShuffle26
+  %2 = fadd reassoc float %1, %simdShuffle26
   ret float %2
 }
 
@@ -102,7 +102,7 @@ entry:
   %xor4 = xor i16 %simdLaneId, 4
   %zext4 = zext i16 %xor4 to i32
   %simdShuffle23 = call float @llvm.genx.GenISA.WaveShuffleIndex.f32(float %0, i32 %zext4, i32 0)
-  %1 = fadd float %0, %simdShuffle23
+  %1 = fadd reassoc float %0, %simdShuffle23
   ret float %1
 }
 
@@ -115,7 +115,7 @@ entry:
   %xor2 = xor i16 %simdLaneId, 2
   %zext2 = zext i16 %xor2 to i32
   %simdShuffle23 = call float @llvm.genx.GenISA.WaveShuffleIndex.f32(float %0, i32 %zext2, i32 0)
-  %1 = fadd float %0, %simdShuffle23
+  %1 = fadd reassoc float %0, %simdShuffle23
   ret float %1
 }
 
@@ -128,11 +128,11 @@ entry:
   %xor4 = xor i16 %simdLaneId, 4
   %zext4 = zext i16 %xor4 to i32
   %simdShuffle23 = call float @llvm.genx.GenISA.WaveShuffleIndex.f32(float %0, i32 %zext4, i32 0)
-  %1 = fadd float %0, %simdShuffle23
+  %1 = fadd reassoc float %0, %simdShuffle23
   %xor2 = xor i16 %simdLaneId, 2
   %zext2 = zext i16 %xor2 to i32
   %simdShuffle26 = call float @llvm.genx.GenISA.WaveShuffleIndex.f32(float %1, i32 %zext2, i32 0)
-  %2 = fadd float %1, %simdShuffle26
+  %2 = fadd reassoc float %1, %simdShuffle26
   ret float %2
 }
 
@@ -145,7 +145,7 @@ entry:
   %xor4 = xor i16 %simdLaneId, 4
   %zext4 = zext i16 %xor4 to i32
   %simdShuffle23 = call float @llvm.genx.GenISA.WaveShuffleIndex.f32(float %0, i32 %zext4, i32 0)
-  %1 = fadd float %0, %simdShuffle23
+  %1 = fadd reassoc float %0, %simdShuffle23
   ret float %1
 }
 
@@ -158,7 +158,7 @@ entry:
   %xor2 = xor i16 %simdLaneId, 2
   %zext2 = zext i16 %xor2 to i32
   %simdShuffle23 = call float @llvm.genx.GenISA.WaveShuffleIndex.f32(float %0, i32 %zext2, i32 0)
-  %1 = fadd float %0, %simdShuffle23
+  %1 = fadd reassoc float %0, %simdShuffle23
   ret float %1
 }
 
@@ -171,7 +171,7 @@ entry:
   %xor2 = xor i16 %simdLaneId, 2
   %zext2 = zext i16 %xor2 to i32
   %simdShuffle23 = call float @llvm.genx.GenISA.WaveShuffleIndex.f32(float %0, i32 %zext2, i32 0)
-  %1 = fadd float %0, %simdShuffle23
+  %1 = fadd reassoc float %0, %simdShuffle23
   ret float %1
 }
 
