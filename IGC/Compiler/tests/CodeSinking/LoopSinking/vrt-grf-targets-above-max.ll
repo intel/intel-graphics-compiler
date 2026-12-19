@@ -42,6 +42,7 @@
 ; CRI-NEXT: VRT threads per EU before sinking = 0
 ; CRI-NEXT: VRT threads per EU after sinking = 0
 ; CRI-NOT: Reverting the changes
+; CRI: Retained partial VRT sink for retry consideration.
 ;
 ; PTL: Checking loop with preheader ph:
 ; PTL: VRT threads per EU at the loop pressure = 0
@@ -50,6 +51,7 @@
 ; PTL: Trying VRT target 192 GRFs, 5 threads per EU
 ; PTL: Trying VRT target 256 GRFs, 4 threads per EU
 ; PTL: >> No sinking.
+; PTL-NOT: Retained partial VRT sink
 ;
 ; BUDGET192: Checking loop with preheader ph:
 ; BUDGET192-NEXT: Threshold to sink = 222

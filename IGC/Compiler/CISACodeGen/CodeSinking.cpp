@@ -1072,6 +1072,52 @@ bool CodeLoopSinking::loopSink(Function &F) {
       SinkMode = needLoopSink(L, TargetGRF);
     if (SinkMode != LoopSinkMode::NoSink)
       Changed |= loopSink(L, SinkMode, TargetGRF);
+
+    // A retry can have wide reads in the loop but no remaining load
+    // candidates in the preheader. Trade cheap, single-use invariant FMAs
+    // for space to overlap those reads. Keep the operands shared and avoid
+    // introducing long-lived inputs for isolated instructions.
+    if (VRTGRFTargets.empty() || !CTX->m_retryManager || CTX->m_retryManager->IsFirstTry() ||
+        !CTX->m_retryManager->partialVRTSinks.count(F.getName().str()) || !L->isInnermost())
+      continue;
+    BasicBlock *PH = L->getLoopPreheader();
+    BasicBlock *Header = L->getHeader();
+    if (!PH)
+      continue;
+    unsigned WideReads = 0;
+    for (Instruction &I : *Header) {
+      auto *Load = dyn_cast<LoadInst>(&I);
+      auto *Ty = dyn_cast<IGCLLVM::FixedVectorType>(I.getType());
+      if (Load && Load->isSimple() && Load->getPointerAddressSpace() == ADDRESS_SPACE_GLOBAL && Ty &&
+          Ty->getNumElements() == 8 && Ty->getElementType()->isFloatTy())
+        ++WideReads;
+    }
+    if (WideReads < 2)
+      continue;
+    SmallVector<Instruction *, 32> Candidates;
+    SmallPtrSet<Value *, 8> Inputs;
+    for (Instruction &I : *PH) {
+      auto *FMA = dyn_cast<IntrinsicInst>(&I);
+      if (!FMA || FMA->getIntrinsicID() != Intrinsic::fma || !I.getType()->isFloatTy() || !I.hasOneUse() ||
+          !isa<ConstantFP>(I.getOperand(1)) || !isa<ConstantFP>(I.getOperand(2)))
+        continue;
+      auto *Use = dyn_cast<Instruction>(*I.user_begin());
+      if (!Use || Use->getParent() != Header || isa<PHINode>(Use))
+        continue;
+      Candidates.push_back(&I);
+      Inputs.insert(I.getOperand(0));
+    }
+    // Cap recomputation at four FP32 operations per wide read. Require
+    // enough net savings for at least two additional vector responses.
+    if (Candidates.size() < Inputs.size() + 16 || Candidates.size() > 4 * WideReads)
+      continue;
+    for (Instruction *I : Candidates)
+      IGCLLVM::moveBefore(I, cast<Instruction>(*I->user_begin()));
+    BBSet Affected{PH, Header};
+    BBPressures.erase(PH);
+    BBPressures.erase(Header);
+    RPE->rerunLivenessAnalysis(F, &Affected);
+    Changed = true;
   }
 
   PressurePair ExternalPair = FRPE->getExternalPressurePairForFunction(&F);
@@ -1714,6 +1760,7 @@ bool CodeLoopSinking::loopSink(Loop *L, LoopSinkMode Mode, unsigned TargetGRF) {
   PrintDump(VerbosityLevel::Low, "New max loop pressure = " << MaxLoopPressure << "\n");
 
   bool NeedToRollback = IGC_IS_FLAG_ENABLED(LoopSinkForceRollback);
+  bool PartialVRTSink = false;
 
   // We always estimate if the sinking of a candidate is beneficial.
   // So it's unlikely we increase the regpressure in the loop.
@@ -1738,6 +1785,7 @@ bool CodeLoopSinking::loopSink(Loop *L, LoopSinkMode Mode, unsigned TargetGRF) {
     uint InitialThreadsPerEU = getVRTThreadsPerEU(InitialPressure);
     uint FinalThreadsPerEU = getVRTThreadsPerEU(FinalPressure);
     bool ReducesSpills = InitialThreadsPerEU == 0 && FinalPressure < InitialPressure;
+    PartialVRTSink = ReducesSpills && FinalThreadsPerEU == 0;
     PrintDump(VerbosityLevel::Low, "The needed regpressure is not achieved:\n");
     PrintDump(VerbosityLevel::Low, "VRT threads per EU before sinking = " << InitialThreadsPerEU << "\n");
     PrintDump(VerbosityLevel::Low, "VRT threads per EU after sinking = " << FinalThreadsPerEU << "\n");
@@ -1789,6 +1837,13 @@ bool CodeLoopSinking::loopSink(Loop *L, LoopSinkMode Mode, unsigned TargetGRF) {
     for (BasicBlock *BB : UndoBlkSet) {
       ProcessDbgValueInst(*BB, DT);
     }
+  }
+
+  // A smaller spill can fall below the retry cost threshold even when a
+  // retry would eliminate it. Mark only retained sinks above every budget.
+  if (PartialVRTSink && CTX->m_retryManager && CTX->m_retryManager->IsFirstTry()) {
+    CTX->m_retryManager->partialVRTSinks.insert(F->getName().str());
+    PrintDump(VerbosityLevel::Low, "Retained partial VRT sink for retry consideration.\n");
   }
 
   // We decided we don't rollback, change the names of the instructions in IR
