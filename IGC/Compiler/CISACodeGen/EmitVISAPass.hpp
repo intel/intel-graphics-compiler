@@ -36,9 +36,6 @@ SPDX-License-Identifier: MIT
 
 namespace llvm {
 class GenIntrinsicInst;
-class WaveShuffleIntrinsic;
-class WavePartitionedIntrinsic;
-struct KnownBits;
 }
 
 namespace IGC {
@@ -286,9 +283,7 @@ public:
 
 
   void emitSimdSize(llvm::Instruction *inst);
-  void emitSimdShuffle(llvm::WaveShuffleIntrinsic *inst, llvm::ConstantInt *knownChannel = nullptr);
-  void emitSimdShuffle(CVariable *data, CVariable *simdChannel, bool isBroadcast = false,
-                       bool allowLVNMatchingForAnd = true);
+  void emitSimdShuffle(llvm::Instruction *inst);
   void emitJointWaveBroadcast(llvm::Instruction *inst);
   void emitSplat(llvm::Instruction *Inst);
   void emitSimdClusteredBroadcast(llvm::Instruction *inst);
@@ -365,7 +360,7 @@ public:
   void emitReductionClusteredInPlace(e_opcode op, VISA_Type type, uint clusterSize, CVariable *src, CVariable *dst);
   /// reduction and prefix/postfix emitters
   void emitReductionAll(e_opcode op, uint64_t identityValue, VISA_Type type, bool negate, CVariable *src,
-                        CVariable *dst, CVariable *flag = nullptr);
+                        CVariable *dst);
   void emitReductionTree(e_opcode op, VISA_Type type, CVariable *src, CVariable *dst);
   void emitReductionTrees(e_opcode op, VISA_Type type, SIMDMode simdMode, CVariable *src, CVariable *dst,
                           unsigned int startIdx, unsigned int endIdx);
@@ -474,9 +469,7 @@ public:
   void emitWavePrefix(llvm::WavePrefixIntrinsic *I);
   void emitQuadPrefix(llvm::QuadPrefixIntrinsic *I);
   void emitWaveClusteredPrefix(llvm::GenIntrinsicInst *I);
-  void emitWaveAll(llvm::WaveAllIntrinsic *inst);
-  void emitWavePartitioned(llvm::WavePartitionedIntrinsic *inst, llvm::ArrayRef<llvm::KnownBits> knownBallots = {},
-                           bool allMatch = false);
+  void emitWaveAll(llvm::GenIntrinsicInst *inst);
   void emitWaveClustered(llvm::GenIntrinsicInst *inst);
   void splitEvenOdd(CVariable *EvenDst, CVariable *A, CVariable *B, CVariable *Mask, unsigned PacketSize,
                     unsigned FoldWidth);

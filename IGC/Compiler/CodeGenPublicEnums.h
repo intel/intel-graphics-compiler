@@ -174,10 +174,6 @@ enum AtomicOp : unsigned int {
 
 enum class WaveOps : unsigned int { SUM, PROD, UMIN, UMAX, IMIN, IMAX, OR, XOR, AND, FSUM, FPROD, FMIN, FMAX, UNDEF };
 
-enum class WavePartitionOp : unsigned char { Reduce, InclusiveScan, ExclusiveScan };
-
-enum class WaveHelperLaneMode : unsigned int { None, Include, Exclude };
-
 enum GroupOpType {
   GroupOperationScan,
   GroupOperationClusteredScan,

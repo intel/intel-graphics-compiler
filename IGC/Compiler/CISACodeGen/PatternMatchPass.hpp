@@ -27,7 +27,6 @@ SPDX-License-Identifier: MIT
 #include "llvmWrapper/IR/InstVisitor.h"
 
 namespace llvm {
-struct KnownBits;
 class Value;
 class PHINode;
 class Function;
@@ -122,7 +121,17 @@ public:
 
   ~CodeGenPatternMatch();
 
-  void getAnalysisUsage(llvm::AnalysisUsage &AU) const override;
+  virtual void getAnalysisUsage(llvm::AnalysisUsage &AU) const override {
+    AU.addRequired<llvm::DominatorTreeWrapperPass>();
+    AU.addRequired<llvm::PostDominatorTreeWrapperPass>();
+    AU.addRequired<llvm::LoopInfoWrapperPass>();
+    AU.addRequired<WIAnalysis>();
+    AU.addRequired<LiveVarsAnalysis>();
+    AU.addRequired<MetaDataUtilsWrapper>();
+    AU.addRequired<PositionDepAnalysis>();
+    AU.addRequired<CodeGenContextWrapper>();
+    AU.setPreservesAll();
+  }
 
   virtual bool runOnFunction(llvm::Function &F) override;
 
@@ -193,7 +202,6 @@ public:
   bool MatchShuffleBroadCast(llvm::GenIntrinsicInst &I);
   bool MatchWaveShuffleIndex(llvm::GenIntrinsicInst &I);
   bool MatchWaveInstruction(llvm::GenIntrinsicInst &I);
-  llvm::KnownBits getWaveOperandKnownBits(llvm::Value *V, llvm::Instruction &Context);
   bool MatchRegisterRegion(llvm::GenIntrinsicInst &I);
 
   Pattern *Match(llvm::Instruction &inst);
