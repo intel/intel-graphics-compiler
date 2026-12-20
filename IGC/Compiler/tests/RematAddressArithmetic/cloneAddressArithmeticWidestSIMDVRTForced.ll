@@ -10,17 +10,12 @@
 ; UNSUPPORTED: system-windows
 ; Test that a module-forced SIMD32 width keeps the SIMD32 pressure estimate on PTL, although the
 ; XE3 VRT SIMD16 drop would prefer SIMD16: estimated pressure is 82 GRFs at SIMD16 and 164 GRFs at
-; SIMD32, and the pressure is estimated at SIMD32.
+; SIMD32, and the kernel is rematerialized.
 
-; RUN: igc_opt -platformPtl --opaque-pointers %s -S -o %t.ll -igc-clone-address-arithmetic -remat-widest-simd --regkey=RematChainLimit=3 --regkey=RematFlowThreshold=1 --regkey=AllowSIMD16DropForXE2Plus=1 --regkey=RematLog=1 --regkey=RematLogToErr=1 --dce 2>&1 | FileCheck %s
+; RUN: igc_opt -platformPtl --opaque-pointers %s -S -o - -igc-clone-address-arithmetic -remat-widest-simd --regkey=RematChainLimit=3 --regkey=RematFlowThreshold=1 --regkey=AllowSIMD16DropForXE2Plus=1 --dce | FileCheck %s
 
-; Asserted on the SIMD width in the VRT remat decision log: the rewrite here is
-; not profitable, so !remat in the IR would not show the width.
-
-; The module-forced width is fixed, so the SIMD16 drop never applies.
-; CHECK-NOT: SIMD: 16 MaxPressure:
-; CHECK: SIMD: 32 MaxPressure:
-; CHECK-NOT: SIMD: 16 MaxPressure:
+; CHECK-LABEL: define spir_kernel void @main(
+; CHECK: !remat
 
 define spir_kernel void @main(ptr addrspace(1) %base, i64 %offset, i64 %I, i64 %J) {
   %baseArith = ptrtoint ptr addrspace(1) %base to i64

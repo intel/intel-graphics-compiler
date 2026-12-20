@@ -10,11 +10,9 @@
 ; UNSUPPORTED: system-windows
 ; On XE2 a kernel whose SIMD32 pressure is over the 128 GRF budget is dropped to SIMD16. The 72 live accumulators
 ; keep the pressure over the budget no matter how the two addresses are computed, so the first-compile remat is
-; rolled back. The same remat is kept when it is not a first-compile run. That control run uses RematRPELimit=0, which
-; keeps every rewrite unmeasured: outside the first compile each rewrite is otherwise measured on its own, and these
-; rewrites raise pressure individually, so the control would keep nothing and contrast with nothing.
+; rolled back. The same remat is kept when it is not a first-compile run.
 
-; RUN: igc_opt -platformlnl --opaque-pointers %s -S -o - -igc-clone-address-arithmetic --regkey=RematChainLimit=10 --regkey=RematFlowThreshold=100 --regkey=RematRPELimit=0 -remat-widest-simd --dce | FileCheck %s --check-prefix=KEEP
+; RUN: igc_opt -platformlnl --opaque-pointers %s -S -o - -igc-clone-address-arithmetic --regkey=RematChainLimit=10 --regkey=RematFlowThreshold=100 --regkey=RematRPELimit=1 -remat-widest-simd --dce | FileCheck %s --check-prefix=KEEP
 ; RUN: igc_opt -platformlnl --opaque-pointers %s -S -o - -igc-clone-address-arithmetic --regkey=RematChainLimit=10 --regkey=RematFlowThreshold=100 --regkey=RematRPELimit=1 -remat-widest-simd -remat-first-compile --dce | FileCheck %s --check-prefix=ROLLBACK
 
 ; KEEP: !remat

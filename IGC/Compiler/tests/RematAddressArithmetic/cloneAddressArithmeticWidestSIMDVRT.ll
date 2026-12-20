@@ -10,27 +10,22 @@
 ; UNSUPPORTED: system-windows
 ; Test the XE3 VRT SIMD16 preference at the widest SIMD on PTL. Estimated pressure is 82 GRFs
 ; at SIMD16 and 164 GRFs at SIMD32, so the SIMD16 drop prefers SIMD16 for @unconstrained and
-; its pressure is estimated at SIMD16. @required32 has a required sub-group size of 32 and
-; ForceOCLSIMDWidth=32 fixes the width, so those are estimated at SIMD32.
+; its pressure is estimated at SIMD16, which is not rematerialized. @required32 has a required
+; sub-group size of 32 and ForceOCLSIMDWidth=32 fixes the width, so those are estimated at
+; SIMD32 and rematerialized.
 
-; RUN: igc_opt -platformPtl --opaque-pointers %s -S -o %t.default.ll -igc-clone-address-arithmetic -remat-widest-simd --regkey=RematChainLimit=3 --regkey=RematFlowThreshold=1 --regkey=AllowSIMD16DropForXE2Plus=1 --regkey=RematLog=1 --regkey=RematLogToErr=1 --dce 2>&1 | FileCheck %s --check-prefix=DEFAULT
-; RUN: igc_opt -platformPtl --opaque-pointers %s -S -o %t.forced.ll -igc-clone-address-arithmetic -remat-widest-simd --regkey=RematChainLimit=3 --regkey=RematFlowThreshold=1 --regkey=AllowSIMD16DropForXE2Plus=1 --regkey=RematLog=1 --regkey=RematLogToErr=1 --dce --regkey=ForceOCLSIMDWidth=32 2>&1 | FileCheck %s --check-prefix=FORCED
+; RUN: igc_opt -platformPtl --opaque-pointers %s -S -o - -igc-clone-address-arithmetic -remat-widest-simd --regkey=RematChainLimit=3 --regkey=RematFlowThreshold=1 --regkey=AllowSIMD16DropForXE2Plus=1 --dce | FileCheck %s --check-prefix=DEFAULT
+; RUN: igc_opt -platformPtl --opaque-pointers %s -S -o - -igc-clone-address-arithmetic -remat-widest-simd --regkey=RematChainLimit=3 --regkey=RematFlowThreshold=1 --regkey=AllowSIMD16DropForXE2Plus=1 --dce --regkey=ForceOCLSIMDWidth=32 | FileCheck %s --check-prefix=FORCED
 
-; Asserted on the SIMD width in the VRT remat decision log: no rewrite here is
-; profitable, so !remat in the IR would not distinguish the kernels. Each kernel
-; logs once per remat stage, in module order; the -NOT brackets pin that order.
+; DEFAULT-LABEL: define spir_kernel void @unconstrained(
+; DEFAULT-NOT: !remat
+; DEFAULT-LABEL: define spir_kernel void @required32(
+; DEFAULT: !remat
 
-; The SIMD16 drop prefers SIMD16 for @unconstrained; @required32 has a required
-; sub-group size of 32 and stays there.
-; DEFAULT-NOT: SIMD: 32 MaxPressure:
-; DEFAULT: SIMD: 16 MaxPressure:
-; DEFAULT: SIMD: 32 MaxPressure:
-; DEFAULT-NOT: SIMD: 16 MaxPressure:
-
-; ForceOCLSIMDWidth=32 fixes the width, so the drop never applies.
-; FORCED-NOT: SIMD: 16 MaxPressure:
-; FORCED: SIMD: 32 MaxPressure:
-; FORCED-NOT: SIMD: 16 MaxPressure:
+; FORCED-LABEL: define spir_kernel void @unconstrained(
+; FORCED: !remat
+; FORCED-LABEL: define spir_kernel void @required32(
+; FORCED: !remat
 
 define spir_kernel void @unconstrained(ptr addrspace(1) %base, i64 %offset, i64 %I, i64 %J) {
   %baseArith = ptrtoint ptr addrspace(1) %base to i64

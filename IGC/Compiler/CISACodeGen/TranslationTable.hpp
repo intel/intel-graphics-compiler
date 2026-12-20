@@ -110,10 +110,6 @@ public:
 
   void SetAttribute(const llvm::Value *val, T attr) { m_attributeMap[val] = attr; }
 
-  // Must be called before a mapped value is deleted: the map is keyed by address, so a stale
-  // entry would otherwise be reported for whatever value is next allocated there.
-  void RemoveAttribute(const llvm::Value *val) { m_attributeMap.erase(val); }
-
   void Update() override {
     // TODO: what do we do? Should we re-size?
   }

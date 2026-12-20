@@ -373,12 +373,6 @@ private:
 };
 
 // helper
-// The backend's SIMD-constant classifier. Shared so that passes which estimate
-// register pressure do not charge for expressions the backend folds into a
-// SIMD constant. Must stay in sync with CShader::EvaluateSIMDConstExpr and with
-// CodeGenPatternMatch::SIMDConstExpr, which keeps its own memoized copy of the
-// same opcode set.
-bool isSIMDConstantExpression(llvm::Value *V);
 bool GetModifier(llvm::Instruction &modifier, e_modifier &mod, llvm::Value *&source);
 bool GetModifier(llvm::Value &modifier, e_modifier &mod, llvm::Value *&source);
 bool IsNegate(llvm::Instruction *modifier, llvm::Value *&negateSource);

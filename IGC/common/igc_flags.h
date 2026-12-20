@@ -2157,10 +2157,6 @@ DECLARE_IGC_REGKEY(DWORD, RematVRTProximityPercent, 5,
                    "the nearest lower VRT budget band that yields more HW threads (so remat can plausibly cross "
                    "into it), or above the top budget where the kernel spills regardless. Stated in percent.",
                    ALWAYS)
-DECLARE_IGC_REGKEY(DWORD, RematRPMargin, 30,
-                   "Registers subtracted from CloneAddressArithmetic's pressure budget off the VRT path, to allow for "
-                   "the IR-level estimate under-counting the allocator's demand",
-                   ALWAYS)
 DECLARE_IGC_REGKEY(bool, RematSingleFlowRematEnabled, true,
                    "Allow singleFlowRemat stage inside CloneAddressArithmeticPass", DEBUG_ONLY)
 DECLARE_IGC_REGKEY(bool, RematRetryRollback, true,
@@ -2205,11 +2201,12 @@ DECLARE_IGC_REGKEY(bool, RematAllowOneUseLoad, false,
                    "Remat allow to move loads that have one use and it's inside the chain", DEBUG_ONLY)
 DECLARE_IGC_REGKEY(bool, RematAllowLoads, false,
                    "Remat allow to move loads, no checks, exclusively for testing purposes", DEBUG_ONLY)
-// ALWAYS so that the masks can be set in a release build. Both are off by default.
-DECLARE_IGC_REGKEY_BITMASK(RematOptionsForRetry, 0, "Options for CloneAddressArithmetic pass when recompiling shader",
-                           REMAT_MASK, ALWAYS)
-DECLARE_IGC_REGKEY_BITMASK(RematOptionsForVRT, 0, "Options for CloneAddressArithmetic pass when compiling shader",
-                           REMAT_MASK, ALWAYS)
+DECLARE_IGC_REGKEY_BITMASK(RematOptionsForRetry, 0,
+                           "Options for CloneAddressArithmetic pass when recompiling shader. Valid for non-OpenCL only",
+                           REMAT_MASK, DEBUG_ONLY)
+DECLARE_IGC_REGKEY_BITMASK(RematOptionsForVRT, 0,
+                           "Options for CloneAddressArithmetic pass when compiling shader. Valid for non-OpenCL only",
+                           REMAT_MASK, DEBUG_ONLY)
 DECLARE_IGC_REGKEY(bool, DumpRegPressureEstimate, false, "Dump RegPressureEstimate to a file", DEBUG_ONLY)
 DECLARE_IGC_REGKEY(debugString, DumpRegPressureEstimateFilter, 0,
                    "Only dump RegPressureEstimate for functions matching the given regex", DEBUG_ONLY)

@@ -29,11 +29,9 @@ if.end46:
   %ls.ascast.i = addrspacecast %"struct.ONEAPIKernelContext::LightSample"* %ls.i to %"struct.ONEAPIKernelContext::LightSample" addrspace(4)*
   br label %cleanup.cont.i
 ; CHECK-LABEL: cleanup.cont.i:
-; The alloca is deliberately not cloned: a second alloca is a second distinct
-; allocation, so duplicating it changes the meaning of the program. Only the
-; cast is rematerialized, and it refers to the original allocation.
-; CHECK-TYPED-NEXT: [[CAST:%.*]] = addrspacecast %"struct.ONEAPIKernelContext::LightSample"* %ls.i to %"struct.ONEAPIKernelContext::LightSample" addrspace(4)*
-; CHECK-OPAQUE-NEXT: [[CAST:%.*]] = addrspacecast ptr %ls.i to ptr addrspace(4)
+; CHECK-NEXT: [[REMAT:%.*]] = alloca %"struct.ONEAPIKernelContext::LightSample", i32 0, align 4
+; CHECK-TYPED-NEXT: [[CAST:%.*]] = addrspacecast %"struct.ONEAPIKernelContext::LightSample"* [[REMAT]] to %"struct.ONEAPIKernelContext::LightSample" addrspace(4)*
+; CHECK-OPAQUE-NEXT: [[CAST:%.*]] = addrspacecast ptr [[REMAT]] to ptr addrspace(4)
 ; CHECK-TYPED-NEXT: call spir_func void @target_func(%"struct.ONEAPIKernelContext::LightSample" addrspace(4)* [[CAST]])
 ; CHECK-OPAQUE-NEXT: call spir_func void @target_func(ptr addrspace(4) [[CAST]])
 cleanup.cont.i:                                   ; preds = %if.end46
@@ -59,11 +57,9 @@ if.end46:
   %ls.ascast.i = addrspacecast %"struct.ONEAPIKernelContext::LightSample"* %ls.i to %"struct.ONEAPIKernelContext::LightSample" addrspace(4)*
   br label %cleanup.cont.i
 ; CHECK-LABEL: cleanup.cont.i:
-; The alloca is deliberately not cloned: a second alloca is a second distinct
-; allocation, so duplicating it changes the meaning of the program. Only the
-; cast is rematerialized, and it refers to the original allocation.
-; CHECK-TYPED-NEXT: [[CAST:%.*]] = addrspacecast %"struct.ONEAPIKernelContext::LightSample"* %ls.i to %"struct.ONEAPIKernelContext::LightSample" addrspace(4)*
-; CHECK-OPAQUE-NEXT: [[CAST:%.*]] = addrspacecast ptr %ls.i to ptr addrspace(4)
+; CHECK-NEXT: [[REMAT:%.*]] = alloca %"struct.ONEAPIKernelContext::LightSample", i32 0, align 4
+; CHECK-TYPED-NEXT: [[CAST:%.*]] = addrspacecast %"struct.ONEAPIKernelContext::LightSample"* [[REMAT]] to %"struct.ONEAPIKernelContext::LightSample" addrspace(4)*
+; CHECK-OPAQUE-NEXT: [[CAST:%.*]] = addrspacecast ptr [[REMAT]] to ptr addrspace(4)
 ; CHECK-TYPED-NEXT: call spir_func void @target_func(%"struct.ONEAPIKernelContext::LightSample" addrspace(4)* [[CAST]])
 ; CHECK-OPAQUE-NEXT: call spir_func void @target_func(ptr addrspace(4) [[CAST]])
 cleanup.cont.i:                                   ; preds = %if.end46

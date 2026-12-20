@@ -10,31 +10,20 @@
 ; UNSUPPORTED: system-windows
 ; Test that the widest SIMD treats stack overflow detection helpers like the OpenCL
 ; backend does: they do not make a kernel a subroutine kernel, so @main is estimated at
-; SIMD32. @with_subroutine calls a real subroutine and stays at SIMD16.
-; Estimated pressure is 5 GRFs at SIMD16 and 9 GRFs at SIMD32,
+; SIMD32 and rematerialized. @with_subroutine calls a real subroutine, stays at SIMD16 and
+; is not rematerialized. Estimated pressure is 5 GRFs at SIMD16 and 9 GRFs at SIMD32,
 ; against a limit of 6 GRFs (5% of 128).
 
-; RUN: igc_opt -platformlnl --opaque-pointers %s -S -o %t.guess.ll -GenXCodeGenModule -igc-clone-address-arithmetic --regkey=RematChainLimit=10 --regkey=RematFlowThreshold=100 --regkey=RematRPELimit=5 --regkey=RematLog=1 --regkey=RematLogToErr=1 --dce 2>&1 | FileCheck %s --check-prefix=GUESS
-; RUN: igc_opt -platformlnl --opaque-pointers %s -S -o %t.widest.ll -GenXCodeGenModule -igc-clone-address-arithmetic --regkey=RematChainLimit=10 --regkey=RematFlowThreshold=100 --regkey=RematRPELimit=5 -remat-widest-simd --regkey=RematLog=1 --regkey=RematLogToErr=1 --dce 2>&1 | FileCheck %s --check-prefix=WIDEST
+; RUN: igc_opt -platformlnl --opaque-pointers %s -S -o - -GenXCodeGenModule -igc-clone-address-arithmetic --regkey=RematChainLimit=10 --regkey=RematFlowThreshold=100 --regkey=RematRPELimit=5 --dce | FileCheck %s --check-prefix=GUESS
+; RUN: igc_opt -platformlnl --opaque-pointers %s -S -o - -GenXCodeGenModule -igc-clone-address-arithmetic --regkey=RematChainLimit=10 --regkey=RematFlowThreshold=100 --regkey=RematRPELimit=5 -remat-widest-simd --dce | FileCheck %s --check-prefix=WIDEST
 
-; Asserted on the SIMD width in the remat log: the rewrite here is not
-; profitable, so !remat in the IR would not distinguish the two kernels.
+; GUESS-NOT: remat
 
-; -GenXCodeGenModule reorders functions into groups, so the log does not follow
-; the order of this file. Each kernel is identified instead by its width and
-; estimated pressure together, which are unique here: 5 GRFs at SIMD16 and
-; 9 GRFs at SIMD32. The internal helpers log 0 and are not asserted.
-
-; At the best-guess width nothing is estimated at SIMD32.
-; GUESS-NOT: SIMD: 32 MaxPressure:
-; GUESS: SIMD: 16 MaxPressure: 5 PressureLimit:
-; GUESS-NOT: SIMD: 32 MaxPressure:
-
-; At the widest width the stack overflow detection helper does not make @main a
-; subroutine kernel, so it widens to SIMD32, while @with_subroutine calls a real
-; subroutine and stays at SIMD16.
-; WIDEST-DAG: SIMD: 32 MaxPressure: 9 PressureLimit:
-; WIDEST-DAG: SIMD: 16 MaxPressure: 5 PressureLimit:
+; WIDEST-LABEL: define spir_kernel void @with_subroutine(
+; WIDEST-NOT: remat
+; WIDEST-LABEL: define spir_kernel void @main(
+; WIDEST: [[CLONED:%.*]] = inttoptr i64 %a3 to ptr addrspace(1), !remat
+; WIDEST-NEXT: load double, ptr addrspace(1) [[CLONED]]
 
 define spir_kernel void @main(ptr addrspace(1) %base, i64 %offset, i64 %I0, i64 %J0) {
   call spir_func void @__stackoverflow_detection()

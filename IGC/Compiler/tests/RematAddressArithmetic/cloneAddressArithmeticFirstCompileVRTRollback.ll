@@ -10,11 +10,9 @@
 ; UNSUPPORTED: system-windows
 ; On CRI a kernel whose pressure is above the largest GRF mode cannot get more registers. The ten <64 x float> live
 ; accumulators keep the pressure over it however the two addresses are computed, so the first-compile remat is rolled
-; back. The same remat is kept when it is not a first-compile run. That control run uses RematRPELimit=0, which keeps
-; every rewrite unmeasured: outside the first compile each rewrite is otherwise measured on its own, and these rewrites
-; raise pressure individually, so the control would keep nothing and contrast with nothing.
+; back. The same remat is kept when it is not a first-compile run.
 
-; RUN: igc_opt -platformCri --opaque-pointers %s -S -o - -igc-clone-address-arithmetic --regkey=RematChainLimit=10 --regkey=RematFlowThreshold=100 --regkey=RematRPELimit=0 --dce | FileCheck %s --check-prefix=KEEP
+; RUN: igc_opt -platformCri --opaque-pointers %s -S -o - -igc-clone-address-arithmetic --regkey=RematChainLimit=10 --regkey=RematFlowThreshold=100 --regkey=RematRPELimit=1 --dce | FileCheck %s --check-prefix=KEEP
 ; RUN: igc_opt -platformCri --opaque-pointers %s -S -o - -igc-clone-address-arithmetic --regkey=RematChainLimit=10 --regkey=RematFlowThreshold=100 --regkey=RematRPELimit=1 -remat-first-compile --dce | FileCheck %s --check-prefix=ROLLBACK
 
 ; KEEP: !remat
