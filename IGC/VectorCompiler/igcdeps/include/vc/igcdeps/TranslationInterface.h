@@ -21,10 +21,6 @@ std::error_code translateBuild(const TC::STB_TranslateInputArgs *InputArgs,
                                const IGC::CPlatform &IGCPlatform,
                                float ProfilingTimerResolution);
 
-// See vc/Driver/Driver.h. Declared here so that IGC's crash recovery does not
-// need the heavier driver header.
-void releaseGlobalState();
-
 } // namespace vc
 
 #endif

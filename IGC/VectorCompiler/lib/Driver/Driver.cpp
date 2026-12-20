@@ -60,11 +60,6 @@ SPDX-License-Identifier: MIT
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Target/TargetOptions.h>
 #include <llvm/Transforms/IPO.h>
-
-#include <mutex>
-#include <optional>
-#include <shared_mutex>
-#include <utility>
 #if LLVM_VERSION_MAJOR < 16
 #include <llvm/Transforms/IPO/PassManagerBuilder.h>
 #endif
@@ -606,98 +601,24 @@ void diagnosticHandlerCallback(IGCLLVM::DiagnosticInfoParamTy DIArg,
   if (Severity == DS_Error)
     DiagCtx->Failed = true;
 }
-
-// The GenX initializers mutate the global LLVM TargetRegistry, which LLVM
-// documents as not safe to call concurrently with other registry access; they
-// don't depend on per-compile options, so run them exactly once per process.
-// initializeGenX() also installs the MC factories initAsmInfo() dereferences.
-void ensureGenXTargetRegistered() {
-  static std::once_flag Flag;
-  std::call_once(Flag, [] { llvm::initializeGenX(); });
-}
-
-// Compiles that change process-global LLVM state (options, timers, stats)
-// run exclusively; the rest run concurrently.
-std::shared_mutex GlobalStateMutex;
-
-// What the compile running on this thread holds. It is kept here rather than
-// in GlobalStateGuard: crash recovery resumes past the crashed frames without
-// running their destructors and calls vc::releaseGlobalState() instead.
-struct HeldGlobalState {
-  enum class LockKind { None, Shared, Exclusive };
-  LockKind Lock = LockKind::None;
-  bool ResetOptions = false;
-  // Set when this compile enabled llvm::TimePassesIsEnabled.
-  std::optional<bool> TimePassesIsEnabledOld;
-};
-thread_local HeldGlobalState Held;
-
-// Write only on change: other frontends may read it concurrently.
-void restoreTimePasses() {
-  if (const auto Old = std::exchange(Held.TimePassesIsEnabledOld, std::nullopt);
-      Old && llvm::TimePassesIsEnabled != *Old)
-    llvm::TimePassesIsEnabled = *Old;
-}
-
-class GlobalStateGuard {
-public:
-  GlobalStateGuard(bool Exclusive, bool ResetOptions) {
-    if (!Exclusive) {
-      GlobalStateMutex.lock_shared();
-      Held.Lock = HeldGlobalState::LockKind::Shared;
-      return;
-    }
-    GlobalStateMutex.lock();
-    Held.Lock = HeldGlobalState::LockKind::Exclusive;
-    Held.ResetOptions = ResetOptions;
-  }
-  ~GlobalStateGuard() { vc::releaseGlobalState(); }
-  GlobalStateGuard(const GlobalStateGuard &) = delete;
-  GlobalStateGuard &operator=(const GlobalStateGuard &) = delete;
-};
 } // namespace
-
-void vc::releaseGlobalState() {
-  switch (Held.Lock) {
-  case HeldGlobalState::LockKind::None:
-    return;
-  case HeldGlobalState::LockKind::Shared:
-    Held = {};
-    GlobalStateMutex.unlock_shared();
-    return;
-  case HeldGlobalState::LockKind::Exclusive:
-    restoreTimePasses();
-    // Restore the baseline so later compiles (including other frontends) are
-    // not affected by the user options. Cleared first: if the reset crashes,
-    // recovery only unlocks.
-    if (std::exchange(Held.ResetOptions, false)) {
-      cl::ResetAllOptionOccurrences();
-      IGC::applyLLVMOptionDefaults();
-    }
-    Held = {};
-    GlobalStateMutex.unlock();
-    return;
-  }
-}
 
 Expected<vc::CompileOutput>
 vc::Compile(ArrayRef<char> Input, const vc::CompileOptions &Opts,
             const vc::ExternalData &ExtData, ArrayRef<uint32_t> SpecConstIds,
             ArrayRef<uint64_t> SpecConstValues, llvm::raw_ostream &Log) {
-  // Without user -llvm-options VC reads its options per compile via
-  // GenXBackendConfig and leaves the process-global LLVM options untouched.
-  const bool HasUserOptions = Opts.HasUserLLVMOptions;
-  const bool NeedsExclusive = HasUserOptions || Opts.TimePasses ||
-                              Opts.ResetTimePasses || Opts.ShowStats ||
-                              Opts.ResetLLVMStats || !Opts.StatsFile.empty();
-  // Also restores the baseline options after a failed parse.
-  const GlobalStateGuard StateGuard(NeedsExclusive, HasUserOptions);
-  if (HasUserOptions)
-    if (Error Err = parseLLVMOptions(Opts.LLVMOptions))
-      return std::move(Err);
+  // Reset options when everything is done here, also after a failed parse.
+  // This is needed to not interfere with subsequent translations (including
+  // scalar part).
+  const auto ClOptGuard =
+      IGCLLVM::make_scope_exit([]() { cl::ResetAllOptionOccurrences(); });
+  if (Error Err = parseLLVMOptions(Opts.LLVMOptions))
+    return std::move(Err);
 
   LLVMContext Context;
-  ensureGenXTargetRegistered();
+  // Must register the MC factories too: initAsmInfo() dereferences the
+  // registry entries LLVMInitializeGenXTargetMC() installs.
+  llvm::initializeGenX();
 
   DiagnosticContext DiagCtx{Log, false};
   Context.setDiagnosticHandlerCallBack(diagnosticHandlerCallback, &DiagCtx);
@@ -740,17 +661,19 @@ vc::Compile(ArrayRef<char> Input, const vc::CompileOptions &Opts,
   TargetMachine &TM = *ExpTargetMachine.get();
   M.setDataLayout(TM.createDataLayout());
 
-  // Restore the old value once compilation process is finished
+  // Save the old value (to restore it once compilation process is finished)
+  const bool TimePassesIsEnabledOld = llvm::TimePassesIsEnabled;
   const auto TimePassesReenableGuard =
-      IGCLLVM::make_scope_exit(restoreTimePasses);
+      IGCLLVM::make_scope_exit([TimePassesIsEnabledOld]() {
+        // WARNING (FIXME): we modify global variable here
+        llvm::TimePassesIsEnabled = TimePassesIsEnabledOld;
+      });
 
   // Enable tracking of time needed for LLVM passes to run
   if (Opts.ResetTimePasses)
     TimerGroup::clearAll();
-  if (Opts.TimePasses) {
-    Held.TimePassesIsEnabledOld = llvm::TimePassesIsEnabled;
+  if (Opts.TimePasses)
     TimePassesIsEnabled = true;
-  }
 
   // Enable LLVM statistics recording if required.
   if (Opts.ResetLLVMStats)
