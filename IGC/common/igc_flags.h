@@ -1408,6 +1408,11 @@ DECLARE_IGC_REGKEY(bool, VectorizerAllowWAVEINTERLEAVE, true, "Allow WAVEINTERLE
 DECLARE_IGC_REGKEY(bool, VectorizerAllowWAVEINTERLEAVEJoint, true,
                    "Allow joint WAVEINTERLEAVE creation inside vectorizer, unsupported shapes are stub vectorized",
                    ALWAYS)
+DECLARE_IGC_REGKEY(bool, VectorizerAllowWAVECLUSTERED, false, "Allow WAVECLUSTERED instructions inside vectorizer",
+                   ALWAYS)
+DECLARE_IGC_REGKEY(bool, VectorizerAllowWAVECLUSTEREDJoint, true,
+                   "Allow joint WAVECLUSTERED creation inside vectorizer, unsupported shapes are stub vectorized",
+                   ALWAYS)
 DECLARE_IGC_REGKEY(bool, VectorizerAllowWAVEBROADCAST, true, "Allow WAVEBROADCAST instructions inside vectorizer",
                    ALWAYS)
 DECLARE_IGC_REGKEY(bool, VectorizerAllowNonNaiveSwizzle, false,

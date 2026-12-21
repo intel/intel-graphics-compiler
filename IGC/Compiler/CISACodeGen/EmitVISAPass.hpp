@@ -473,10 +473,18 @@ public:
   void emitWaveClustered(llvm::GenIntrinsicInst *inst);
   void splitEvenOdd(CVariable *EvenDst, CVariable *A, CVariable *B, CVariable *Mask, unsigned PacketSize,
                     unsigned FoldWidth);
+  CVariable *vectorWavePrefill(const uint64_t identity, const VISA_Type type, const unsigned NumElts, CVariable *src,
+                               const char *name);
   void vectorWaveInterleaveRecursion(unsigned LayerPacketSize, CVariable *Src, e_opcode OpCode, unsigned Pitch,
                                      unsigned FoldWidth, unsigned Target, unsigned NumFolds);
   void emitVectorWaveInterleave(const e_opcode opCode, const uint64_t identity, const VISA_Type type,
                                 const unsigned int step, const unsigned NumElts, CVariable *src, CVariable *dst);
+  void vectorWaveClusteredRecursion(unsigned LayerClusterSize, CVariable *Src, e_opcode OpCode, unsigned FoldWidth,
+                                    unsigned Target, unsigned NumFolds);
+  void vectorWaveClusteredInPlace(CVariable *Src, e_opcode OpCode, unsigned FoldWidth, unsigned Target,
+                                  unsigned NumFolds);
+  void emitVectorWaveClustered(const e_opcode opCode, const uint64_t identity, const VISA_Type type,
+                               const unsigned int clusterSize, const unsigned NumElts, CVariable *src, CVariable *dst);
   void emitWaveInterleave(llvm::GenIntrinsicInst *inst);
   void emitWaveClusteredInterleave(llvm::GenIntrinsicInst *inst);
 

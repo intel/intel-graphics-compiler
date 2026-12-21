@@ -133,6 +133,8 @@ private:
   bool isFunctionSupported(llvm::Function &F);
   bool isWaveInterleaveShapeSupported(VecArr &Slice);
   bool handleWaveInterleave(VecArr &Slice);
+  bool isWaveClusteredShapeSupported(VecArr &Slice);
+  bool handleWaveClustered(VecArr &Slice);
   bool handleWaveBroadcast(VecArr &Slice);
   bool checkBinaryOperator(VecArr &Slice);
   bool checkPrevVectorization(VecArr &Slice, Value *&PrevVectorization);

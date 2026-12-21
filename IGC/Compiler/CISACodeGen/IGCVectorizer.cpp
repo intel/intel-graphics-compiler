@@ -272,6 +272,8 @@ bool isGenIntrinsicSafe(Instruction *I) {
   bool Result = (GenIntrinsicID == llvm::GenISAIntrinsic::GenISA_WaveAll) && IGC_GET_FLAG_VALUE(VectorizerAllowWAVEALL);
   Result |= (GenIntrinsicID == llvm::GenISAIntrinsic::GenISA_WaveInterleave) &&
             IGC_GET_FLAG_VALUE(VectorizerAllowWAVEINTERLEAVE);
+  Result |= (GenIntrinsicID == llvm::GenISAIntrinsic::GenISA_WaveClustered) &&
+            IGC_GET_FLAG_VALUE(VectorizerAllowWAVECLUSTERED);
   Result |= (GenIntrinsicID == llvm::GenISAIntrinsic::GenISA_WaveBroadcast) &&
             IGC_GET_FLAG_VALUE(VectorizerAllowWAVEBROADCAST);
   Result |= (GenIntrinsicID == llvm::GenISAIntrinsic::GenISA_WaveShuffleIndex) &&
@@ -1136,6 +1138,70 @@ bool IGCVectorizer::handleWaveInterleave(VecArr &Slice) {
   return createJointReduction(Slice);
 }
 
+// mirrors the gates of EmitPass::emitVectorWaveClustered
+bool IGCVectorizer::isWaveClusteredShapeSupported(VecArr &Slice) {
+  auto *First = llvm::cast<GenIntrinsicInst>(Slice.front());
+  unsigned NumElts = Slice.size();
+  unsigned ClusterSize = getConstantValueAsInt(First->getOperand(2));
+  unsigned HelperLaneMode = getConstantValueAsInt(First->getOperand(3));
+
+  if (!isPowerOf2_32(NumElts)) {
+    PRINT_LOG_NL("Wave clustered: vector size is not a power of 2");
+    return false;
+  }
+
+  if (!isPowerOf2_32(ClusterSize) || ClusterSize < 2 || ClusterSize > SIMDSize / 2) {
+    PRINT_LOG_NL("Wave clustered: unsupported cluster size " << ClusterSize);
+    return false;
+  }
+
+  if (NumElts * SIMDSize < 32) {
+    PRINT_LOG_NL("Wave clustered: unsupported shape, elements x simd size < 32");
+    return false;
+  }
+
+  if (First->getType()->getScalarSizeInBits() != 32) {
+    PRINT_LOG_NL("Wave clustered: only 4 byte elements");
+    return false;
+  }
+
+  // all lanes reduction is not supported by vector emission
+  if (HelperLaneMode == 3) {
+    PRINT_LOG_NL("Wave clustered: unsupported helper lane mode");
+    return false;
+  }
+
+  for (auto El : Slice) {
+    if (isUniformSource(El->getOperand(0))) {
+      PRINT_LOG_NL("Wave clustered: uniform source");
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IGCVectorizer::handleWaveClustered(VecArr &Slice) {
+
+  if (!isGenIntrinsicSafe(Slice.front()))
+    return false;
+
+  // if we do not issue waveclustered joints, we vectorize them as stubs
+  if (!IGC_GET_FLAG_VALUE(VectorizerAllowWAVECLUSTEREDJoint))
+    return true;
+
+  // if the platform is unsupported we vectorize as stubs
+  if (!AllowedPlatform) {
+    PRINT_LOG_NL("Unsupported platform");
+    return true;
+  }
+
+  // shapes the emitter can't produce are vectorized as stubs
+  if (!isWaveClusteredShapeSupported(Slice))
+    return true;
+
+  return createJointReduction(Slice);
+}
+
 bool IGCVectorizer::createJointReduction(VecArr &Slice) {
 
   auto *First = llvm::dyn_cast<GenIntrinsicInst>(Slice.front());
@@ -1295,6 +1361,10 @@ bool IGCVectorizer::handleGenIntrinsic(VecArr &Slice) {
     break;
   case llvm::GenISAIntrinsic::GenISA_WaveInterleave:
     if (!handleWaveInterleave(Slice))
+      return false;
+    break;
+  case llvm::GenISAIntrinsic::GenISA_WaveClustered:
+    if (!handleWaveClustered(Slice))
       return false;
     break;
   case llvm::GenISAIntrinsic::GenISA_WaveAll:
@@ -1787,7 +1857,8 @@ bool IGCVectorizerCommon::checkDependencyAndTryToEliminate(VecArr &Slice, unsign
     auto *GenIntrinsic = llvm::dyn_cast<GenIntrinsicInst>(El);
     bool WhiteListed =
         isa<WaveAllIntrinsic>(El) || (GenIntrinsic && isGenIntrinsicSafe(GenIntrinsic) &&
-                                      GenIntrinsic->isGenIntrinsic(GenISAIntrinsic::GenISA_WaveInterleave));
+                                      (GenIntrinsic->isGenIntrinsic(GenISAIntrinsic::GenISA_WaveInterleave) ||
+                                       GenIntrinsic->isGenIntrinsic(GenISAIntrinsic::GenISA_WaveClustered)));
     if (El->mayReadOrWriteMemory() && !WhiteListed) {
       PRINT_LOG(" <-- fixed order ");
       FixedOrder.push_back(El);
@@ -2173,13 +2244,17 @@ void IGCVectorizer::processSeed(VecArr &ToProcess) {
 
 bool IGCVectorizer::isFunctionSupported(llvm::Function &F) {
 
-  // unmasked regions require specific support from insert point
-  // selection mechanism
+  // unmasked regions and updateDiscardMask require specific support
+  // from insert point selection mechanism
   for (auto &BB : F)
     for (auto &Inst : BB) {
       auto GenIsaIntr = llvm::dyn_cast<GenIntrinsicInst>(&Inst);
       if (GenIsaIntr && GenIsaIntr->isGenIntrinsic(GenISAIntrinsic::GenISA_UnmaskedRegionBegin)) {
         PRINT_LOG_NL("We do not support functions with UnmaskedRegions");
+        return false;
+      }
+      if (GenIsaIntr && GenIsaIntr->isGenIntrinsic(GenISAIntrinsic::GenISA_UpdateDiscardMask)) {
+        PRINT_LOG_NL("We do not support functions with discard mask updates");
         return false;
       }
     }

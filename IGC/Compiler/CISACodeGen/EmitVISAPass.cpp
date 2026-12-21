@@ -23149,10 +23149,16 @@ void EmitPass::emitWaveClustered(llvm::GenIntrinsicInst *inst) {
   VISA_Type type;
   e_opcode opCode;
   uint64_t identity = 0;
-  GetReductionOp(op, inst->getOperand(0)->getType(), identity, opCode, type);
+  GetReductionOp(op, inst->getOperand(0)->getType()->getScalarType(), identity, opCode, type);
   CVariable *dst = m_destination;
-  m_encoder->SetSubSpanDestination(false);
-  emitReductionClustered(opCode, identity, type, false, clusterSize, src, dst);
+  if (inst->getOperand(0)->getType()->isVectorTy()) {
+    IGC_ASSERT_EXIT_MESSAGE(!needAllLanesReduction, "joint wave clustered: all lanes reduction is not supported");
+    unsigned NumElts = cast<IGCLLVM::FixedVectorType>(inst->getType())->getNumElements();
+    emitVectorWaveClustered(opCode, identity, type, clusterSize, NumElts, src, dst);
+  } else {
+    m_encoder->SetSubSpanDestination(false);
+    emitReductionClustered(opCode, identity, type, false, clusterSize, src, dst);
+  }
   if (needAllLanesReduction) {
     m_encoder->EndForcedNoMaskRegion();
   }
@@ -23163,6 +23169,32 @@ void EmitPass::emitWaveClustered(llvm::GenIntrinsicInst *inst) {
 
 constexpr unsigned WaveInterleaveFoldWidth = 32;
 constexpr unsigned WaveInterleaveElementSize = 4;
+
+CVariable *EmitPass::vectorWavePrefill(const uint64_t identity, const VISA_Type type, const unsigned NumElts,
+                                       CVariable *src, const char *name) {
+  const unsigned SimdWidth = numLanes(m_currShader->m_State.m_dispatchSize);
+  // #TODO: when src has a single use, fold the prefill into layer 0 and
+  // save instructions
+  CVariable *Work = m_currShader->GetNewVariable(NumElts * SimdWidth, type, EALIGN_GRF, false, CName(name));
+  CVariable *Identity = m_currShader->ImmToVariable(identity, type);
+  CVariable *ActiveLanes = GetExecutionMaskFlag();
+  for (unsigned e = 0; e < NumElts; ++e) {
+    unsigned RowOffset = e * SimdWidth * WaveInterleaveElementSize;
+    CVariable *WorkRow = m_currShader->GetNewAlias(Work, type, RowOffset, SimdWidth, false);
+    // #TODO: for min, max, and the uniform result is just number itself, reduction does nothing
+    // implement a fast path
+    CVariable *SrcRow = src->IsUniform()
+                            ? m_currShader->GetNewAlias(src, src->GetType(), e * WaveInterleaveElementSize, 1, true)
+                            : m_currShader->GetNewAlias(src, src->GetType(), RowOffset, SimdWidth, false);
+
+    m_encoder->SetSimdSize(lanesToSIMDMode(SimdWidth));
+    m_encoder->SetNoMask();
+    m_encoder->Select(ActiveLanes, WorkRow, SrcRow, Identity);
+    m_encoder->Push();
+  }
+  return Work;
+}
+
 void EmitPass::vectorWaveInterleaveRecursion(unsigned LayerPacketSize, CVariable *Src, e_opcode OpCode, unsigned Pitch,
                                              unsigned FoldWidth, unsigned Target, unsigned NumFolds) {
 
@@ -23307,6 +23339,135 @@ void EmitPass::splitEvenOdd(CVariable *EvenDst, CVariable *A, CVariable *B, CVar
   return;
 }
 
+void EmitPass::vectorWaveClusteredRecursion(unsigned LayerClusterSize, CVariable *Src, e_opcode OpCode,
+                                            unsigned FoldWidth, unsigned Target, unsigned NumFolds) {
+
+  if (LayerClusterSize > Target)
+    return;
+
+  unsigned int FoldSizeInBytes = FoldWidth * WaveInterleaveElementSize;
+
+  // single fold left, reduce it into its own left half:
+  // add (M1_NM, FoldWidth / 2) X(0,0)<1> X(0,1)<2;1,0> X(0,0)<2;1,0>
+  if (NumFolds == 1) {
+    CVariable *X = m_currShader->GetNewAlias(Src, Src->GetType(), 0, FoldWidth, false);
+    CVariable *DstLeft = m_currShader->GetNewAlias(Src, Src->GetType(), 0, FoldWidth / 2, false);
+
+    m_encoder->SetSimdSize(lanesToSIMDMode(FoldWidth / 2));
+    m_encoder->SetNoMask();
+    m_encoder->SetSrcRegion(0, 2, 1, 0);
+    m_encoder->SetSrcSubReg(0, 1);
+    m_encoder->SetSrcRegion(1, 2, 1, 0);
+    m_encoder->GenericAlu(OpCode, DstLeft, X, X);
+    m_encoder->Push();
+
+    vectorWaveClusteredRecursion(LayerClusterSize * 2, Src, OpCode, FoldWidth / 2, Target, 1);
+    return;
+  }
+
+  // add (M1_NM, 16) Dst(0,0)<1> X(0,1)<2;1,0> X(0,0)<2;1,0>
+  // add (M1_NM, 16) Dst(1,0)<1> Y(0,1)<2;1,0> Y(0,0)<2;1,0>
+  for (unsigned int i = 0; i < NumFolds / 2; ++i) {
+
+    unsigned int OffsetToNext = i * 2 * FoldSizeInBytes;
+    unsigned DstOffset = i * FoldSizeInBytes;
+
+    CVariable *X = m_currShader->GetNewAlias(Src, Src->GetType(), OffsetToNext + 0, FoldWidth, false);
+    CVariable *Y = m_currShader->GetNewAlias(Src, Src->GetType(), OffsetToNext + FoldSizeInBytes, FoldWidth, false);
+
+    CVariable *DstLeft = m_currShader->GetNewAlias(Src, Src->GetType(), DstOffset, FoldWidth / 2, false);
+    CVariable *DstRight =
+        m_currShader->GetNewAlias(Src, Src->GetType(), DstOffset + FoldSizeInBytes / 2, FoldWidth / 2, false);
+
+    m_encoder->SetSimdSize(lanesToSIMDMode(FoldWidth / 2));
+    m_encoder->SetNoMask();
+    m_encoder->SetSrcRegion(0, 2, 1, 0);
+    m_encoder->SetSrcSubReg(0, 1);
+    m_encoder->SetSrcRegion(1, 2, 1, 0);
+    m_encoder->GenericAlu(OpCode, DstLeft, X, X);
+    m_encoder->Push();
+
+    m_encoder->SetSimdSize(lanesToSIMDMode(FoldWidth / 2));
+    m_encoder->SetNoMask();
+    m_encoder->SetSrcRegion(0, 2, 1, 0);
+    m_encoder->SetSrcSubReg(0, 1);
+    m_encoder->SetSrcRegion(1, 2, 1, 0);
+    m_encoder->GenericAlu(OpCode, DstRight, Y, Y);
+    m_encoder->Push();
+  }
+
+  vectorWaveClusteredRecursion(LayerClusterSize * 2, Src, OpCode, FoldWidth, Target, NumFolds / 2);
+  return;
+}
+
+// add (M1_NM, 16) Fold(0,0)<2> Fold(0,1)<2;1,0> Fold(0,0)<2;1,0>
+// add (M1_NM, 8)  Fold(0,0)<4> Fold(0,2)<4;1,0> Fold(0,0)<4;1,0>
+void EmitPass::vectorWaveClusteredInPlace(CVariable *Src, e_opcode OpCode, unsigned FoldWidth, unsigned Target,
+                                          unsigned NumFolds) {
+  // dst stride is at most 4
+  IGC_ASSERT_EXIT_MESSAGE(Target <= 4, "joint wave clustered: in place reduction supports cluster size up to 4");
+
+  unsigned int FoldSizeInBytes = FoldWidth * WaveInterleaveElementSize;
+  for (unsigned Stride = 2; Stride <= Target; Stride *= 2) {
+    for (unsigned int i = 0; i < NumFolds; ++i) {
+      CVariable *Fold = m_currShader->GetNewAlias(Src, Src->GetType(), i * FoldSizeInBytes, FoldWidth, false);
+
+      m_encoder->SetSimdSize(lanesToSIMDMode(FoldWidth / Stride));
+      m_encoder->SetNoMask();
+      m_encoder->SetDstRegion(Stride);
+      m_encoder->SetSrcRegion(0, Stride, 1, 0);
+      m_encoder->SetSrcSubReg(0, Stride / 2);
+      m_encoder->SetSrcRegion(1, Stride, 1, 0);
+      m_encoder->GenericAlu(OpCode, Fold, Fold, Fold);
+      m_encoder->Push();
+    }
+  }
+}
+
+void EmitPass::emitVectorWaveClustered(const e_opcode opCode, const uint64_t identity, const VISA_Type type,
+                                       const unsigned int clusterSize, const unsigned NumElts, CVariable *src,
+                                       CVariable *dst) {
+
+  const unsigned SimdWidth = numLanes(m_currShader->m_State.m_dispatchSize);
+  // our reduction is formed around 128 byte (32 x 4 bytes) folds
+  unsigned NumFolds = NumElts * SimdWidth / WaveInterleaveFoldWidth;
+
+  IGC_ASSERT_EXIT_MESSAGE(isPowerOf2_32(NumElts), "joint wave clustered: only power of 2 vector sizes supported");
+  IGC_ASSERT_EXIT_MESSAGE(isPowerOf2_32(clusterSize) && clusterSize >= 2 && clusterSize <= SimdWidth / 2,
+                          "joint wave clustered: unsupported cluster size");
+  // currently this line rejects only simd16 <1 x float> as it's still IR-legal
+  // such shape is meaningless and won't be created by IGCVectorizer
+  IGC_ASSERT_EXIT_MESSAGE(NumFolds >= 1, "joint wave clustered: unsupported shape");
+  IGC_ASSERT_EXIT_MESSAGE(m_encoder->GetCISADataTypeSize(type) == WaveInterleaveElementSize,
+                          "joint wave clustered: only 4 byte elements");
+  IGC_ASSERT_EXIT_MESSAGE(getGRFSize() == 64, "joint wave clustered: only 64 byte GRF");
+  IGC_ASSERT_EXIT_MESSAGE(m_currShader->m_numberInstance == 1, "joint wave clustered: dual SIMD16 is not supported");
+
+  src = vectorWavePrefill(identity, type, NumElts, src, "clusteredSrc");
+
+  // Reduction:
+  // small clusters are reduced in place, packing pays off only with more layers
+  bool InPlace = clusterSize <= 4;
+  if (InPlace)
+    vectorWaveClusteredInPlace(src, opCode, WaveInterleaveFoldWidth, clusterSize, NumFolds);
+  else
+    vectorWaveClusteredRecursion(2, src, opCode, WaveInterleaveFoldWidth, clusterSize, NumFolds);
+
+  // Broadcast:
+  unsigned RowWidth = InPlace ? SimdWidth : SimdWidth / clusterSize;
+  unsigned VStride = InPlace ? clusterSize : 1;
+  CVariable *Reduced = m_currShader->GetNewAlias(src, ISA_TYPE_UD, 0, NumElts * RowWidth, false);
+  for (unsigned e = 0; e < NumElts; ++e) {
+    CVariable *DstRow =
+        m_currShader->GetNewAlias(dst, ISA_TYPE_UD, e * SimdWidth * WaveInterleaveElementSize, SimdWidth, false);
+    m_encoder->SetSimdSize(lanesToSIMDMode(SimdWidth));
+    m_encoder->SetSrcSubReg(0, e * RowWidth);
+    m_encoder->SetSrcRegion(0, VStride, clusterSize, 0);
+    m_encoder->Copy(DstRow, Reduced);
+    m_encoder->Push();
+  }
+}
+
 void EmitPass::emitVectorWaveInterleave(const e_opcode opCode, const uint64_t identity, const VISA_Type type,
                                         const unsigned int step, const unsigned NumElts, CVariable *src,
                                         CVariable *dst) {
@@ -23322,9 +23483,6 @@ void EmitPass::emitVectorWaveInterleave(const e_opcode opCode, const uint64_t id
                           "joint wave interleave: only 4 byte elements");
   IGC_ASSERT_EXIT_MESSAGE(getGRFSize() == 64, "joint wave interleave: only 64 byte GRF");
   IGC_ASSERT_EXIT_MESSAGE(m_currShader->m_numberInstance == 1, "joint wave interleave: dual SIMD16 is not supported");
-  IGC_ASSERT_EXIT_MESSAGE(
-      !src->IsUniform(),
-      "joint wave interleave: uniform src inside vector waveinterleave do not make sense, use scalar");
 
   // #TODO: vector wave - interleave supports only shapes that are
   // numElts --> < 8 x float > = 8
@@ -23333,23 +23491,7 @@ void EmitPass::emitVectorWaveInterleave(const e_opcode opCode, const uint64_t id
   // is optimized for 2 reg fold
   // we expect to get only IGCVectorizer suite provided vector intrinsics
 
-  // Prefill:
-  // #TODO: when src has a single use, fold the prefill into layer 0 and
-  // save instructions
-  CVariable *Work = m_currShader->GetNewVariable(NumElts * SimdWidth, type, EALIGN_GRF, false, CName("interleaveSrc"));
-  CVariable *Identity = m_currShader->ImmToVariable(identity, type);
-  CVariable *ActiveLanes = GetExecutionMaskFlag();
-  for (unsigned e = 0; e < NumElts; ++e) {
-    unsigned RowOffset = e * SimdWidth * WaveInterleaveElementSize;
-    CVariable *WorkRow = m_currShader->GetNewAlias(Work, type, RowOffset, SimdWidth, false);
-    CVariable *SrcRow = m_currShader->GetNewAlias(src, src->GetType(), RowOffset, SimdWidth, false);
-
-    m_encoder->SetSimdSize(lanesToSIMDMode(SimdWidth));
-    m_encoder->SetNoMask();
-    m_encoder->Select(ActiveLanes, WorkRow, SrcRow, Identity);
-    m_encoder->Push();
-  }
-  src = Work;
+  src = vectorWavePrefill(identity, type, NumElts, src, "interleaveSrc");
 
   unsigned int LayerPacketSize = SimdWidth / 2;
   unsigned Pitch = WaveInterleaveFoldWidth * 2;
