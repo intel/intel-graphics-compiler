@@ -2190,12 +2190,20 @@ void Interference::markInterferenceToAvoidDstSrcOverlap(G4_BB *bb,
   bool dstOpndNumRows = false;
 
   G4_DstRegRegion *dst = inst->getDst();
-  if (dst->getBase()->isRegVar() &&
-      (dst->getTopDcl()->getRegFile() == G4_GRF)) {
+  // A kernel input may be redefined (e.g. a loop-carried VS input), so it
+  // needs the same dst/src overlap interference as a G4_GRF variable.
+  if (dst->getBase()->isRegVar() && dst->getTopDcl()->useGRF()) {
     G4_Declare *dstDcl = dst->getTopDcl();
     int dstOffset = dst->getLeftBound() / kernel.numEltPerGRF<Type_UB>();
     bool isDstEvenAlign = gra.isEvenAligned(dstDcl);
     bool isDstQuadAlign = gra.isQuadAligned(dstDcl);
+    // A pre-assigned input's alignment comes from its register.
+    if (dstDcl->getRegFile() == G4_INPUT && dstDcl->getRegVar()->getPhyReg() &&
+        dstDcl->getRegVar()->getPhyReg()->isGreg()) {
+      int dstReg = dstDcl->getRegVar()->getPhyReg()->asGreg()->getRegNum();
+      isDstEvenAlign = (dstReg % 2 == 0);
+      isDstQuadAlign = (dstReg % 4 == 0);
+    }
     bool dstCross2GRF = (dst->getSubRegOff() * dst->getTypeSize() +
                          (dst->getLinearizedEnd() - dst->getLinearizedStart()) +
                          1) > builder.numEltPerGRF<Type_UB>() * 2;
