@@ -28,13 +28,14 @@ SPDX-License-Identifier: MIT
 
 #include "GenXTargetMachine.h"
 
+#include <memory>
+
 using namespace llvm;
 
 namespace {
 
-static TargetMachine *GetTargetMachine(Triple TheTriple, StringRef CPUStr,
-                                       StringRef FeaturesStr,
-                                       const TargetOptions &Options) {
+static std::unique_ptr<TargetMachine>
+GetTargetMachine(Triple TheTriple, const TargetOptions &Options) {
   std::string Error;
   // GenX triples have no LLVM arch, so the target is looked up by name.
   std::string MArch = codegen::getMArch();
@@ -54,30 +55,31 @@ static TargetMachine *GetTargetMachine(Triple TheTriple, StringRef CPUStr,
     return nullptr;
   }
 
-  return TheTarget->createTargetMachine(
+  return std::unique_ptr<TargetMachine>(TheTarget->createTargetMachine(
 #if LLVM_VERSION_MAJOR >= 22
       TheTriple, codegen::getCPUStr(), codegen::getFeaturesStr(),
 #else
       TheTriple.getTriple(), codegen::getCPUStr(), codegen::getFeaturesStr(),
 #endif
       Options, codegen::getExplicitRelocModel(),
-      codegen::getExplicitCodeModel(), IGCLLVM::CodeGenOptLevel::Default);
+      codegen::getExplicitCodeModel(), IGCLLVM::CodeGenOptLevel::Default));
 }
 
-// Passes keep raw pointers to these, so they are never freed. The
-// TargetMachine is created lazily: target-independent passes need no -mcpu.
+// Passes retain non-owning pointers to the target machine and backend
+// config, so the plugin owns both objects.
+// Create the target machine only for passes that need it.
 TargetMachine *GetTM() {
-  static TargetMachine *TM = [] {
+  static const auto TMOwner = [] {
     auto TheTriple = Triple("genx64-unknown-unknown");
     const TargetOptions Options =
         codegen::InitTargetOptionsFromCodeGenFlags(TheTriple);
-    auto *TM = GetTargetMachine(std::move(TheTriple), "", "", Options);
+    auto TM = GetTargetMachine(std::move(TheTriple), Options);
     if (!TM)
       report_fatal_error("NewPMPlugin: cannot create the GenX target machine",
                          /*gen_crash_diag=*/false);
     return TM;
   }();
-  return TM;
+  return TMOwner.get();
 }
 
 GenXTargetMachine *GetGTM() {
@@ -85,8 +87,8 @@ GenXTargetMachine *GetGTM() {
 }
 
 GenXBackendConfig *GetBackendConfig() {
-  static auto *BC = new GenXBackendConfig();
-  return BC;
+  static GenXBackendConfig BC;
+  return &BC;
 }
 
 void registerPluginPasses(PassBuilder &PB) {
