@@ -327,7 +327,8 @@ bool GenIRLowering::runOnFunction(Function &F) {
           Changed = true;
         }
       } else if (PtrToIntInst *PI = dyn_cast<PtrToIntInst>(Inst)) {
-        Value *CI = ConstantInt::get(PI->getType(), Offset);
+        unsigned IntWidth = PI->getType()->getScalarSizeInBits();
+        Value *CI = ConstantInt::get(PI->getType(), APInt(32, Offset).zextOrTrunc(IntWidth));
         PI->replaceAllUsesWith(CI);
         PI->eraseFromParent();
         Changed = true;
