@@ -12795,9 +12795,11 @@ std::pair<bool, bool> GlobalRA::bankConflict() {
   // Low-RP VRT kernels still hit the local BC-RA path even when force-BCR is
   // off; skip that path for this specific regime while keeping the normal
   // enableBCR path enabled elsewhere.
+  // Use an explicit platform check: comparing against the enum with >= also
+  // matched later platforms, where skipping local BC-RA regresses bank
+  // conflicts in 128-GRF ALU-bound kernels.
   const bool skipLowRPVRTBankConflict =
-      builder.getPlatform() >= Xe3P_CRI &&
-      builder.getPlatform() != Xe3P_Graphics &&
+      builder.getPlatform() == Xe3P_CRI &&
       builder.getOption(vISA_enableBCR) && !builder.getOption(vISA_forceBCR) &&
       kernel.getNumRegTotal() <= 128;
 
