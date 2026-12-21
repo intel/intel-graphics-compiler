@@ -31,7 +31,7 @@
 ; CHECK-16-NEXT: mov (M1_NM, 16) [[B]](0,16)<1> [[C]](0,1)<0;1,0>
 ; CHECK-16-NEXT: mov (M1_NM, 16) [[B]](0,32)<1> [[C]](0,2)<0;1,0>
 ; CHECK-16-NEXT: mov (M1_NM, 16) [[B]](0,48)<1> [[C]](0,3)<0;1,0>
-; CHECK-16-NEXT: mov (M1, 16) [[R:[A-Za-z0-9_]+]](0,0)<1> [[BD:[A-Za-z0-9_]+]](0,0)<1;1,0>
+; CHECK-16-NEXT: mov (M1_NM, 16) [[R:[A-Za-z0-9_]+]](0,0)<1> [[BD:[A-Za-z0-9_]+]](0,0)<1;1,0>
 ; CHECK-16:      lsc_store.ugm (M1, 16) {{.+}} [[R]]:d32
 ; CHECK-16-DAG:  // .decl [[B]] v_type=G type=b num_elts=64 align=wordx32
 ; CHECK-16-DAG:  // .decl [[BD]] v_type=G type=d num_elts=16 align=wordx32 alias=<[[B]], 0>
@@ -45,7 +45,7 @@
 ; CHECK-32-NEXT: mov (M1_NM, 32) [[B]](0,32)<1> [[C]](0,1)<0;1,0>
 ; CHECK-32-NEXT: mov (M1_NM, 32) [[B]](1,0)<1> [[C]](0,2)<0;1,0>
 ; CHECK-32-NEXT: mov (M1_NM, 32) [[B]](1,32)<1> [[C]](0,3)<0;1,0>
-; CHECK-32-NEXT: mov (M1, 32) [[R:[A-Za-z0-9_]+]](0,0)<1> [[BD:[A-Za-z0-9_]+]](0,0)<1;1,0>
+; CHECK-32-NEXT: mov (M1_NM, 32) [[R:[A-Za-z0-9_]+]](0,0)<1> [[BD:[A-Za-z0-9_]+]](0,0)<1;1,0>
 ; CHECK-32:      lsc_store.ugm (M1, 32) {{.+}} [[R]]:d32
 ; CHECK-32-DAG:  // .decl [[B]] v_type=G type=b num_elts=128 align=wordx32
 ; CHECK-32-DAG:  // .decl [[BD]] v_type=G type=d num_elts=32 align=wordx32 alias=<[[B]], 0>
@@ -63,15 +63,15 @@ entry:
 ; CHECK-16-LABEL: .kernel "const_scalar"
 ; CHECK-16:      mov (M1_NM, 16) [[B:[A-Za-z0-9_]+]](0,0)<2> 0x4030201:ud
 ; CHECK-16-NEXT: mov (M1_NM, 16) [[B]](0,1)<2> 0x8070605:ud
-; CHECK-16-NEXT: mov (M1, 16) [[R:[A-Za-z0-9_]+]](0,0)<1> [[BD:[A-Za-z0-9_]+]](0,0)<1;1,0>
-; CHECK-16-NEXT: mov (M1, 16) [[R]](1,0)<1> [[BD]](1,0)<1;1,0>
+; CHECK-16-NEXT: mov (M1_NM, 16) [[R:[A-Za-z0-9_]+]](0,0)<1> [[BD:[A-Za-z0-9_]+]](0,0)<1;1,0>
+; CHECK-16-NEXT: mov (M1_NM, 16) [[R]](1,0)<1> [[BD]](1,0)<1;1,0>
 ; CHECK-16:      lsc_store.ugm (M1, 16) {{.+}} [[R]]:d32x2
 ;
 ; CHECK-32-LABEL: .kernel "const_scalar"
 ; CHECK-32:      mov (M1_NM, 32) [[B:[A-Za-z0-9_]+]](0,0)<2> 0x4030201:ud
 ; CHECK-32-NEXT: mov (M1_NM, 32) [[B]](0,1)<2> 0x8070605:ud
-; CHECK-32-NEXT: mov (M1, 32) [[R:[A-Za-z0-9_]+]](0,0)<1> [[BD:[A-Za-z0-9_]+]](0,0)<1;1,0>
-; CHECK-32-NEXT: mov (M1, 32) [[R]](2,0)<1> [[BD]](2,0)<1;1,0>
+; CHECK-32-NEXT: mov (M1_NM, 32) [[R:[A-Za-z0-9_]+]](0,0)<1> [[BD:[A-Za-z0-9_]+]](0,0)<1;1,0>
+; CHECK-32-NEXT: mov (M1_NM, 32) [[R]](2,0)<1> [[BD]](2,0)<1;1,0>
 ; CHECK-32:      lsc_store.ugm (M1, 32) {{.+}} [[R]]:d32x2
 define spir_kernel void @const_scalar(ptr addrspace(1) %out, <4 x i8> %x, <8 x i32> %r0, <8 x i32> %payloadHeader, i16 %localIdX) {
 entry:
@@ -88,7 +88,7 @@ entry:
 ; CHECK-16-NEXT: mov (M1_NM, 16) [[B]](0,16)<1> x(0,1)<0;1,0>
 ; CHECK-16-NEXT: mov (M1_NM, 16) [[B]](0,32)<1> x(0,2)<0;1,0>
 ; CHECK-16-NEXT: mov (M1_NM, 16) [[B]](0,48)<1> x(0,3)<0;1,0>
-; CHECK-16-NEXT: mov (M1, 16) [[R:[A-Za-z0-9_]+]](0,0)<1> [[BD:[A-Za-z0-9_]+]](0,0)<1;1,0>
+; CHECK-16-NEXT: mov (M1_NM, 16) [[R:[A-Za-z0-9_]+]](0,0)<1> [[BD:[A-Za-z0-9_]+]](0,0)<1;1,0>
 ; CHECK-16:      lsc_store.ugm (M1, 16) {{.+}} [[R]]:d32
 ; CHECK-16-DAG:  // .decl [[BD]] v_type=G type=d num_elts=16 align=wordx32 alias=<[[B]], 0>
 ;
@@ -97,7 +97,7 @@ entry:
 ; CHECK-32-NEXT: mov (M1_NM, 32) [[B]](0,32)<1> x(0,1)<0;1,0>
 ; CHECK-32-NEXT: mov (M1_NM, 32) [[B]](1,0)<1> x(0,2)<0;1,0>
 ; CHECK-32-NEXT: mov (M1_NM, 32) [[B]](1,32)<1> x(0,3)<0;1,0>
-; CHECK-32-NEXT: mov (M1, 32) [[R:[A-Za-z0-9_]+]](0,0)<1> [[BD:[A-Za-z0-9_]+]](0,0)<1;1,0>
+; CHECK-32-NEXT: mov (M1_NM, 32) [[R:[A-Za-z0-9_]+]](0,0)<1> [[BD:[A-Za-z0-9_]+]](0,0)<1;1,0>
 ; CHECK-32:      lsc_store.ugm (M1, 32) {{.+}} [[R]]:d32
 ; CHECK-32-DAG:  // .decl [[BD]] v_type=G type=d num_elts=32 align=wordx32 alias=<[[B]], 0>
 define spir_kernel void @uniform_arg(ptr addrspace(1) %out, <4 x i8> %x, <8 x i32> %r0, <8 x i32> %payloadHeader, i16 %localIdX) {

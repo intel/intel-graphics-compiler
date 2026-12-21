@@ -546,6 +546,51 @@ bool DeSSA::runOnFunction(Function &MF) {
   return false;
 }
 
+// With the result aliased onto the operand, each read of the result reads
+// other lanes' bytes of the operand. vISA allows that only for a NoMask def: for
+// a default-mask def, RA may reuse in a divergent block the bytes of lanes that
+// are done with them. So alias only if the result, and each value that may share
+// its variable, is not live in divergent control flow other than the shuffle's
+// block. A phi may be coalesced with the result, so bail out on it. A shuffle of
+// the result checks its own reads.
+static bool canAliasBitcastShuffle(GenIntrinsicInst *Shuffle, WIAnalysis *WIA, LiveVars *LV) {
+  // The liveness includes the reads that pattern matching folded into other
+  // instructions, e.g. an fneg folded into an fadd as a source modifier. A value
+  // is live through AliveBlocks and up to its last reads in Kills.
+  auto IsLiveInDivergentBlock = [&](Instruction *V) {
+    auto IsDivergent = [&](BasicBlock *B) {
+      return B != Shuffle->getParent() && WIA->insideDivergentCF(B->getTerminator());
+    };
+    const LiveVars::LVInfo &Info = LV->getLVInfo(V);
+    return any_of(Info.AliveBlocks, IsDivergent) ||
+           any_of(Info.Kills, [&](Instruction *Kill) { return IsDivergent(Kill->getParent()); });
+  };
+  // DeSSA or VariableReuseAnalysis may give these the variable of their operand.
+  // If CoalesceAliasInst starts aliasing another intrinsic onto its operand, add
+  // it here too.
+  auto MayShareVariableWithOperand = [](User *U) {
+    auto *GII = dyn_cast<GenIntrinsicInst>(U);
+    return isa<CastInst, ExtractElementInst, InsertElementInst>(U) ||
+           (GII && (GII->isGenIntrinsic(GenISAIntrinsic::GenISA_bitcastfromstruct) ||
+                    GII->isGenIntrinsic(GenISAIntrinsic::GenISA_bitcasttostruct)));
+  };
+
+  SmallSetVector<Instruction *, 8> SharingValues;
+  SharingValues.insert(Shuffle);
+  for (unsigned i = 0; i < SharingValues.size(); ++i) {
+    Instruction *V = SharingValues[i];
+    if (IsLiveInDivergentBlock(V))
+      return false;
+    for (User *U : V->users()) {
+      if (isa<PHINode>(U))
+        return false;
+      if (MayShareVariableWithOperand(U))
+        SharingValues.insert(cast<Instruction>(U));
+    }
+  }
+  return true;
+}
+
 void DeSSA::CoalesceAliasInst() {
   for (df_iterator<DomTreeNode *> DI = df_begin(DT->getRootNode()), DE = df_end(DT->getRootNode()); DI != DE; ++DI) {
     BasicBlock *Blk = DI->getBlock();
@@ -678,7 +723,8 @@ void DeSSA::CoalesceAliasInst() {
           } else if (GIIid == GenISAIntrinsic::GenISA_SubgroupBitcastShuffle) {
             Value *D = GII;
             Value *S = GII->getOperand(0);
-            if (isArgOrNeededInst(S) && WIA->whichDepend(D) == WIA->whichDepend(S) && AliasMap.count(D) == 0) {
+            if (isArgOrNeededInst(S) && WIA->whichDepend(D) == WIA->whichDepend(S) && AliasMap.count(D) == 0 &&
+                canAliasBitcastShuffle(GII, WIA, LV)) {
               AddAlias(S);
               Value *aliasee = AliasMap[S];
               AliasMap[D] = aliasee;

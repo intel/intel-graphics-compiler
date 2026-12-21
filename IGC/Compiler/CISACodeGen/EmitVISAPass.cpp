@@ -7311,8 +7311,13 @@ void EmitPass::emitSubgroupBitcastShuffle(llvm::Instruction *inst) {
   // plain bitcast of the operand.
   pSrc = BroadcastIfUniform(pSrc, /*nomask*/ true);
 
+  // NoMask, so that RA makes no assumption about which lane owns which bytes of
+  // the result. SPV_INTEL_subgroup_bitcast_shuffle requires the whole subgroup
+  // to execute the shuffle, so this overwrites nothing live.
   CVariable *pSrcAlias = m_currShader->GetNewAlias(pSrc, pDst->GetType(), 0, pDst->GetNumberElement());
+  m_encoder->BeginForcedNoMaskRegion();
   emitCopyAll(pDst, pSrcAlias, inst->getType());
+  m_encoder->EndForcedNoMaskRegion();
 }
 
 void EmitPass::emitSimdShuffleXor(llvm::Instruction *inst) {
