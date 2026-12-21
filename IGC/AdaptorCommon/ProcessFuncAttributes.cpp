@@ -400,7 +400,8 @@ static bool containsImageType(llvm::Type *T) {
 }
 
 static bool isOptNoneBuiltin(StringRef name) {
-  return name == "__intel_typedmemfence_optnone" || name == "__intel_memfence_optnone";
+  return name == "__intel_typedmemfence_optnone" || name == "__intel_memfence_optnone" ||
+         name == "__intel_memfence_scope_optnone";
 }
 
 // Convert functions with recursion to stackcall, since subroutines do not support recursion
