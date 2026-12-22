@@ -7,13 +7,13 @@
 ;============================ end_copyright_notice =============================
 
 ; REQUIRES: regkeys, llvm-16-plus
-; RUN: igc_opt -S  --igc-vectorizer -dce --platformbmg --regkey=VectorizerLog=1 --regkey=VectorizerLogToErr=1 < %s 2>&1 | FileCheck %s --check-prefix=DEFAULT
-; RUN: igc_opt -S  --igc-vectorizer -dce --platformbmg --regkey=VectorizerAllowSIMD32=1 < %s 2>&1 | FileCheck %s
+; RUN: igc_opt -S  --igc-vectorizer -dce --platformbmg --regkey=VectorizerAllowSIMD32=0 --regkey=VectorizerLog=1 --regkey=VectorizerLogToErr=1 < %s 2>&1 | FileCheck %s --check-prefix=NOSIMD32
+; RUN: igc_opt -S  --igc-vectorizer -dce --platformbmg < %s 2>&1 | FileCheck %s
 
-; DEFAULT: SIMD Size: 32
-; DEFAULT: Operand [1]:  First:   %17 = fmul fast float %9, %1
-; DEFAULT-NEXT: Not safe to vectorize
-; DEFAULT-NOT: vectorized_binary
+; NOSIMD32: SIMD Size: 32
+; NOSIMD32: Operand [1]:  First:   %17 = fmul fast float %9, %1
+; NOSIMD32-NEXT: Not safe to vectorize
+; NOSIMD32-NOT: vectorized_binary
 
 ; CHECK-LABEL: @quux(
 ; CHECK: %vectorized_phi = phi <8 x float> [ zeroinitializer, %0 ], [ [[DPAS:%.*]], %._crit_edge ]

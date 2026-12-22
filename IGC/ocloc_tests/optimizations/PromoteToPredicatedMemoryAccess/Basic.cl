@@ -36,10 +36,10 @@ SPDX-License-Identifier: MIT
 // CHECK-ASM:         mov (32|M0)              r{{[0-9]+}}.0<1>:f    [[Z1]].2<0;1,0>:f
 // CHECK-ASM:         mov (32|M0)              r{{[0-9]+}}.0<1>:f    [[Z1]].3<0;1,0>:f
 // CHECK-ASM: ([[F2]])  load.ugm.d32x4.a64 (32|M0)  [[L4]]:8       [{{[a-z0-9:]+}}]
-// CHECK-ASM: ([[F1]]) goto (32|M0)                         [[LABEL1:[_a-z0-9A-Z]+]]   [[LABEL1]]
-// CHECK-ASM: [[LABEL1]]:
+// CHECK-ASM: (~[[F1]]) goto (32|M0)                        [[LABEL1:[_a-z0-9A-Z]+]]   [[LABEL1]]
+// CHECK-ASM: {{^[_a-z0-9A-Z]+}}:
 // CHECK-ASM:         store.ugm.d32x4.a64 (32|M0)  [{{[a-z0-9:]+}}]    r{{[0-9]+}}:8
-// CHECK-ASM: {{[_a-z0-9A-Z]+}}:
+// CHECK-ASM: {{^}}[[LABEL1]]:
 // CHECK-ASM: ([[F2]])  store.ugm.d32x4.a64 (32|M0)  [{{[a-z0-9:]+}}]    r{{[0-9]+}}:8
 
 // Constant merge value

@@ -1389,7 +1389,7 @@ DECLARE_IGC_REGKEY(debugString, VectorizerNameFilter, 0,
                    "Only run IGCVectorizer for functions matching the given regex", ALWAYS)
 DECLARE_IGC_REGKEY(bool, VectorizerEnableVirtualSeeds, true, "Enable virtual seed creation", ALWAYS)
 DECLARE_IGC_REGKEY(bool, EnableVectorEmitter, true, "Enable Vector Emission for a vectorizer", ALWAYS)
-DECLARE_IGC_REGKEY(bool, VectorizerAllowSIMD32, false,
+DECLARE_IGC_REGKEY(bool, VectorizerAllowSIMD32, true,
                    "Allow SIMD16 instruction set inside vectorizer for SIMD32, otherwise only phi, extract and insert",
                    ALWAYS)
 DECLARE_IGC_REGKEY(bool, VectorizerAllowI32, true, "Allow I32 versions of instructions inside vectorizer", ALWAYS)
