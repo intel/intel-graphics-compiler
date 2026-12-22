@@ -7659,6 +7659,11 @@ bool G4_INST::canOpndBeAccCommon(Gen4_Operand_Number opndNum) const {
     if (getExecSize() != G4_ExecSize(builder.getNativeExecSize() * 2)) {
       return false;
     }
+    // As with D/UD, the integer acc keeps extra precision bits, so a sign
+    // sensitive use would see the sign of the unwrapped value.
+    if (opndNum != Opnd_dst && isSignSensitive(opndNum)) {
+      return false;
+    }
     break;
   case Type_F:
     if (getExecSize() != G4_ExecSize(builder.getNativeExecSize() * 2) &&
@@ -7954,6 +7959,15 @@ bool G4_INST::canSrcBeAccBeforeHWConform(Gen4_Operand_Number opndNum) const {
         !builder.relaxedACCRestrictions()) {
       return false;
     }
+  }
+  if (!builder.removedAccRestrictionsAsGRF() &&
+      !IS_TYPE_FLOAT_ALL(src->getType()) &&
+      (src->getModifier() == Mod_Abs || src->getModifier() == Mod_Minus_Abs)) {
+    // The integer acc keeps extra precision bits, so after a signed overflow
+    // its sign differs from the sign of the value wrapped to the source type,
+    // and (abs) would produce a wrong result. Negation and not are unaffected
+    // since they are modular on the low bits.
+    return false;
   }
   if (!src->getRegion()->isContiguous(getExecSize())) {
     return false;
