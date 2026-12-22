@@ -12,7 +12,7 @@
 ; RUN: igc_opt --opaque-pointers --ocl --platformpvc --igc-split-selects-of-alloca-pointers \
 ; RUN:   --igc-private-mem-resolution --regkey EnableSelectOfAllocaPtrSplit=1 \
 ; RUN:   --regkey DisablePredicatedLoadForAllocaPtrSelectSplit=1 --regkey EnablePrivMemNewSOATranspose=2 \
-; RUN:   --regkey EnableSOAAcrossCalls=1 -S %s | FileCheck %s
+; RUN:   --regkey EnableSOAAcrossCalls=1 --regkey EnableSOAUniformArgs=0 -S %s | FileCheck %s
 
 ; The kernel alloca is passed as the lane's SoA chunk address (lane stride 4, not 512).
 ; CHECK-LABEL: define spir_kernel void @kernel(

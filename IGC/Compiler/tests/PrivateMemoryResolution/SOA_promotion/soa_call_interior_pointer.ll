@@ -9,7 +9,7 @@
 ; REQUIRES: regkeys
 ;
 ; RUN: igc_opt --opaque-pointers --ocl --igc-private-mem-resolution --platformpvc \
-; RUN:   --regkey EnablePrivMemNewSOATranspose=2 --regkey EnableSOAAcrossCalls=1 -S %s | FileCheck %s
+; RUN:   --regkey EnablePrivMemNewSOATranspose=2 --regkey EnableSOAAcrossCalls=1 --regkey EnableSOAUniformArgs=0 -S %s | FileCheck %s
 
 ; Check that calls to function when alloca is passed with offset do not prevent SoA promotion of the alloca.
 

@@ -12265,6 +12265,9 @@ void EmitPass::emitCall(llvm::CallInst *inst) {
 
     CVariable *Dst = m_currShader->getOrCreateArgumentSymbol(&Arg, true);
     CVariable *Src = GetSymbol(inst->getArgOperand(i++));
+    // An argument marked uniform (FunctionMetaData::uniformArgs) must get a uniform value at every call site.
+    IGC_ASSERT_MESSAGE(!Dst->IsUniform() || Src->IsUniform() || Src->IsImmediate(),
+                       "Non-uniform value passed to a uniform subroutine argument");
 
     // When both symbols are the same, then this argument passing has been
     // lifted to use a global vISA variable, just skip the copy.

@@ -2599,8 +2599,9 @@ CVariable *CShader::LazyCreateCCTupleBackingVariable(CoalescingEngine::CCTuple *
 /// In some sense, all formal arguments are pre-allocated. Those symbols must
 /// be non-alias cvariable (ie root cvariable) as required by visa.
 ///
-/// Currently, all explicit arguments are non-uniform and most implicit
-/// arguments are uniform. Some implicit arguments may share the same symbol
+/// Currently, explicit arguments are non-uniform, except subroutine arguments
+/// marked in FunctionMetaData::uniformArgs, and most implicit arguments are
+/// uniform. Some implicit arguments may share the same symbol
 /// with their caller's implicit argument of the same kind. This is a
 /// subroutine optimization implemented in 'getOrCreateArgumentSymbol'.
 ///
@@ -2695,8 +2696,9 @@ CVariable *CShader::getOrCreateArgumentSymbol(Argument *Arg, bool ArgInCallee, b
 
   // Stack call does not use implicit args
   if (!useStackCall) {
-    // An explicit argument is not uniform, and for an implicit argument, it
-    // is predefined. Note that it is not necessarily uniform.
+    // An explicit argument is not uniform, unless it is a subroutine argument
+    // marked in FunctionMetaData::uniformArgs. For an implicit argument, it is
+    // predefined. Note that it is not necessarily uniform.
     Function *F = Arg->getParent();
     ImplicitArgs implicitArgs(*F, m_pMdUtils, m_ctx->getModuleMetaData());
     unsigned numImplicitArgs = implicitArgs.size();
@@ -2763,11 +2765,15 @@ CVariable *CShader::getOrCreateArgumentSymbol(Argument *Arg, bool ArgInCallee, b
     if (!ArgInCallee) {
       // Arg is for the current function and m_WI is available
       isUniform = m_WI->isUniform(&*Arg);
+    } else if (!useStackCall) {
+      // Caller side of a subroutine call: the symbol is shared with the callee, so it must
+      // have the same shape the callee's WIAnalysis gives it.
+      isUniform = isUniformSubroutineArg(Arg, m_ModuleMetadata);
     }
 
     VISA_Type type = GetType(Arg->getType());
     uint16_t nElts = (uint16_t)GetNumElts(Arg->getType(), isUniform);
-    var = GetNewVariable(nElts, type, align, isUniform, m_numberInstance, Arg->getName());
+    var = GetNewVariable(nElts, type, align, isUniform, isUniform ? 1 : m_numberInstance, Arg->getName());
   }
   pSymMap->insert(std::make_pair(Arg, var));
   return var;

@@ -9,7 +9,7 @@
 ; REQUIRES: regkeys
 ;
 ; RUN: igc_opt --opaque-pointers --ocl --igc-private-mem-resolution --platformpvc \
-; RUN:   --regkey EnablePrivMemNewSOATranspose=2 --regkey EnableSOAAcrossCalls=1 --regkey EnableAggressiveSOAPromotion=1 \
+; RUN:   --regkey EnablePrivMemNewSOATranspose=2 --regkey EnableSOAAcrossCalls=1 --regkey EnableSOAUniformArgs=0 --regkey EnableAggressiveSOAPromotion=1 \
 ; RUN:   -S %s | FileCheck %s
 
 ; Test edge cases of across FN SoA promotion with pointers with offsets of SoA-promoted allocas passed to callees (4-byte chunks):

@@ -9,9 +9,13 @@
 ; REQUIRES: regkeys, llvm-16-plus
 ;
 ; RUN: igc_opt --opaque-pointers --ocl --igc-private-mem-resolution --platformpvc \
-; RUN:   --regkey EnablePrivMemNewSOATranspose=1 --regkey EnableSOAAcrossCalls=1 \
+; RUN:   --regkey EnablePrivMemNewSOATranspose=1 --regkey EnableSOAAcrossCalls=1 --regkey EnableSOAUniformArgs=0 \
 ; RUN:   --regkey EnableAggressiveSOAPromotion=1 --regkey EnableAggressiveSOAProfitabilityCheck=1 --regkey SOASequentialRunThreshold=4 \
 ; RUN:   -S %s | FileCheck %s
+; RUN: igc_opt --opaque-pointers --ocl --igc-private-mem-resolution --platformpvc \
+; RUN:   --regkey EnablePrivMemNewSOATranspose=1 --regkey EnableSOAAcrossCalls=1 --regkey EnableSOAUniformArgs=1 \
+; RUN:   --regkey EnableAggressiveSOAPromotion=1 --regkey EnableAggressiveSOAProfitabilityCheck=1 --regkey SOASequentialRunThreshold=4 \
+; RUN:   -S %s | FileCheck %s --check-prefixes=CHECK,UNIFORM
 
 ; Check that the profitability check keeps SoA promotion for struct and dynamically indexed array allocas
 ; while it keeps an array accessed with runs of constant indices in AoS layout. Only runs of constant
@@ -35,6 +39,15 @@
 ; CHECK-NOT:   mul i32 [[LANE]], {{704|1024}}
 ; CHECK-LABEL: define internal void @svm_node(
 ; CHECK:       call i32 @llvm.genx.GenISA.simdSize()
+; With EnableSOAUniformArgs, @svm_node receives the uniform start of both buffers and rebuilds both lane
+; bases at entry, before the accesses through %sd (the first instruction) are rewritten.
+; UNIFORM:     [[ULANE:%.*]] = call i16 @llvm.genx.GenISA.simdLaneId()
+; UNIFORM:     [[SDINT:%.*]] = ptrtoint ptr %sd to i64
+; UNIFORM:     [[SDLANE:%.*]] = mul i64 {{%.*}}, 4
+; UNIFORM:     add nuw nsw i64 [[SDINT]], [[SDLANE]]
+; UNIFORM:     [[STINT:%.*]] = ptrtoint ptr %stack to i64
+; UNIFORM:     [[STLANE:%.*]] = mul i64 {{%.*}}, 4
+; UNIFORM:     add nuw nsw i64 [[STINT]], [[STLANE]]
 ; CHECK-LABEL: define internal i32 @transform(
 ; CHECK-NOT:   GenISA.simdSize
 ; CHECK:       ret i32

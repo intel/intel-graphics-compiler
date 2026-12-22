@@ -9,7 +9,7 @@
 ; REQUIRES: regkeys, llvm-16-plus
 ;
 ; RUN: igc_opt --opaque-pointers --ocl --igc-private-mem-resolution --platformPtl \
-; RUN:   --regkey EnablePrivMemNewSOATranspose=2 --regkey EnableSOAAcrossCalls=1 -S %s | FileCheck %s
+; RUN:   --regkey EnablePrivMemNewSOATranspose=2 --regkey EnableSOAAcrossCalls=1 --regkey EnableSOAUniformArgs=0 -S %s | FileCheck %s
 
 ; Check that SoA promotion is applied across calls when private memory lives in scratch space (ptl).
 

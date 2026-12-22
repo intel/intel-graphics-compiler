@@ -381,6 +381,10 @@ inline bool isNonEntryMultirateShader(const llvm::Function *CF) {
   return false;
 }
 
+// Return true if Arg is an explicit argument of a subroutine marked as uniform in
+// FunctionMetaData::uniformArgs.
+bool isUniformSubroutineArg(const llvm::Argument *Arg, const ModuleMetaData *ModMD);
+
 // Return a unique entry function.
 // If more than one entry exists, return the first and and set it as unique.
 // All subsequent calls to this function will get the entry set by the first call.

@@ -2429,6 +2429,9 @@ DECLARE_IGC_REGKEY(bool, EnableSOAMixedWidthAccess, true,
                    "wider than its element type, e.g. byte stores into an int array",
                    ALWAYS)
 DECLARE_IGC_REGKEY(bool, EnableSOAAcrossCalls, true, "Allow cross functions SoA promotion", ALWAYS)
+DECLARE_IGC_REGKEY(
+    bool, EnableSOAUniformArgs, true,
+    "When enabled pass SoA promoted private pointers to subroutines as the uniform start of the SoA buffer", ALWAYS)
 DECLARE_IGC_REGKEY(DWORD, SOASequentialRunThreshold, 4,
                    "Minimal run of consecutive constant indices within an array of an alloca, accessed directly or "
                    "through a callee argument it is passed to, that makes SoA promotion unprofitable",

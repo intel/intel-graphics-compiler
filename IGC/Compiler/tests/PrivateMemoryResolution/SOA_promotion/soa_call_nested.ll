@@ -9,7 +9,7 @@
 ; REQUIRES: regkeys, llvm-16-plus
 ;
 ; RUN: igc_opt --opaque-pointers --ocl --igc-private-mem-resolution --platformpvc \
-; RUN:   --regkey EnablePrivMemNewSOATranspose=2 --regkey EnableSOAAcrossCalls=1 -S %s | FileCheck %s
+; RUN:   --regkey EnablePrivMemNewSOATranspose=2 --regkey EnableSOAAcrossCalls=1 --regkey EnableSOAUniformArgs=0 -S %s | FileCheck %s
 
 ; Check that SoA promotion is correctly applied across nested calls.
 

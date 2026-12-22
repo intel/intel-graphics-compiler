@@ -13,7 +13,7 @@
 ; RUN: igc_opt --opaque-pointers --ocl --platformpvc --igc-split-phis-of-alloca-pointers \
 ; RUN:   --igc-split-selects-of-alloca-pointers --igc-private-mem-resolution --regkey EnablePHIOfAllocaPtrSplit=1 \
 ; RUN:   --regkey EnableSelectOfAllocaPtrSplit=1 --regkey DisablePredicatedLoadForAllocaPtrSelectSplit=1 \
-; RUN:   --regkey EnablePrivMemNewSOATranspose=2 --regkey EnableSOAAcrossCalls=1 -S %s | FileCheck %s
+; RUN:   --regkey EnablePrivMemNewSOATranspose=2 --regkey EnableSOAAcrossCalls=1 --regkey EnableSOAUniformArgs=0 -S %s | FileCheck %s
 
 ; CHECK-LABEL: define spir_kernel void @kernel(
 ; CHECK-NOT: = alloca

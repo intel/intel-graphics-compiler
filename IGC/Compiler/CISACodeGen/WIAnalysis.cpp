@@ -472,7 +472,8 @@ void WIAnalysisRunner::updateArgsDependency(llvm::Function *pF) {
   */
 
   // For a subroutine, conservatively assume that all user provided arguments
-  // are random. Note that all other functions are treated as kernels.
+  // are random, except those marked in FunctionMetaData::uniformArgs. Note that
+  // all other functions are treated as kernels.
   // To enable subroutine for other FEs, we need to update this check.
   bool IsSubroutine = !isEntryFunc(m_pMdUtils, pF) || isNonEntryMultirateShader(pF);
 
@@ -486,10 +487,14 @@ void WIAnalysisRunner::updateArgsDependency(llvm::Function *pF) {
   ae = pF->arg_end();
 
   // 1. add all kernel function args as uniform, or
-  //    add all subroutine function args as random
+  //    add all subroutine function args as random, except those marked in
+  //    FunctionMetaData::uniformArgs (same value in all lanes at every call site)
   for (int i = 0; i < implicitArgStart; ++i, ++ai) {
     IGC_ASSERT(ai != ae);
-    incUpdateDepend(&(*ai), IsSubroutine ? WIAnalysis::RANDOM : WIAnalysis::UNIFORM_GLOBAL);
+    WIAnalysis::WIDependancy Dep = WIAnalysis::UNIFORM_GLOBAL;
+    if (IsSubroutine)
+      Dep = isUniformSubroutineArg(&(*ai), m_ModMD) ? WIAnalysis::UNIFORM_THREAD : WIAnalysis::RANDOM;
+    incUpdateDepend(&(*ai), Dep);
   }
 
   // 2. add implicit args

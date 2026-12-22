@@ -2237,6 +2237,15 @@ void InsertOptsMetadata(CodeGenContext *pCtx, llvm::Function *F) {
     OptDisableSet->insert(IGCOpts::AllowSimd32Slicing);
 }
 
+bool isUniformSubroutineArg(const llvm::Argument *Arg, const ModuleMetaData *ModMD) {
+  if (!Arg || !ModMD)
+    return false;
+  auto It = ModMD->FuncMD.find(const_cast<llvm::Function *>(Arg->getParent()));
+  if (It == ModMD->FuncMD.end())
+    return false;
+  return llvm::is_contained(It->second.uniformArgs, Arg->getArgNo());
+}
+
 Function *getUniqueEntryFunc(const IGCMD::MetaDataUtils *pM, IGC::ModuleMetaData *pModMD) {
   Function *entryFunc = nullptr;
   for (auto i = pM->begin_FunctionsInfo(), e = pM->end_FunctionsInfo(); i != e; ++i) {

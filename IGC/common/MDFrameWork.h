@@ -385,6 +385,8 @@ enum class ShaderTypeMD
         RayTraceShaderInfo rtInfo{};
         ResourceAllocMD resAllocMD{};
         std::vector<unsigned> maxByteOffsets{};
+        // Indices of explicit arguments of a subroutine that are uniform.
+        std::vector<unsigned> uniformArgs{};
         bool IsInitializer = false;
         bool IsFinalizer = false;
         unsigned CompiledSubGroupsNumber = 0;

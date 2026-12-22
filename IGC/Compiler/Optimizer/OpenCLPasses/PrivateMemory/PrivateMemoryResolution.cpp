@@ -30,6 +30,7 @@ SPDX-License-Identifier: MIT
 #include "llvmWrapper/IR/IRBuilder.h"
 #include "llvmWrapper/IR/IntrinsicInst.h"
 #include <llvm/ADT/APInt.h>
+#include <llvm/ADT/EquivalenceClasses.h>
 #include <llvm/ADT/STLExtras.h>
 #include <llvm/ADT/SmallSet.h>
 #include <llvm/ADT/SmallVector.h>
@@ -82,7 +83,10 @@ public:
   /// @return true if there were resolved alloca, false otherwise.
   bool resolveAllocaInstructions(bool privateOnStack, bool hasOptNone);
 
-  void releaseMemory() override { SupportedFnArgs.clear(); }
+  void releaseMemory() override {
+    SupportedFnArgs.clear();
+    UniformArgAllocas.clear();
+  }
 
 private:
   struct arrayIndex {
@@ -101,6 +105,15 @@ private:
   /// @return true if any function was changed.
   bool resolvePromotedArguments();
 
+  /// @brief  EnableSOAUniformArgs: collect the SoA allocas passed to callees as the uniform start of their buffer.
+  void collectUniformArgAllocas();
+
+  /// @brief  Return true if the promoted argument receives the uniform start of the SoA buffer (EnableSOAUniformArgs).
+  bool isUniformSoAArg(const SoAArgInfo &Info) const {
+    return llvm::all_of(Info.TracedAllocas,
+                        [this](const SoATracedAlloca &TA) { return UniformArgAllocas.contains(TA.Alloca); });
+  }
+
   /// @brief  The module level alloca information
   ModuleAllocaAnalysis *m_ModAllocaInfo = nullptr;
 
@@ -115,12 +128,21 @@ private:
 
   /// @brief - Function arguments that are supported for cross call SoA promotion.
   SupportedSoAFnArgs SupportedFnArgs;
+
+  /// @brief - EnableSOAUniformArgs: SoA allocas reaching callee arguments that are passed (directly or through other
+  ///          arguments) as the uniform start of their buffer plus a constant offset. Callee arguments reached only
+  ///          from these allocas receive a value that is the same in all lanes.
+  SmallPtrSet<AllocaInst *, 8> UniformArgAllocas;
 };
 
 class TransposePrivMem : public TransposeHelper {
 public:
-  TransposePrivMem(const DataLayout &DL, Value *B, Value *Simdsize, uint32_t ChunkSize)
-      : TransposeHelper(DL, true), m_DL(DL), m_simdSize(Simdsize), m_bufferBase(B), m_chunkBytes(ChunkSize) {
+  // CallArgBase: integer address of the start of the SoA buffer (B without the per-lane offset).
+  // When set, pointers into the promoted memory passed to callees are built from it, since callees
+  // receive the uniform buffer start and add the lane offset themselves.
+  TransposePrivMem(const DataLayout &DL, Value *B, Value *Simdsize, uint32_t ChunkSize, Value *CallArgBase = nullptr)
+      : TransposeHelper(DL, true), m_DL(DL), m_simdSize(Simdsize), m_bufferBase(B),
+        m_callArgBase(CallArgBase ? CallArgBase : B), m_chunkBytes(ChunkSize) {
     IGC_ASSERT(isPowerOf2_32(m_chunkBytes));
     m_shtAmt = Log2_32(m_chunkBytes);
     m_offsetMask = maskTrailingOnes<uint32_t>(m_shtAmt);
@@ -144,6 +166,8 @@ private:
   const DataLayout &m_DL;
   Value *m_simdSize;
   Value *m_bufferBase;
+  // Base of the pointers passed to callees: m_bufferBase, or the uniform buffer start with EnableSOAUniformArgs.
+  Value *m_callArgBase;
   uint32_t m_chunkBytes;
   // For calculating chunk no and chunk offset
   uint32_t m_shtAmt;
@@ -151,8 +175,8 @@ private:
 
   // Return chunk number that byteOffset belongs to
   Value *getChunkNum(IGCLLVM::IRBuilder<> &IRB, Value *OffsetInBytes);
-  // Return the address of the first byte of chunk number ChunkNo.
-  Value *getChunkAddress(IGCLLVM::IRBuilder<> &IRB, Value *ChunkNo);
+  // Return the address of the first byte of chunk number ChunkNo, relative to Base (m_bufferBase by default).
+  Value *getChunkAddress(IGCLLVM::IRBuilder<> &IRB, Value *ChunkNo, Value *Base = nullptr);
   // Return the offset within chunk that byteOffset points to
   Value *getChunkOff(IGCLLVM::IRBuilder<> &IRB, Value *OFfsetInBytes);
   // Compute the SoA-transposed private-memory element pointer for an access of
@@ -444,6 +468,36 @@ void PrivateMemoryResolution::collectCrossFunctionInfo(llvm::Module &M, IGC::Mis
   }
 
   pruneSupportedFnArgs(SupportedFnArgs, AllocasReachingArgs, Strategy);
+  if (IGC_IS_FLAG_ENABLED(EnableSOAUniformArgs))
+    collectUniformArgAllocas();
+}
+
+// A pointer passed to a callee is the uniform buffer start plus its offset only when the offset is the same in all
+// lanes (constant offset). All allocas and arguments connected by calls must agree on what is passed.
+void PrivateMemoryResolution::collectUniformArgAllocas() {
+  EquivalenceClasses<AllocaInst *> Groups;
+  SmallVector<AllocaInst *, 8> Allocas;
+  SmallVector<AllocaInst *, 8> DynamicAllocas;
+  for (const auto &[F, ArgInfos] : SupportedFnArgs) {
+    for (const SoAArgInfo &Info : ArgInfos) {
+      if (Info.TracedAllocas.empty())
+        continue;
+      AllocaInst *First = Info.TracedAllocas.front().Alloca;
+      for (const SoATracedAlloca &TA : Info.TracedAllocas) {
+        Groups.unionSets(First, TA.Alloca);
+        Allocas.push_back(TA.Alloca);
+        if (TA.HasDynamicOffset)
+          DynamicAllocas.push_back(TA.Alloca);
+      }
+    }
+  }
+  SmallPtrSet<AllocaInst *, 8> DynamicLeaders;
+  for (AllocaInst *AI : DynamicAllocas)
+    DynamicLeaders.insert(Groups.getLeaderValue(AI));
+  for (AllocaInst *AI : Allocas) {
+    if (!DynamicLeaders.contains(Groups.getLeaderValue(AI)))
+      UniformArgAllocas.insert(AI);
+  }
 }
 
 // A promoted argument points at a SoA chunk of the lane, which is only aligned to the partition size. Lower a larger
@@ -472,27 +526,52 @@ static void lowerPromotedArgAlign(Function &F, unsigned ArgNo, unsigned Partitio
 
 bool PrivateMemoryResolution::resolvePromotedArguments() {
   bool Changed = false;
-  SmallVector<Value *, 4> Bases;
+  // Per promoted argument: the lane's own base for the per-lane accesses, and the base of the pointers passed on to
+  // callees (nullptr: the lane base).
+  SmallVector<std::pair<Value *, Value *>, 4> ArgBases;
   for (auto &[F, ArgInfos] : SupportedFnArgs) {
-    Bases.clear();
+    ArgBases.clear();
 
-    // The caller passes the address of the lane's SoA buffer, so the callee only needs the simd size to stride
-    // between chunks.
+    // The caller passes the address of the lane's SoA buffer (or, with EnableSOAUniformArgs, the uniform start of
+    // the SoA buffer), so the callee only needs the simd size (and lane id) to stride between chunks.
     Function *SimdSizeFunc = GenISAIntrinsic::getDeclaration(F->getParent(), GenISAIntrinsic::GenISA_simdSize);
     IGCLLVM::IRBuilder<> Builder(&*F->getEntryBlock().getFirstInsertionPt());
     Value *SimdSize = Builder.CreateCall(SimdSizeFunc, {}, VALUE_NAME("simdSize"));
     const DataLayout &DL = F->getParent()->getDataLayout();
 
+    Value *LaneId = nullptr;
+    if (llvm::any_of(ArgInfos, [this](const SoAArgInfo &Info) { return isUniformSoAArg(Info); })) {
+      Function *LaneIdFunc = GenISAIntrinsic::getDeclaration(F->getParent(), GenISAIntrinsic::GenISA_simdLaneId);
+      LaneId = Builder.CreateCall(LaneIdFunc, {}, VALUE_NAME("simdLaneId"));
+    }
+
+    // Build the bases of all arguments before transposing any of them: the transpose erases the rewritten accesses,
+    // and the instruction Builder inserts before can be one of them.
     for (const SoAArgInfo &Info : ArgInfos) {
       Argument *Arg = F->getArg(Info.ArgIndex);
       Value *BaseAsInt = Builder.CreatePtrToInt(Arg, DL.getIntPtrType(Arg->getType()), VALUE_NAME("privBaseInt"));
-      Bases.push_back(BaseAsInt);
+      if (!isUniformSoAArg(Info)) {
+        ArgBases.push_back({BaseAsInt, nullptr});
+        continue;
+      }
+      // EnableSOAUniformArgs: the argument already is the uniform start of the SoA buffer (callers pass it,
+      // see resolveAllocaInstructions). Record that for WIAnalysis / codegen, and rebuild the lane's own base
+      // for the per-lane (gather / scatter) accesses. Calls forward the argument, moved by a constant offset
+      // (collectUniformArgAllocas), so deeper callees receive a uniform value as well.
+      m_pCtx->getModuleMetaData()->FuncMD[F].uniformArgs.push_back(Info.ArgIndex);
+      Type *IntPtrTy = BaseAsInt->getType();
+      Value *LaneOff = Builder.CreateMul(Builder.CreateZExt(LaneId, IntPtrTy),
+                                         ConstantInt::get(IntPtrTy, Info.PartitionBytes), VALUE_NAME("laneOff"));
+      Value *LaneBase = Builder.CreateAdd(BaseAsInt, LaneOff, VALUE_NAME("privLaneBaseInt"), true, true);
+      ArgBases.push_back({LaneBase, BaseAsInt});
     }
 
-    for (auto [Info, BaseAsInt] : llvm::zip(ArgInfos, Bases)) {
+    Value *Zero = Builder.getInt32(0);
+    for (auto [Info, Bases] : llvm::zip(ArgInfos, ArgBases)) {
       Argument *Arg = F->getArg(Info.ArgIndex);
-      TransposePrivMem Helper(DL, BaseAsInt, SimdSize, Info.PartitionBytes);
-      Helper.HandleAllocaSources(Arg, Builder.getInt32(0));
+      auto [LaneBase, CallArgBase] = Bases;
+      TransposePrivMem Helper(DL, LaneBase, SimdSize, Info.PartitionBytes, CallArgBase);
+      Helper.HandleAllocaSources(Arg, Zero);
       Helper.EraseDeadCode();
       lowerPromotedArgAlign(*F, Info.ArgIndex, Info.PartitionBytes);
       Changed = true;
@@ -1030,10 +1109,10 @@ Value *TransposePrivMem::getChunkNum(IGCLLVM::IRBuilder<> &IRB, Value *OffsetInB
   return chunkNo;
 }
 
-Value *TransposePrivMem::getChunkAddress(IGCLLVM::IRBuilder<> &IRB, Value *ChunkNo) {
+Value *TransposePrivMem::getChunkAddress(IGCLLVM::IRBuilder<> &IRB, Value *ChunkNo, Value *Base) {
   Value *ChunkBytesPerWI = IRB.CreateMul(ChunkNo, IRB.getInt32(m_chunkBytes));
   Value *ChunkByteOffset = IRB.CreateMul(m_simdSize, ChunkBytesPerWI);
-  return addOffset(IRB, m_DL, m_bufferBase, ChunkByteOffset);
+  return addOffset(IRB, m_DL, Base ? Base : m_bufferBase, ChunkByteOffset);
 }
 
 Value *TransposePrivMem::getChunkOff(IGCLLVM::IRBuilder<> &IRB, Value *OffsetInBytes) {
@@ -1213,7 +1292,7 @@ void TransposePrivMem::handleCallArg(CallInst *Call, Value *Ptr, Value *Scalariz
     return;
   }
   IGCLLVM::IRBuilder<> IRB(Call);
-  Value *Addr = getChunkAddress(IRB, getChunkNum(IRB, ScalarizedIdx));
+  Value *Addr = getChunkAddress(IRB, getChunkNum(IRB, ScalarizedIdx), m_callArgBase);
   Value *ChunkPtr = convertToPtr(IRB, m_DL, Addr, IGCLLVM::PointerType::get(IRB.getInt8Ty(), ADDRESS_SPACE_PRIVATE));
   ChunkPtr = IRB.CreatePointerBitCastOrAddrSpaceCast(ChunkPtr, Ptr->getType());
   for (Use &Arg : Call->args()) {
@@ -1631,11 +1710,20 @@ bool PrivateMemoryResolution::resolveAllocaInstructions(bool privateOnStack, boo
         Value *simdBufferOffset =
             m_ModAllocaInfo->getOffset(builder, pAI, simdSize, simdLaneId, SOAInfo.SOAPartitionBytes);
         Value *bufferBase = addOffset(builder, DL, threadBase, simdBufferOffset);
+        // With EnableSOAUniformArgs, callees receive the uniform start of the SoA buffer (the same offset computed
+        // for lane 0) instead of the lane's own address: both for the alloca itself (the remaining users after the
+        // transpose) and for pointers into it.
+        Value *PassedBase = bufferBase;
+        if (UniformArgAllocas.contains(pAI)) {
+          Value *UniformBufferOffset =
+              m_ModAllocaInfo->getOffset(builder, pAI, simdSize, builder.getInt32(0), SOAInfo.SOAPartitionBytes);
+          PassedBase = addOffset(builder, DL, threadBase, UniformBufferOffset);
+        }
         privateBufferPTR = builder.CreateIntToPtr(
-            bufferBase, IGCLLVM::PointerType::get(pAI->getAllocatedType(), scratchMemoryAddressSpace),
+            PassedBase, IGCLLVM::PointerType::get(pAI->getAllocatedType(), scratchMemoryAddressSpace),
             VALUE_NAME(pAI->getName() + ".privateBufferPTR"));
 
-        TransposePrivMem helper(DL, bufferBase, simdSize, SOAInfo.SOAPartitionBytes);
+        TransposePrivMem helper(DL, bufferBase, simdSize, SOAInfo.SOAPartitionBytes, PassedBase);
         Value *Idx = builder.getInt32(0);
         helper.HandleAllocaSources(pAI, Idx);
         helper.EraseDeadCode();
@@ -1798,12 +1886,23 @@ bool PrivateMemoryResolution::resolveAllocaInstructions(bool privateOnStack, boo
       Value *baseAsInt = builder.CreatePtrToInt(privateMemPtr, DL.getIntPtrType(bTy), "privBaseInt");
 
       Value *baseOff = addOffset(builder, DL, baseAsInt, totalOffset);
-      TransposePrivMem helper(DL, baseOff, simdSize, SOAInfo.SOAPartitionBytes);
+
+      // With EnableSOAUniformArgs, the same offset computed for lane 0 is the uniform start of the SoA buffer.
+      Value *UniformBase = nullptr;
+      if (UniformArgAllocas.contains(pAI)) {
+        Value *UniformSIMDBufferOffset =
+            m_ModAllocaInfo->getOffset(builder, pAI, simdSize, builder.getInt32(0), chunksize);
+        Value *UniformTotalOffset = addOffset(builder, DL, perThreadOffset, UniformSIMDBufferOffset);
+        UniformBase = addOffset(builder, DL, baseAsInt, UniformTotalOffset);
+      }
+      TransposePrivMem helper(DL, baseOff, simdSize, SOAInfo.SOAPartitionBytes, UniformBase);
       Value *Idx = builder.getInt32(0);
       helper.HandleAllocaSources(pAI, Idx);
       helper.EraseDeadCode();
 
-      bufferBase = convertToPtr(builder, DL, baseOff, bTy);
+      // After the transpose, the only remaining users of a SoA alloca are calls passing it unchanged to SoA-promoted
+      // callee arguments. With EnableSOAUniformArgs these receive the uniform buffer start.
+      bufferBase = convertToPtr(builder, DL, UniformBase ? UniformBase : baseOff, bTy);
     } else {
       Value *SIMDBufferOffset = m_ModAllocaInfo->getOffset(builder, pAI, simdSize, simdLaneId);
       Value *totalOffset = addOffset(builder, DL, perThreadOffset, SIMDBufferOffset);
