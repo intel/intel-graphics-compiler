@@ -9,20 +9,45 @@
 ; REQUIRES: regkeys, llvm-16-plus
 ;
 ; RUN: igc_opt --opaque-pointers --ocl --igc-private-mem-resolution --platformPtl \
-; RUN:   --regkey EnablePrivMemNewSOATranspose=2 --regkey EnableSOAAcrossCalls=1 -S %s | FileCheck %s
+; RUN:   --regkey EnablePrivMemNewSOATranspose=2 --regkey EnableSOAAcrossCalls=1 \
+; RUN:   --regkey EnableAggressiveSOAPromotion=1 --regkey EnableSOAMixedWidthAccess=1 -S %s | FileCheck %s
+; RUN: igc_opt --opaque-pointers --ocl --igc-private-mem-resolution --platformPtl \
+; RUN:   --regkey EnablePrivMemNewSOATranspose=2 --regkey EnableSOAAcrossCalls=1 \
+; RUN:   --regkey EnableAggressiveSOAPromotion=1 --regkey EnableSOAMixedWidthAccess=0 -S %s \
+; RUN:   | FileCheck %s --check-prefix=OFF
 
-; An alloca passed to a callee keeps the element-type rules of SoA promotion:
-; a byte store into an int array in the callee rejects the alloca, while the
-; same store in the kernel itself would not.
+; A byte store at a dynamic byte offset into an int array is lowered byte-precisely with
+; EnableSOAMixedWidthAccess also when it is in a callee the alloca is passed to: the callee
+; addresses chunk x / 4 strided by the simd size, and byte x % 4 within it. Without
+; EnableSOAMixedWidthAccess the element-type rules reject the alloca.
 
 ; CHECK-LABEL: define spir_kernel void @kernel(
-; CHECK:       mul i32 %{{.*}}, 256
+; CHECK:       [[LANE:%.*]] = zext i16 {{%.*}} to i32
+; CHECK:       mul i32 [[LANE]], 4
 ; CHECK:       call void @callee(ptr %{{.*}}, i32 %i)
 
 ; CHECK-LABEL: define internal void @callee(
-; CHECK-NOT:   lshr
-; CHECK:       [[B:%.*]] = getelementptr inbounds i8, ptr %p, i32 %x
+; CHECK:       [[SIMD:%.*]] = call i32 @llvm.genx.GenISA.simdSize()
+; CHECK:       [[BASE:%.*]] = ptrtoint ptr %p to i64
+; CHECK:       [[BYTEOFF:%.*]] = mul nsw i32 %x, 1
+; CHECK:       [[CHUNK:%.*]] = lshr i32 [[BYTEOFF]], 2
+; CHECK:       [[CHUNKBYTES:%.*]] = mul i32 [[CHUNK]], 4
+; CHECK:       [[ROW:%.*]] = mul i32 [[SIMD]], [[CHUNKBYTES]]
+; CHECK:       [[ROW64:%.*]] = zext i32 [[ROW]] to i64
+; CHECK:       [[ADDR:%.*]] = add nuw nsw i64 [[BASE]], [[ROW64]]
+; CHECK:       [[INCHUNK:%.*]] = and i32 [[BYTEOFF]], 3
+; CHECK:       [[PTR:%.*]] = inttoptr i64 [[ADDR]] to ptr
+; CHECK:       [[B:%.*]] = getelementptr i8, ptr [[PTR]], i32 [[INCHUNK]]
 ; CHECK:       store i8 7, ptr [[B]], align 1
+
+; OFF-LABEL: define spir_kernel void @kernel(
+; OFF:         mul i32 %{{.*}}, 256
+; OFF:         call void @callee(ptr %{{.*}}, i32 %i)
+
+; OFF-LABEL: define internal void @callee(
+; OFF-NOT:     lshr
+; OFF:         [[B:%.*]] = getelementptr inbounds i8, ptr %p, i32 %x
+; OFF:         store i8 7, ptr [[B]], align 1
 define spir_kernel void @kernel(ptr addrspace(1) %d, <8 x i32> %r0, <8 x i32> %payloadHeader, <3 x i32> %enqueuedLocalSize, i16 %localIdX, i16 %localIdY, i16 %localIdZ, ptr %privateBase) {
   %a = alloca [64 x i32], align 4
   %i = extractelement <8 x i32> %payloadHeader, i64 0

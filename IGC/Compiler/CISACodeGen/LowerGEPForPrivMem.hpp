@@ -215,7 +215,7 @@ private:
   // cached by getOrGatherInfo.
   bool useMixedWidthScalarSOA() const { return MixedWidthScalarSOA; }
   // Return true if EnableSOAMixedWidthAccess applies to this alloca: the new transpose algorithm is selected for a
-  // scalar array, EnableAggressiveSOAPromotion is set, and the alloca is not passed to a callee.
+  // scalar array and EnableAggressiveSOAPromotion is set.
   bool canUseMixedWidthScalarSOA() const;
   // Return true if TransposePrivMem can lower an access of type Ty: a power-of-2 access within one chunk, or one it
   // can split into whole chunks (getSoAMultiChunkVecTy).
@@ -228,8 +228,8 @@ private:
                                                           llvm::ArrayRef<int64_t> VOffsets) const;
   // Byte range [Start, End) of an array in the alloca.
   using ByteRange = std::pair<uint64_t, uint64_t>;
-  // Append the byte ranges of the arrays of non-struct elements in Ty, placed at Offset, to Ranges in increasing
-  // order.
+  // Append the byte ranges of the arrays of non-struct, non-byte elements in Ty, placed at Offset, to Ranges in
+  // increasing order.
   static void collectArrayRanges(const llvm::DataLayout &DL, llvm::Type *Ty, uint64_t Offset,
                                  uint64_t SOAPartitionBytes, uint64_t RunThreshold,
                                  llvm::SmallVectorImpl<ByteRange> &Ranges);

@@ -909,7 +909,9 @@ SmallVector<uint64_t> SOALayoutChecker::collectAllConstArrayIndices(Value *V, ui
 
 // Append the byte ranges [Start, End) of the outermost arrays (or vectors) of non-struct elements in Ty, placed at
 // Offset, to Ranges in increasing order. Arrays of structs are descended into, so the fields of their elements are
-// handled like the fields of a struct. Collect only ranges >= the SOASequentialRunThreshold.
+// handled like the fields of a struct. Byte arrays are skipped: they are typically untyped storage for an object
+// (e.g. char storage[N] holding a struct), so a run of accesses in them is a run of fields, not of array elements.
+// Collect only ranges >= the SOASequentialRunThreshold.
 void SOALayoutChecker::collectArrayRanges(const DataLayout &DL, Type *Ty, uint64_t Offset, uint64_t SOAPartitionBytes,
                                           uint64_t RunThreshold, SmallVectorImpl<ByteRange> &Ranges) {
   if (auto *STy = dyn_cast<StructType>(Ty)) {
@@ -927,6 +929,8 @@ void SOALayoutChecker::collectArrayRanges(const DataLayout &DL, Type *Ty, uint64
   Type *InnerTy = Ty;
   while (InnerTy->isArrayTy())
     InnerTy = InnerTy->getArrayElementType();
+  if (InnerTy->isIntegerTy(8))
+    return;
   if (!InnerTy->isStructTy()) {
     // Count the chunks starting in [Offset, Offset + Size), the same way getLargestArrayRun does.
     if (divideCeil(Offset + Size, SOAPartitionBytes) - divideCeil(Offset, SOAPartitionBytes) >= RunThreshold)
@@ -994,19 +998,13 @@ bool SOALayoutChecker::useAggressiveStructSOA() const {
 // Called once hasUnsupportedAccess(true) has accepted every access: each access within a chunk is a power of 2 aligned
 // to its size, and each larger one is partition-aligned. TransposePrivMem splits the byte offset of an access into a
 // chunk number and an intra-chunk offset, so neither the GEP types nor the access width need to match the element
-// type. An alloca passed to a callee keeps the element-type rules, because its accesses in the callee are not relaxed.
+// type. This holds for the accesses through the callee args the alloca is passed to as well: hasUnsupportedAccess and
+// visitCallInst check them with the same rules, and resolvePromotedArguments lowers them with TransposePrivMem.
 bool SOALayoutChecker::canUseMixedWidthScalarSOA() const {
   if (IGC_IS_FLAG_DISABLED(EnableSOAMixedWidthAccess) || IGC_IS_FLAG_DISABLED(EnableAggressiveSOAPromotion))
     return false;
-  if (MismatchDetectionStrategy == DefaultLowerGEPStrategy || !pInfo || !pInfo->useNewAlgoTranspose ||
-      !pInfo->baseType || pInfo->baseType->isStructTy())
-    return false;
-  if (SupportedFnArgs) {
-    for (const auto &[F, ArgInfos] : *SupportedFnArgs)
-      if (llvm::any_of(ArgInfos, [&](const SoAArgInfo &Info) { return Info.traces(&allocaRef); }))
-        return false;
-  }
-  return true;
+  return MismatchDetectionStrategy != DefaultLowerGEPStrategy && pInfo && pInfo->useNewAlgoTranspose &&
+         pInfo->baseType && !pInfo->baseType->isStructTy();
 }
 
 bool SOALayoutChecker::isTransposableAccessType(Type *Ty) const {
