@@ -13,6 +13,7 @@ SPDX-License-Identifier: MIT
 #include "llvm/Config/llvm-config.h"
 #include <llvm/Analysis/ValueTracking.h>
 #include <llvm/IR/ConstantRange.h>
+#include <llvm/IR/InstrTypes.h>
 #include <llvm/Support/KnownBits.h>
 #include "IGC/common/LLVMWarningsPop.hpp"
 
@@ -51,6 +52,17 @@ inline bool haveNoCommonBitsSet(const llvm::Value *V1, const llvm::Value *V2, co
 #else
   return llvm::haveNoCommonBitsSet(V1, V2, DL, AC, CxtI, DT);
 #endif
+}
+
+inline bool isDisjointOr(const llvm::Instruction *I, const llvm::DataLayout &DL, llvm::AssumptionCache *AC = nullptr,
+                         const llvm::DominatorTree *DT = nullptr) {
+  if (!I || I->getOpcode() != llvm::Instruction::Or)
+    return false;
+#if LLVM_VERSION_MAJOR >= 18
+  if (llvm::cast<llvm::PossiblyDisjointInst>(I)->isDisjoint())
+    return true;
+#endif
+  return IGCLLVM::haveNoCommonBitsSet(I->getOperand(0), I->getOperand(1), DL, AC, I, DT);
 }
 
 inline llvm::ConstantRange computeConstantRange(const llvm::Value *V, bool ForSigned,

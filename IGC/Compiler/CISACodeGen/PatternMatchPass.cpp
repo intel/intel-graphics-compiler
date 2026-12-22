@@ -4249,7 +4249,7 @@ bool CodeGenPatternMatch::MatchZExtByteLoad(Instruction &I) {
 //  max.sat (M1_NM, 1) xyzw_0(0,2)<4> z(0,0)<0;1,0> 0x0:d
 //  max.sat (M1_NM, 1) xyzw_0(0,3)<4> w(0,0)<0;1,0> 0x0:d
 //
-bool CodeGenPatternMatch::MatchPack4i8(Instruction &I) {
+bool CodeGenPatternMatch::MatchPack4i8(Instruction &I, bool DryRun) {
   using namespace llvm::PatternMatch; // Scoped using declaration.
 
   struct PackPattern : public Pattern {
@@ -4427,6 +4427,9 @@ bool CodeGenPatternMatch::MatchPack4i8(Instruction &I) {
   //   %vec2 = insertelement <4 x i8> %vec1, i8 %z8, i64 2
   //   %dst = bitcast <4 x i8> %vec3 to i32
   if (elemsFound == 4) {
+    if (DryRun)
+      return true;
+
     PackPattern *pattern = new (m_allocator) PackPattern();
     for (uint32_t i = 0; i < 4; ++i) {
       pattern->opcodes[i] = opcodes[i];
@@ -5958,12 +5961,49 @@ bool CodeGenPatternMatch::MatchAdd3(Instruction &I) {
     }
     return BO;
   };
-  auto IsSingleUse = [](Value *V, unsigned Opcode) {
+  // Only operands can be disjoint ORs. OR users still go through logic instruction selection.
+  auto AsFoldableSum = [&](Value *V) -> BinaryOperator * {
     auto *BO = dyn_cast<BinaryOperator>(V);
-    return BO && BO->hasOneUse() && BO->getOpcode() == Opcode;
+    if (!BO || BO->getOpcode() != Instruction::Or)
+      return AsAddOrSub(V);
+
+    // Even a single-use OR may already be needed as the base of a folded memory offset.
+    if (NeedInstruction(*BO))
+      return nullptr;
+    if (!IGCLLVM::isDisjointOr(BO, *m_DL, nullptr, DT))
+      return nullptr;
+
+    // Folding the root OR into ADD3 would prevent the four saturated byte writes.
+    return MatchPack4i8(*BO, /*DryRun=*/true) ? nullptr : BO;
   };
 
-  // Whether folding Add2, an add/sub operand of I whose other operand is Other, into this add3 pays off.
+  // Predict what Add2 itself could fold if it still has to be emitted. An OR can absorb
+  // a logic operand through BFN, but it never goes through ADD3 or IMAD selection.
+  auto AbsorbsOperand = [&](BinaryOperator *Add2) {
+    const bool IsOr = Add2->getOpcode() == Instruction::Or;
+    bool HasSingleUseMul = false;
+    for (Value *Op : Add2->operands()) {
+      auto *BO = dyn_cast<BinaryOperator>(Op);
+      if (!BO || !BO->hasOneUse())
+        continue;
+
+      if (!IsOr && BO->getOpcode() == Instruction::Mul)
+        HasSingleUseMul = true;
+
+      // A constant expression (e.g. on simdSize) is emitted as an immediate.
+      if (SkipIgnoresConstExprOperand && IsConstOrSimdConstExpr(BO))
+        continue;
+      if (IsOr) {
+        if (BO->isBitwiseLogicOp() && IGC_IS_FLAG_ENABLED(EnableBfn) && m_Platform.supportBfnInstruction())
+          return true;
+      } else if (AsFoldableSum(BO)) {
+        return true;
+      }
+    }
+    return HasSingleUseMul && MatchIMad(*Add2, /*DryRun=*/true);
+  };
+
+  // Whether folding Add2 into this add3 pays off when the other operand of I is Other.
   auto IsProfitableFold = [&](BinaryOperator *Add2, Value *Other) {
     // If source operand corresponding to first add instruction
     // has many uses the add3 pattern match is unlikely to be profitable,
@@ -5988,19 +6028,8 @@ bool CodeGenPatternMatch::MatchAdd3(Instruction &I) {
     if (!SkipMultiUseFold || Add2->hasOneUse()) {
       return true;
     }
-    bool Add2AbsorbsOperand = false;
-    bool HasSingleUseMul = false;
-    for (Value *Op : Add2->operands()) {
-      // A constant expression (e.g. on simdSize) is emitted as an immediate: absorbing it saves nothing.
-      Add2AbsorbsOperand |= (IsSingleUse(Op, Instruction::Add) || IsSingleUse(Op, Instruction::Sub)) &&
-                            !IsNegation(cast<BinaryOperator>(Op)) &&
-                            !(SkipIgnoresConstExprOperand && IsConstOrSimdConstExpr(Op));
-      HasSingleUseMul |= IsSingleUse(Op, Instruction::Mul);
-    }
-    if (!Add2AbsorbsOperand && HasSingleUseMul) {
-      Add2AbsorbsOperand = MatchIMad(*Add2, /*DryRun=*/true);
-    }
-    if (!Add2AbsorbsOperand) {
+
+    if (!AbsorbsOperand(Add2)) {
       return true;
     }
     // An add/sub user that MatchAdd3 would fold Add2 into, as it does for this add3 (and that doesn't match a mad
@@ -6011,7 +6040,14 @@ bool CodeGenPatternMatch::MatchAdd3(Instruction &I) {
       if (!AsAddOrSub(UI) || UI->getType() != I.getType()) {
         return false;
       }
-      Value *Folded = AsAddOrSub(UI->getOperand(0)) ? UI->getOperand(0) : UI->getOperand(1);
+      // A BFN can keep the packed value live instead of carrying both inputs to
+      // separate consumer blocks. Folding every peer would save no instruction.
+      if (Add2->getOpcode() == Instruction::Or && Add2->getOperand(0)->hasOneUse() &&
+          Add2->getOperand(1)->hasOneUse() && I.getParent() != Add2->getParent() &&
+          UI->getParent() != Add2->getParent() && UI->getParent() != I.getParent())
+        return false;
+
+      Value *Folded = AsFoldableSum(UI->getOperand(0)) ? UI->getOperand(0) : UI->getOperand(1);
       return Folded == Add2 && !MatchIMad(*cast<BinaryOperator>(UI), /*DryRun=*/true);
     };
     // Users of Add2 matched before this add3 (later in this block, or in a block this one dominates: blocks are matched
@@ -6031,7 +6067,7 @@ bool CodeGenPatternMatch::MatchAdd3(Instruction &I) {
     return !NeedInstruction(*Add2) && llvm::all_of(Add2->users(), DoesNotForceAdd2);
   };
 
-  // Add2 is an add/sub operand of I. Folding an Add2 that nothing else reads (no non-add user, no user already
+  // Folding an Add2 that nothing else reads (no non-add user, no user already
   // matched that reads it) removes its instruction. Folding one that is emitted anyway saves nothing over an add: it
   // may shorten the dependency chain by one, but keeps Add2's sources live longer (e.g. a loop counter i read after its
   // increment i + 1, which then can't share i's register).
@@ -6052,12 +6088,11 @@ bool CodeGenPatternMatch::MatchAdd3(Instruction &I) {
   auto GetCandidate = [&](Value *V) {
     Candidate C;
     auto *BO = dyn_cast<BinaryOperator>(V);
-    if (!BO || (BO->getOpcode() != Instruction::Add && BO->getOpcode() != Instruction::Sub)) {
+    if (!BO)
       return C;
-    }
     if (!IsNegation(BO)) {
-      C.Add2 = BO;
-    } else if (BinaryOperator *Y = AsAddOrSub(BO->getOperand(1)); Y && BO->hasOneUse() && Y->hasOneUse()) {
+      C.Add2 = AsFoldableSum(BO);
+    } else if (BinaryOperator *Y = AsFoldableSum(BO->getOperand(1)); Y && BO->hasOneUse() && Y->hasOneUse()) {
       C.Add2 = Y;
       C.Negated = true;
     }
@@ -6072,6 +6107,13 @@ bool CodeGenPatternMatch::MatchAdd3(Instruction &I) {
     if (C1.Add2 && IsProfitableFold(C1.Add2, I.getOperand(0))) {
       Chosen = C1;
     }
+  } else if (C1.Add2 && !C0.Negated && !C1.Negated &&
+             (C0.Add2->getOpcode() == Instruction::Or || C1.Add2->getOpcode() == Instruction::Or) &&
+             C0.Add2->hasOneUse() && C1.Add2->hasOneUse() && Removes(C1) && AbsorbsOperand(C0.Add2) &&
+             !AbsorbsOperand(C1.Add2)) {
+    // Fold the second candidate when only the first can absorb an operand.
+    // This preserves BFN for (hi | (y & 7)) + (a + b).
+    Chosen = C1;
   } else if (IsProfitableFold(C0.Add2, I.getOperand(1)) &&
              (!SkipMultiUseFold || !SkipPrefersRemovingFold || Removes(C0))) {
     Chosen = C0;
