@@ -110,9 +110,9 @@ DEF_VISA_OPTION(
 DEF_VISA_OPTION(vISA_EnableAlways, ET_BOOL, NULLSTR, UNUSED, true)
 DEF_VISA_OPTION(vISA_EnableSendFusion, ET_BOOL, "-enableSendFusion", UNUSED,
                 false)
-DEF_VISA_OPTION(vISA_EnableSendPredication, ET_BOOL, "-sendPredication",
+DEF_VISA_OPTION(vISA_EnableSendPredication, ET_BOOL_TRUE, "-sendPredication",
                 "Enable predication of send instructions in if-conversion",
-                false)
+                true)
 DEF_VISA_OPTION(vISA_EnableWriteFusion, ET_BOOL, "-enableWriteFusion", UNUSED,
                 false)
 DEF_VISA_OPTION(vISA_EnableAtomicFusion, ET_BOOL, "-enableAtomicFusion", UNUSED,
@@ -787,11 +787,11 @@ DEF_VISA_OPTION(vISA_DPASScheduleBarrier, ET_BOOL, "-dpasScheduleBarrier",
                 "Treat every DPAS as a local-scheduling barrier, so no "
                 "instruction is moved across a DPAS or a DPAS macro",
                 false)
-DEF_VISA_OPTION(vISA_SchedPredChannelDep, ET_BOOL, "-schedPredChannelDep",
+DEF_VISA_OPTION(vISA_SchedPredChannelDep, ET_BOOL_TRUE, "-schedPredChannelDep",
                 "Drop a local-scheduling dependence between two instructions "
                 "with complementary predicates whose per-channel footprints do "
                 "not overlap",
-                false)
+                true)
 DEF_VISA_OPTION(vISA_SchedFlagRegDep, ET_BOOL, "-schedFlagRegDep",
                 "Keep a write of one half of a flag register and a later "
                 "access to its other half apart by the write latency in local "
