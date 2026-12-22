@@ -26,6 +26,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/Constant.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/InstVisitor.h>
+#include <llvm/Support/MathExtras.h>
 #include "common/LLVMWarningsPop.hpp"
 #include "llvmWrapper/IR/DerivedTypes.h"
 #include "llvmWrapper/IR/Intrinsics.h"
@@ -91,8 +92,8 @@ private:
   Instruction *insertReverseLoop(BasicBlock *Loc, BasicBlock *Post, Value *Length, StringRef BBName);
   Instruction *insertLoop(Instruction *Loc, Value *Length, StringRef BBName);
   Value *replicateScalar(Value *ScalarVal, Type *Ty, Instruction *InsertBefore);
-  void generalGroupI8Stream(LLVMContext &C, uint32_t NumI8, uint32_t Align, uint32_t &NumI32, Type **Vecs, uint32_t &L,
-                            uint32_t BaseTypeSize);
+  void generalGroupI8Stream(LLVMContext &C, uint32_t NumI8, alignment_t Align, uint32_t &NumI32, Type **Vecs,
+                            uint32_t &L, uint32_t BaseTypeSize);
   // support function for replaceCountTheLeadingZeros
   Value *evaluateCtlzUpto32bit(IGCLLVM::IRBuilder<> *Builder, Value *inVal, Type *singleElementType,
                                Value *canBePoison);
@@ -202,7 +203,10 @@ MemCpyInst *ReplaceUnsupportedIntrinsics::MemMoveToMemCpy(MemMoveInst *MM) {
   auto *M = MM->getParent()->getParent()->getParent();
   auto TheFn = IGCLLVM::getOrInsertDeclaration(M, Intrinsic::memcpy, Tys);
 
-  return cast<MemCpyInst>(MemCpyInst::Create(TheFn, args));
+  auto *MC = cast<MemCpyInst>(MemCpyInst::Create(TheFn, args));
+  MC->setDestAlignment(MM->getDestAlign());
+  MC->setSourceAlignment(MM->getSourceAlign());
+  return MC;
 }
 
 // insertReverseLoop - Insert an empty loop at the end of BB 'Loc'.
@@ -397,7 +401,7 @@ Value *ReplaceUnsupportedIntrinsics::replicateScalar(Value *ScalarVal, Type *Ty,
 // generate <8xi16> not <4xi32>
 // Default BaseTypeSize=32 means that we don't concern about keeping
 // size of the base type
-void ReplaceUnsupportedIntrinsics::generalGroupI8Stream(LLVMContext &C, uint32_t NumI8, uint32_t Align,
+void ReplaceUnsupportedIntrinsics::generalGroupI8Stream(LLVMContext &C, uint32_t NumI8, alignment_t Align,
                                                         uint32_t &VectorsNum, Type **Vecs, uint32_t &L,
                                                         uint32_t BaseTypeSize = 32) {
   VectorsNum = NumI8 / 32; // size of <8xi32> = 32. count of <8xi32> or <16xi16>
@@ -493,10 +497,8 @@ void ReplaceUnsupportedIntrinsics::replaceMemcpy(IntrinsicInst *I) {
   Value *Dst = MC->getRawDest();
   Value *Src = MC->getRawSource();
   Value *LPCount = MC->getLength();
-  uint32_t Align = MC->getDestAlign().valueOrOne().value();
-  Align = Align != 0 ? Align : 1;
-  uint32_t SrcAlign = MC->getSourceAlign().valueOrOne().value();
-  SrcAlign = SrcAlign != 0 ? SrcAlign : 1;
+  alignment_t Align = MC->getDestAlign().valueOrOne().value();
+  alignment_t SrcAlign = MC->getSourceAlign().valueOrOne().value();
   const bool IsVolatile = MC->isVolatile();
   const uint32_t SrcAS = MC->getSourceAddressSpace();
   const uint32_t DstAS = MC->getDestAddressSpace();
@@ -544,7 +546,7 @@ void ReplaceUnsupportedIntrinsics::replaceMemcpy(IntrinsicInst *I) {
       uint32_t SZ = (unsigned int)(VecTys[0]->getPrimitiveSizeInBits() / 8);
 
       // To set alignment correctly
-      uint32_t adjust_align = getLargestPowerOfTwo(SZ);
+      alignment_t adjust_align = getLargestPowerOfTwo(SZ);
       Align = adjust_align < Align ? adjust_align : Align;
       SrcAlign = adjust_align < SrcAlign ? adjust_align : SrcAlign;
 
@@ -581,7 +583,7 @@ void ReplaceUnsupportedIntrinsics::replaceMemcpy(IntrinsicInst *I) {
     }
     for (unsigned i = 1; i < Len; ++i) {
       uint32_t SZ = (unsigned int)VecTys[i]->getPrimitiveSizeInBits() / 8;
-      uint32_t adjust_align = getLargestPowerOfTwo(SZ);
+      alignment_t adjust_align = getLargestPowerOfTwo(SZ);
       Align = adjust_align < Align ? adjust_align : Align;
       SrcAlign = adjust_align < SrcAlign ? adjust_align : SrcAlign;
       NewSrc = BOfst > 0 ? Builder.CreateConstGEP1_32(Builder.getInt8Ty(), Src, BOfst) : Src;
@@ -601,8 +603,8 @@ void ReplaceUnsupportedIntrinsics::replaceMemcpy(IntrinsicInst *I) {
       IGCLLVM::IRBuilder<> B(&(*++BasicBlock::iterator(IV)));
       Value *tSrc = B.CreateGEP(Builder.getInt8Ty(), Src, IV);
       Value *tDst = B.CreateGEP(Builder.getInt8Ty(), Dst, IV);
-      LoadInst *L = B.CreateAlignedLoad(Builder.getInt8Ty(), tSrc, getAlign(SrcAlign), IsVolatile);
-      (void)B.CreateAlignedStore(L, tDst, getAlign(Align), IsVolatile);
+      LoadInst *L = B.CreateAlignedLoad(Builder.getInt8Ty(), tSrc, getAlign(1), IsVolatile);
+      (void)B.CreateAlignedStore(L, tDst, getAlign(1), IsVolatile);
     }
   }
   MC->eraseFromParent();
@@ -613,9 +615,8 @@ void ReplaceUnsupportedIntrinsics::replaceMemMove(IntrinsicInst *I) {
   Value *Dst = MM->getRawDest();
   Value *Src = MM->getRawSource();
   Value *LPCount = MM->getLength();
-  uint32_t Align = MM->getDestAlign().valueOrOne().value();
-  if (Align == 0)
-    Align = 1;
+  const alignment_t Align = MM->getDestAlign().valueOrOne().value();
+  const alignment_t SrcAlign = MM->getSourceAlign().valueOrOne().value();
   const bool IsVolatile = MM->isVolatile();
   const uint32_t SrcAS = MM->getSourceAddressSpace();
   const uint32_t DstAS = MM->getDestAddressSpace();
@@ -709,13 +710,14 @@ void ReplaceUnsupportedIntrinsics::replaceMemMove(IntrinsicInst *I) {
       // emit the smaller than <8 x i32> stores
       for (unsigned i = Len - 1; i >= 1; i--) {
         uint offset = byteOffsets[i];
-        uint32_t newAlign = getLargestPowerOfTwo(Align + offset);
+        alignment_t newAlign = MinAlign(Align, offset);
+        alignment_t newSrcAlign = MinAlign(SrcAlign, offset);
         auto *tSrc = B.CreateConstGEP1_32(B.getInt8Ty(), i8Src, offset);
         auto *tDst = B.CreateConstGEP1_32(B.getInt8Ty(), i8Dst, offset);
 
         auto *vSrc = B.CreateBitCast(SkipBitCast(tSrc), IGCLLVM::PointerType::get(VecTys[i], SrcAS), "memcpy_rem");
         auto *vDst = B.CreateBitCast(SkipBitCast(tDst), IGCLLVM::PointerType::get(VecTys[i], DstAS), "memcpy_rem");
-        LoadInst *L = B.CreateAlignedLoad(VecTys[i], vSrc, getAlign(newAlign), IsVolatile);
+        LoadInst *L = B.CreateAlignedLoad(VecTys[i], vSrc, getAlign(newSrcAlign), IsVolatile);
         (void)B.CreateAlignedStore(L, vDst, getAlign(newAlign), IsVolatile);
       }
 
@@ -724,13 +726,14 @@ void ReplaceUnsupportedIntrinsics::replaceMemMove(IntrinsicInst *I) {
       auto *vDst = B.CreateBitCast(SkipBitCast(Dst), IGCLLVM::PointerType::get(VecTys[0], DstAS), "memcpy_vdst");
       // If NewCount is less than the threshold, don't generate loop.
       uint32_t SZ = (unsigned int)(VecTys[0]->getPrimitiveSizeInBits() / 8);
-      uint32_t newAlign = getLargestPowerOfTwo(Align + SZ);
+      alignment_t newAlign = MinAlign(Align, SZ);
+      alignment_t newSrcAlign = MinAlign(SrcAlign, SZ);
       if (NewCount < IGC_GET_FLAG_VALUE(MemCpyLoweringUnrollThreshold)) {
         for (unsigned i = 0; i < NewCount; i++) {
           unsigned idx = NewCount - 1 - i;
           auto *tSrc = B.CreateConstGEP1_32(VecTys[0], vSrc, idx);
           auto *tDst = B.CreateConstGEP1_32(VecTys[0], vDst, idx);
-          LoadInst *L = B.CreateAlignedLoad(VecTys[0], tSrc, getAlign(newAlign), IsVolatile);
+          LoadInst *L = B.CreateAlignedLoad(VecTys[0], tSrc, getAlign(newSrcAlign), IsVolatile);
           (void)B.CreateAlignedStore(L, tDst, getAlign(newAlign), IsVolatile);
         }
       } else {
@@ -740,7 +743,7 @@ void ReplaceUnsupportedIntrinsics::replaceMemMove(IntrinsicInst *I) {
           IGCLLVM::IRBuilder<> B(&(*++BasicBlock::iterator(IV)));
           Value *tSrc = B.CreateGEP(VecTys[0], vSrc, IV);
           Value *tDst = B.CreateGEP(VecTys[0], vDst, IV);
-          LoadInst *L = B.CreateAlignedLoad(VecTys[0], tSrc, getAlign(newAlign), IsVolatile);
+          LoadInst *L = B.CreateAlignedLoad(VecTys[0], tSrc, getAlign(newSrcAlign), IsVolatile);
           (void)B.CreateAlignedStore(L, tDst, getAlign(newAlign), IsVolatile);
         }
       }
