@@ -966,11 +966,12 @@ bool EmitPass::runOnFunction(llvm::Function &F) {
     m_encoder->AddVISASymbol(symName, m_crossThreadOffset);
   }
 
-  if (m_moduleMD->NBarrierCnt > 0) {
-    m_encoder->GetVISAKernel()->AddKernelAttribute("NBarrierCnt", sizeof(m_moduleMD->NBarrierCnt),
-                                                   &m_moduleMD->NBarrierCnt);
+  auto kernelMD = m_moduleMD->FuncMD.find(m_currShader->entry);
+  uint32_t NBarrierCnt = kernelMD != m_moduleMD->FuncMD.end() ? kernelMD->second.NBarrierCnt : 0;
+  if (NBarrierCnt > 0) {
+    m_encoder->GetVISAKernel()->AddKernelAttribute("NBarrierCnt", sizeof(NBarrierCnt), &NBarrierCnt);
     m_currShader->m_State.SetBarrierNumber(
-        NamedBarriersResolution::AlignNBCnt2BarrierNumber(m_moduleMD->NBarrierCnt + 1 /* +1 for TG barrier */));
+        NamedBarriersResolution::AlignNBCnt2BarrierNumber(NBarrierCnt + 1 /* +1 for TG barrier */));
   }
 
   if (IGC_IS_FLAG_ENABLED(DumpHasNonKernelArgLdSt)) {
