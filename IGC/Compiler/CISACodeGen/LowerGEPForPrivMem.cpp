@@ -1419,7 +1419,10 @@ bool SOALayoutChecker::visitGetElementPtrInst(GetElementPtrInst &GEP) {
       return false;
     }
     Type *gepSrcEltTy = GEP.getSourceElementType();
-    if (MismatchDetectionStrategy == DefaultLowerGEPStrategy)
+    // The legacy transposes compute the alloca index in units of the innermost scalar type of
+    // the GEP, so that type must have the size of an alloca element. The new transpose does
+    // not depend on the GEP type.
+    if (!pInfo->useNewAlgoTranspose)
       while (gepSrcEltTy->isArrayTy())
         gepSrcEltTy = gepSrcEltTy->getArrayElementType();
     if (!gepSrcEltTy->isAggregateType() && !gepSrcEltTy->isVectorTy()) {
