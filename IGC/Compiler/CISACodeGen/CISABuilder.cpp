@@ -750,12 +750,10 @@ VISA_VectorOpnd *CEncoder::GetSourceOperand(CVariable *var, const SModifier &mod
     auto isaType = var->GetType();
 
     // :bf type is not supported for immediate values.
+    // bf16 is the upper half of an f32, so widening the bits is exact for
+    // every value. APFloat::convert would quiet a signaling NaN instead.
     if (var->GetType() == ISA_TYPE_BF) {
-      APFloat immBF(APFloat::BFloat(), APInt(16, immediate));
-      bool losesInfo = false;
-      [[maybe_unused]] auto status = immBF.convert(APFloat::IEEEsingle(), RoundingMode::NearestTiesToEven, &losesInfo);
-      IGC_ASSERT(status == llvm::APFloatBase::opStatus::opOK && !losesInfo);
-      immediate = immBF.bitcastToAPInt().getZExtValue();
+      immediate = (immediate & 0xFFFF) << 16;
       isaType = ISA_TYPE_F;
     }
     V(vKernel->CreateVISAImmediate(operand, &immediate, isaType));
