@@ -10,10 +10,10 @@
 ;
 ; RUN: igc_opt --opaque-pointers --ocl --igc-private-mem-resolution --platformPtl \
 ; RUN:   --regkey EnablePrivMemNewSOATranspose=2 --regkey EnableSOAAcrossCalls=1 \
-; RUN:   --regkey EnableAggressiveSOAPromotion=1 --regkey EnableSOAMixedWidthAccess=1 -S %s | FileCheck %s
+; RUN:   --regkey EnableAggressiveSOAPromotion=1 --regkey EnableSOAMixedWidthAccess=1 --regkey EnableSOAUniformArgs=0 -S %s | FileCheck %s
 ; RUN: igc_opt --opaque-pointers --ocl --igc-private-mem-resolution --platformPtl \
 ; RUN:   --regkey EnablePrivMemNewSOATranspose=2 --regkey EnableSOAAcrossCalls=1 \
-; RUN:   --regkey EnableAggressiveSOAPromotion=1 --regkey EnableSOAMixedWidthAccess=0 -S %s \
+; RUN:   --regkey EnableAggressiveSOAPromotion=1 --regkey EnableSOAMixedWidthAccess=0 --regkey EnableSOAUniformArgs=0 -S %s \
 ; RUN:   | FileCheck %s --check-prefix=OFF
 
 ; A byte store at a dynamic byte offset into an int array is lowered byte-precisely with
