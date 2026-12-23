@@ -401,6 +401,17 @@ void InlineLocalsResolution::collectInfoOnSharedLocalMem(Module &M) {
       maxWorkGroupSize = std::min(maxWS, 1024u);
     }
 
+    // A pool allocated per subgroup holds one element for each subgroup of a work-group. A work-group runs on one
+    // (dual) subslice and each of its subgroups on a hardware thread there, so it has at most as many subgroups as
+    // a dual subslice has threads. Without that topology, keep one element per work-item.
+    unsigned int MaxNumSubgroups = maxWorkGroupSize;
+    if (platform.DualSubSliceCount != 0 && !pCtx->platform.supportPooledEU()) {
+      const unsigned int NumThreadsPerDualSubSlice = platform.ThreadCount / platform.DualSubSliceCount;
+      if (NumThreadsPerDualSubSlice != 0) {
+        MaxNumSubgroups = std::min(MaxNumSubgroups, NumThreadsPerDualSubSlice);
+      }
+    }
+
     // scan inst to collect all call instructions
 
     for (Function &F : M) {
@@ -419,14 +430,14 @@ void InlineLocalsResolution::collectInfoOnSharedLocalMem(Module &M) {
             IGC_ASSERT(isa<ConstantInt>(CI->getArgOperand(1)));
             IGC_ASSERT(isa<ConstantInt>(CI->getArgOperand(2)));
 
-            const unsigned int allocAllWorkgroups = unsigned(cast<ConstantInt>(CI->getArgOperand(0))->getZExtValue());
+            const unsigned int AllocPerSubgroup = unsigned(cast<ConstantInt>(CI->getArgOperand(0))->getZExtValue());
             const unsigned int numAdditionalElements =
                 unsigned(cast<ConstantInt>(CI->getArgOperand(1))->getZExtValue());
             const unsigned int elementSize = unsigned(cast<ConstantInt>(CI->getArgOperand(2))->getZExtValue());
 
             unsigned int numElements = numAdditionalElements;
-            if (allocAllWorkgroups) {
-              numElements += maxWorkGroupSize;
+            if (AllocPerSubgroup) {
+              numElements += MaxNumSubgroups;
             }
             const unsigned int size = numElements * elementSize;
             const unsigned int align = elementSize;

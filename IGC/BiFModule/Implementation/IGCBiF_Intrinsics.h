@@ -149,7 +149,9 @@ void __builtin_IB_write_2darr_f(long, int4, float4, int);
 void __builtin_IB_write_2d_f(long, int2, float4, int);
 
 // Workgroup functions
-local uchar *__builtin_IB_AllocLocalMemPool(bool allocAllWorkgroups, uint numAdditionalElements, uint elementSize);
+// Returns a work-group local pool of numAdditionalElements elements of elementSize bytes, plus one element for each
+// subgroup of the work-group if allocPerSubgroup is set.
+local uchar *__builtin_IB_AllocLocalMemPool(bool allocPerSubgroup, uint numAdditionalElements, uint elementSize);
 
 // Memory fences
 void __builtin_IB_memfence(bool commitEnable, bool flushRW, bool flushConstant, bool flushTexture, bool flushIcache,

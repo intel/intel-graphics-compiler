@@ -13,19 +13,19 @@ SPDX-License-Identifier: MIT
 
 // Use this to grab a pointer to local memory whenever you
 // are treating the local memory as automatic storage.
-#define GET_MEMPOOL_PTR(_ptr, _type, _allocAllWorkgroups, _additionalElems)                                            \
+#define GET_MEMPOOL_PTR(_ptr, _type, _allocPerSubgroup, _additionalElems)                                              \
   __local _type *_ptr =                                                                                                \
-      (__local _type *)__builtin_IB_AllocLocalMemPool(_allocAllWorkgroups, _additionalElems, sizeof(_type));
+      (__local _type *)__builtin_IB_AllocLocalMemPool(_allocPerSubgroup, _additionalElems, sizeof(_type));
 
 // Use this to grab a pointer to local memory whenever you
 // are treating the local memory as automatic storage.
 // This request is always secured with the barrier with workgroup scope,
 // so any of the func-builtins have no chance to overwrite the common SLM
 // each other (prevents from race in common SLM memory spot).
-#define GET_SAFE_MEMPOOL_PTR(_ptr, _type, _allocAllWorkgroups, _additionalElems)                                       \
+#define GET_SAFE_MEMPOOL_PTR(_ptr, _type, _allocPerSubgroup, _additionalElems)                                         \
   /* Wait for any prev mempool usage to finish before overwrite */                                                     \
   __intel_workgroup_barrier(0, AcquireRelease | WorkgroupMemory);                                                      \
-  GET_MEMPOOL_PTR(_ptr, _type, _allocAllWorkgroups, _additionalElems)
+  GET_MEMPOOL_PTR(_ptr, _type, _allocPerSubgroup, _additionalElems)
 
 // Macro for async work copy implementation.
 #define ASYNC_WORK_GROUP_COPY(dst, src, num_elements, evt)                                                             \
