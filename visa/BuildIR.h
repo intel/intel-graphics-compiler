@@ -693,6 +693,34 @@ public:
 
   G4_Declare *getOldA0Dot2Temp();
   bool hasValidOldA0Dot2() { return oldA0Dot2Temp; }
+
+  // Variables and instructions that GRF spill code creates on first use. RA
+  // saves them before it inserts spill code and restores them when it rolls
+  // that spill code back, so that later spill code creates them again.
+  struct SpillVarState {
+    G4_Declare *spillFillHeader = nullptr;
+    G4_Declare *scatterSpillBaseAddress = nullptr;
+    G4_Declare *scatterSpillAddress = nullptr;
+    G4_Declare *oldA0Dot2Temp = nullptr;
+    G4_Declare *scratchSurfaceOffset = nullptr;
+    G4_Declare *scratchSurfaceEff64b = nullptr;
+    G4_INST *instSSO = nullptr;
+  };
+  SpillVarState saveSpillVarState() const {
+    return {spillFillHeader, scatterSpillBaseAddress, scatterSpillAddress,
+            oldA0Dot2Temp,   scratchSurfaceOffset,    scratchSurfaceEff64b,
+            instSSO};
+  }
+  void restoreSpillVarState(const SpillVarState &state) {
+    spillFillHeader = state.spillFillHeader;
+    scatterSpillBaseAddress = state.scatterSpillBaseAddress;
+    scatterSpillAddress = state.scatterSpillAddress;
+    oldA0Dot2Temp = state.oldA0Dot2Temp;
+    scratchSurfaceOffset = state.scratchSurfaceOffset;
+    scratchSurfaceEff64b = state.scratchSurfaceEff64b;
+    instSSO = state.instSSO;
+  }
+
   bool hasDFInst() const { return hasDF; }
 
   void set_WA_SLMGlobalOffsetS20EncoderCtrl(bool V) {

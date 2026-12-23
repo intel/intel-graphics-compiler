@@ -2402,6 +2402,34 @@ private:
                   unsigned int spillRegSize, unsigned int indrSpillRegSize,
                   bool useScratchMsgForSpill);
   bool rerunGRAIter(bool rerunGRA);
+
+  bool splitOnSpillEnabled(bool fastCompile) const;
+
+  // Kernel state saved when GRF coloring first fails, before remat, splitting
+  // and spill code change the kernel for the current GRF count. When VRT
+  // later moves the kernel to a larger GRF count, RA restores this state and
+  // restarts, so those changes do not stay in the kernel.
+  struct RARollbackState;
+  bool canRollbackOnGRFBump(bool hasStackCall) const;
+  // Called by coloringRegAlloc() when coloring fails, at the start of each RA
+  // iteration, and after spill code insertion. saveStateForRollback() returns
+  // true if it added BBs, and then the caller must redo the RA iteration.
+  bool saveStateForRollback(RARollbackState &rollback, unsigned iterationNo,
+                            bool reserveSpillReg, bool fastCompile);
+  void restoreStateOnGRFBump(RARollbackState &rollback, unsigned &iterationNo,
+                             unsigned &failSafeRAIteration,
+                             unsigned initialFailSafeRAIteration,
+                             uint32_t &GRFSpillFillCount, uint32_t &spillSize,
+                             bool &rematDone, bool &alignedScalarSplitDone,
+                             bool &loadSplitTryDone,
+                             bool &enableSpillSpaceCompression,
+                             VarSplit &splitPass);
+  void requestStressRollback(RARollbackState &rollback);
+  bool saveRollbackState(RARollbackState &state, bool fastCompile);
+  void restoreRollbackState(const RARollbackState &state);
+  // Checking that a rollback restores the saved state.
+  bool checkRollback() const;
+  std::string printRollbackCheckState() const;
 };
 
 inline G4_Declare *Interference::getGRFDclForHRA(int GRFNum) const {
