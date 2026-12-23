@@ -839,9 +839,11 @@ bool preRA_Scheduler::runWithGRFSelection(unsigned &KernelPressure) {
   // allows more spills in BBs where they are latency-hidden (sampler-heavy
   // BBs) or unlikely to be frequently executed (cold BBs), so GRF selection
   // can pick a smaller count and retain more HW threads per EU.
+  // Latency scheduling compares getMaxRP() against thresholds derived from
+  // this GRF, so select with the same pressure; SelPressure is final-only.
   if (kernel.getOption(vISA_BlockLevelSpillAllowed))
     kernel.grfMode.setSpillThresholdBonusInGRFs(computeAdjustedKernelPressure(rp, kernel));
-  kernel.updateKernelByRegPressure(SelPressure);
+  kernel.updateKernelByRegPressure(KernelPressure);
   bool GRFdecreased = kernel.getNumRegTotal() < oldGRFNum;
   Changed = false;
 
