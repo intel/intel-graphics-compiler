@@ -263,6 +263,11 @@ void SubGroupReductionPattern::addShufflePattern(Value *InputValue, GenIntrinsic
   if (Op->getType()->isIntegerTy(64) && CGC->platform.need64BitEmulation())
     return;
 
+  // FP64 emulation runs after this pass and does not handle Wave* intrinsics.
+  if (Op->getType()->isDoubleTy() &&
+      (CGC->m_hasDPEmu || CGC->platform.hasNoFP64Inst() || IGC_IS_FLAG_ENABLED(ForceDPEmulation)))
+    return;
+
   // Continues previous pattern?
   for (auto &Match : Matches) {
     if (Match.append(InputValue, &ShuffleOp, Op, OpType, Lane))
