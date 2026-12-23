@@ -216,6 +216,20 @@ bool PromoteConstantStructs::processLoad(LoadInst *LI, SetVector<BasicBlock *> &
 
     MemDepResult Dep = MD->getPointerDependencyFrom(ML, true, InstPt->getIterator(), StBB, LI, &limit);
 
+    // In a cycle, a write after LI reaches LI through the back edge.
+    // Bail out if one exists; must-alias loads on the way are skipped.
+    if (InstPt == LI && Dep.isNonLocal()) {
+      Instruction *ScanPt = StBB->getTerminator();
+      if (isPotentiallyReachable(ScanPt, LI, nullptr, DT, LPI)) {
+        while (ScanPt != LI) {
+          MemDepResult TailDep = MD->getPointerDependencyFrom(ML, true, ScanPt->getIterator(), StBB, LI, &limit);
+          if (!TailDep.isDef() || !isa<LoadInst>(TailDep.getInst()))
+            return false;
+          ScanPt = TailDep.getInst();
+        }
+      }
+    }
+
     if (Dep.isDef()) {
       // skip if more than one def
       if (SI)

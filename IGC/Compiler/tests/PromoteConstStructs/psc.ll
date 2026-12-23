@@ -84,22 +84,25 @@ attributes #0 = { nounwind }
  ; CHECK-OPAQUE:  %2 = load i64, ptr %s1e1, align 8
  ; CHECK:  br label %bb3
 
- ; CHECK:  %3 = phi i64 [ 4, %bb2 ], [ %4, %bb3 ]
- ; CHECK:  %4 = sub i64 %3, 1
- ; CHECK-TYPED:  store i64 %4, i64* %s1e2, align 8
- ; CHECK-OPAQUE:  store i64 %4, ptr %s1e2, align 8
- ; CHECK-TYPED:  %5 = load i64, i64* %s1e2, align 8
- ; CHECK-OPAQUE:  %5 = load i64, ptr %s1e2, align 8
- ; CHECK:  %6 = icmp eq i64 %4, 0
- ; CHECK:  br i1 %6, label %bb3, label %bb4
+ ; The first load in bb3 is loop-carried, so it is not promoted.
+ ; CHECK:  %3 = phi i64 [ 4, %bb2 ], [ %5, %bb3 ]
+ ; CHECK-TYPED:  %4 = load i64, i64* %s1e2, align 8
+ ; CHECK-OPAQUE:  %4 = load i64, ptr %s1e2, align 8
+ ; CHECK:  %5 = sub i64 %3, 1
+ ; CHECK-TYPED:  store i64 %5, i64* %s1e2, align 8
+ ; CHECK-OPAQUE:  store i64 %5, ptr %s1e2, align 8
+ ; CHECK-TYPED:  %6 = load i64, i64* %s1e2, align 8
+ ; CHECK-OPAQUE:  %6 = load i64, ptr %s1e2, align 8
+ ; CHECK:  %7 = icmp eq i64 %5, 0
+ ; CHECK:  br i1 %7, label %bb3, label %bb4
 
- ; CHECK-TYPED:  %7 = bitcast %struct.S* %s1 to i8*
- ; CHECK-OPAQUE:  %7 = bitcast ptr %s1 to ptr{{$}}
- ; CHECK-TYPED:  %8 = bitcast %struct.S* %s2 to i8*
- ; CHECK-OPAQUE:  %8 = bitcast ptr %s2 to ptr{{$}}
- ; CHECK-TYPED:  call void @llvm.memcpy.p0i8.p0i8.i64(i8* %7, i8* %8, i64 8, i1 false)
- ; CHECK-OPAQUE:  call void @llvm.memcpy.p0.p0.i64(ptr %7, ptr %8, i64 8, i1 false)
- ; CHECK-TYPED:  %9 = load i64, i64* %s1e0, align 8
- ; CHECK-OPAQUE:  %9 = load i64, ptr %s1e0, align 8
- ; CHECK:  %10 = icmp eq i64 %9, 0
+ ; CHECK-TYPED:  %8 = bitcast %struct.S* %s1 to i8*
+ ; CHECK-OPAQUE:  %8 = bitcast ptr %s1 to ptr{{$}}
+ ; CHECK-TYPED:  %9 = bitcast %struct.S* %s2 to i8*
+ ; CHECK-OPAQUE:  %9 = bitcast ptr %s2 to ptr{{$}}
+ ; CHECK-TYPED:  call void @llvm.memcpy.p0i8.p0i8.i64(i8* %8, i8* %9, i64 8, i1 false)
+ ; CHECK-OPAQUE:  call void @llvm.memcpy.p0.p0.i64(ptr %8, ptr %9, i64 8, i1 false)
+ ; CHECK-TYPED:  %10 = load i64, i64* %s1e0, align 8
+ ; CHECK-OPAQUE:  %10 = load i64, ptr %s1e0, align 8
+ ; CHECK:  %11 = icmp eq i64 %10, 0
  ; CHECK:  ret void
