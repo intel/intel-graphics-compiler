@@ -82,8 +82,6 @@ public:
   PointsToAnalysis(const DECLARE_LIST &declares, unsigned numBBs);
 
   void dump(std::ostream &os = std::cerr) const;
-  // Print all of the analysis state, for checking that it was restored.
-  void printState(std::ostream &os) const;
 
   // addr reg -> pointee regs
   void
@@ -145,21 +143,6 @@ public:
   void removeFromPointsTo(G4_RegVar *addr, G4_RegVar *vartoremove);
 
   void fixupUnresolvedAddrVars();
-
-  // Copy of the mutable analysis state. GRF spill code insertion patches the
-  // points-to sets of address-taken spills, so RA saves this state before it
-  // inserts spill code and restores it when it rolls that spill code back.
-  struct State {
-    unsigned int numBBs = 0;
-    unsigned int numAddrs = 0;
-    std::vector<REGVAR_VECTOR> indirectUses;
-    std::vector<REGVAR_VECTOR> pointsToSets;
-    std::vector<ADDREXP_VECTOR> addrExpSets;
-    std::vector<unsigned> addrPointsToSetIndex;
-    REGVAR_ID_MAP regVars;
-  };
-  State saveState() const;
-  void restoreState(const State &state);
 };
 } // namespace vISA
 #endif

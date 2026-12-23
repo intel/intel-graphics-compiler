@@ -249,17 +249,6 @@ DEF_VISA_OPTION(vISA_SpillAllowed256GRF, ET_INT32, "-spillAllowed256GRF",
                 "spills < <spillSize>, #GRF is not bumped up. "
                 "0 means no override",
                 0)
-DEF_VISA_OPTION(vISA_RollbackOnGRFBump, ET_BOOL, "-noRollbackOnGRFBump",
-                "Keep remat, split and spill code done for a smaller GRF count "
-                "when VRT moves the kernel to a larger GRF count. By default "
-                "RA rolls the kernel back to its state when GRF coloring "
-                "first failed and restarts at the larger GRF count.",
-                true)
-DEF_VISA_OPTION(vISA_StressRARollback, ET_BOOL, "-stressRARollback",
-                "Debug: after the first GRF spill code insertion, roll RA back "
-                "once even without a GRF bump. Check that each rollback "
-                "restores the saved kernel state, and print the result.",
-                false)
 DEF_VISA_OPTION(vISA_ForceGRFModeUp, ET_INT32, "-forceGRFModeUp",
                 "USAGE: -forceGRFModeUp <k>.\n"
                 "Set the GRF mode k higher than the one selected by default"
