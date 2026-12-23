@@ -423,6 +423,7 @@ OCL_API_CALL void signalHandler(int sig, siginfo_t *info, void *ucontext);
 
 #define EX_GUARD_BEGIN                                                                                                 \
   do {                                                                                                                 \
+    INIT_SIG_HANDLERS()                                                                                                \
     SET_SIG_HANDLER(SIGABRT)                                                                                           \
     SET_SIG_HANDLER(SIGFPE)                                                                                            \
     SET_SIG_HANDLER(SIGILL)                                                                                            \
