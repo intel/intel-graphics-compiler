@@ -1740,10 +1740,14 @@ void vISAVerifier::verifyInstructionDpas(const CISA_INST *inst, unsigned i) {
     return isS4U4S2U2(Src1Precision) && isS4U4S2U2(Src2Precision);
   };
 
-  auto isIntDpas = [](GenPrecision P) {
-    return P == GenPrecision::S8 || P == GenPrecision::U8 ||
-           P == GenPrecision::S4 || P == GenPrecision::U4 ||
-           P == GenPrecision::S2 || P == GenPrecision::U2;
+  auto isSignedIntPrecision = [](GenPrecision P) {
+    return P == GenPrecision::S8 || P == GenPrecision::S4 ||
+           P == GenPrecision::S2;
+  };
+
+  auto isIntDpas = [&](GenPrecision P) {
+    return isSignedIntPrecision(P) || P == GenPrecision::U8 ||
+           P == GenPrecision::U4 || P == GenPrecision::U2;
   };
 
   // mirrors G4_InstDpas::getOpsPerChan().
@@ -2020,6 +2024,17 @@ void vISAVerifier::verifyInstructionDpas(const CISA_INST *inst, unsigned i) {
       }
       unsigned src0Align = execSize * CISATypeTable[src0Ty].typeSize;
       checkDpasRawOperandAlignment(src0, src0Align, "src0");
+
+      if (isIntDpas(A) && isIntDpas(W)) {
+        // Src1 and src2 signedness comes from the packed element precisions.
+        bool hasSignedSource = (src0.index != 0 && src0Ty == ISA_TYPE_D) ||
+                               isSignedIntPrecision(W) ||
+                               isSignedIntPrecision(A);
+        REPORT_INSTRUCTION(options, !hasSignedSource || dstTy == ISA_TYPE_D,
+                           "Integer %s requires a signed destination when any "
+                           "source is signed",
+                           ISA_Inst_Table[opcode].str);
+      }
 
       checkDpasRawOperandAlignment(src1, grfSize, "src1");
 
