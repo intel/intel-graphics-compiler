@@ -4127,8 +4127,8 @@ void CEncoder::InitVISABuilderOptions(TARGET_PLATFORM VISAPlatform, bool canAbor
     SaveOption(vISA_ifCvt, false);
   }
 
-  if (IGC_IS_FLAG_SET(LocalCSEForSendPayloadCopy)) {
-    SaveOption(vISA_localCSEForSendPayloadCopy, IGC_IS_FLAG_ENABLED(LocalCSEForSendPayloadCopy));
+  if (IGC_IS_FLAG_ENABLED(LocalCSEForSendPayloadCopy)) {
+    SaveOption(vISA_localCSEForSendPayloadCopy, true);
   }
 
   if (IGC_IS_FLAG_ENABLED(EnableVISAStructurizer) &&
