@@ -14,6 +14,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/Analysis/ValueTracking.h>
 #include <llvm/IR/ConstantRange.h>
 #include <llvm/IR/InstrTypes.h>
+#include <llvm/IR/PatternMatch.h>
 #include <llvm/Support/KnownBits.h>
 #include "IGC/common/LLVMWarningsPop.hpp"
 
@@ -62,7 +63,28 @@ inline bool isDisjointOr(const llvm::Instruction *I, const llvm::DataLayout &DL,
   if (llvm::cast<llvm::PossiblyDisjointInst>(I)->isDisjoint())
     return true;
 #endif
-  return IGCLLVM::haveNoCommonBitsSet(I->getOperand(0), I->getOperand(1), DL, AC, I, DT);
+  if (IGCLLVM::haveNoCommonBitsSet(I->getOperand(0), I->getOperand(1), DL, AC, I, DT))
+    return true;
+
+  // For (X << S) | C, query X directly to give value tracking one more level
+  // of depth. Only bits selected by C >> S can overlap the shifted value.
+  using namespace llvm::PatternMatch;
+  llvm::Value *X;
+  llvm::ConstantInt *Shift, *C;
+  if (!match(I, m_c_Or(m_Shl(m_Value(X), m_ConstantInt(Shift)), m_ConstantInt(C))))
+    return false;
+
+  const unsigned Width = C->getBitWidth();
+  const unsigned S = static_cast<unsigned>(Shift->getLimitedValue(Width));
+  if (S == 0 || S >= Width)
+    return false;
+
+  const llvm::APInt Mask = C->getValue().lshr(S);
+#if LLVM_VERSION_MAJOR >= 18
+  return llvm::MaskedValueIsZero(X, Mask, llvm::SimplifyQuery(DL, DT, AC, I));
+#else
+  return llvm::MaskedValueIsZero(X, Mask, DL, 0, AC, I, DT);
+#endif
 }
 
 inline llvm::ConstantRange computeConstantRange(const llvm::Value *V, bool ForSigned,

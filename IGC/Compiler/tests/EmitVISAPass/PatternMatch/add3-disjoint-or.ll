@@ -206,6 +206,16 @@ fourth:
   %r21 = add i32 %sum32, %packed32
   %q21 = getelementptr i32, ptr addrspace(1) %ptr, i32 21
   store i32 %r21, ptr addrspace(1) %q21, align 4
+
+  ; The later store needs coord, but both inputs are already available.
+  ; CHECK: or (M1, 16) coord(
+  ; CHECK: add3 (M1, 16) r22({{.*}} hi({{.*}} lo(
+  %coord = or i32 %hi, %lo
+  %r22 = add i32 %coord, %c
+  %q22 = getelementptr i32, ptr addrspace(1) %ptr, i32 22
+  store i32 %r22, ptr addrspace(1) %q22, align 4
+  %q23 = getelementptr i32, ptr addrspace(1) %ptr, i32 23
+  store i32 %coord, ptr addrspace(1) %q23, align 4
   ret void
 }
 

@@ -57,6 +57,40 @@ entry:
 ; NOFOLD: lsc_store.slm (M1_NM, 1)  flat[{{V[0-9]+}}]:a32  {{V[0-9]+}}:d32t
   store i32 %4, ptr addrspace(3) %14, align 4
 
+  ; The shift puts the bounding AND at LLVM's depth limit. Querying the
+  ; unshifted index proves bits 6 and 7 clear, but bit 5 may be set.
+  %bound = and i32 %0, 63
+  %x1 = xor i32 %bound, 1
+  %x2 = xor i32 %x1, 2
+  %x3 = xor i32 %x2, 4
+  %x4 = xor i32 %x3, 8
+  ; Keep the A32 base visibly nonnegative without clearing bits 6 or 7.
+  %index = and i32 %x4, 1023
+  %bytes = shl i32 %index, 2
+  %addr = or i32 %bytes, 256
+  %p = inttoptr i32 %addr to ptr addrspace(3)
+; CHECK: lsc_store.slm {{.*}}flat[{{[A-Za-z0-9_]+}}+0x100]:a32
+; NOFOLD: lsc_store.slm {{.*}}flat[{{[A-Za-z0-9_]+}}]:a32
+  store i32 %4, ptr addrspace(3) %p, align 4
+
+  %commuted = or i32 512, %bytes
+  %pc = inttoptr i32 %commuted to ptr addrspace(3)
+; CHECK: lsc_store.slm {{.*}}flat[{{[A-Za-z0-9_]+}}+0x200]:a32
+; NOFOLD: lsc_store.slm {{.*}}flat[{{[A-Za-z0-9_]+}}]:a32
+  store i32 %4, ptr addrspace(3) %pc, align 4
+
+  %overlap = or i32 %bytes, 128
+  %po = inttoptr i32 %overlap to ptr addrspace(3)
+; CHECK: lsc_store.slm {{.*}}flat[{{[A-Za-z0-9_]+}}]:a32
+  store i32 %4, ptr addrspace(3) %po, align 4
+
+  %amount = and i32 %0, 7
+  %variable = shl i32 %index, %amount
+  %unknown = or i32 %variable, 256
+  %pv = inttoptr i32 %unknown to ptr addrspace(3)
+; CHECK: lsc_store.slm {{.*}}flat[{{[A-Za-z0-9_]+}}]:a32
+  store i32 %4, ptr addrspace(3) %pv, align 1
+
   %15 = add i32 %7, %11
   store i32 %15, ptr addrspace(1) %out0
   ret void

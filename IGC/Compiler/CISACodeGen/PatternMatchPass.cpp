@@ -3331,8 +3331,7 @@ bool CodeGenPatternMatch::MatchImmOffsetLSC(llvm::Instruction &I) {
   // InstCombine turns "var + imm" into "var | imm" when var has no bit of imm
   // set, e.g. "(x & 0x70) | 0x80". The or then computes the same address as
   // the add. An or without that proof is not an add and cannot be folded.
-  if (Opcode == llvm::Instruction::Or &&
-      !IGCLLVM::haveNoCommonBitsSet(addSubInst->getOperand(0), addSubInst->getOperand(1), *m_DL)) {
+  if (Opcode == llvm::Instruction::Or && !IGCLLVM::isDisjointOr(addSubInst, *m_DL, nullptr, DT)) {
     return false;
   }
 
@@ -5967,8 +5966,9 @@ bool CodeGenPatternMatch::MatchAdd3(Instruction &I) {
     if (!BO || BO->getOpcode() != Instruction::Or)
       return AsAddOrSub(V);
 
-    // Even a single-use OR may already be needed as the base of a folded memory offset.
-    if (NeedInstruction(*BO))
+    // A folded memory offset may still need its single-use OR as the base.
+    // Let IsProfitableFold handle shared ORs like shared adds and subtracts.
+    if (BO->hasOneUse() && NeedInstruction(*BO))
       return nullptr;
     if (!IGCLLVM::isDisjointOr(BO, *m_DL, nullptr, DT))
       return nullptr;
