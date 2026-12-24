@@ -9,6 +9,7 @@
 ;
 ; RUN: igc_opt --opaque-pointers -platformNvl -igc-emit-visa %s -regkey DumpVISAASMToConsole | FileCheck %s
 ; RUN: igc_opt --opaque-pointers -platformNvl -igc-emit-visa %s -regkey DumpVISAASMToConsole -regkey LscImmOffsMatch=0 | FileCheck %s --check-prefix=NOFOLD
+; RUN: igc_opt --opaque-pointers -platformNvl -igc-emit-visa %s -regkey DumpVISAASMToConsole -regkey LscImmOffsMatch=3 | FileCheck %s --check-prefix=FORCE
 ; ------------------------------------------------
 ; EmitVISAPass
 ; ------------------------------------------------
@@ -91,8 +92,44 @@ entry:
 ; CHECK: lsc_store.slm {{.*}}flat[{{[A-Za-z0-9_]+}}]:a32
   store i32 %4, ptr addrspace(3) %pv, align 1
 
+  ; inttoptr zero-extends an i16 address and an "or" does not carry, so
+  ; "%narrow | 0x8000" is "%narrow + 0x8000", not "%narrow - 0x8000".
+  %narrow = trunc i32 %1 to i16
+  %narrow.or = or i16 %narrow, -32768
+  %narrow.ptr = inttoptr i16 %narrow.or to ptr addrspace(3)
+; CHECK-NOT: -0x8000
+; CHECK: lsc_load.slm (M1_NM, 1)  {{[A-Za-z0-9_]+}}:d32t  flat[{{[A-Za-z0-9_]+}}+0x8000]:a32
+; NOFOLD: lsc_load.slm (M1_NM, 1)  {{[A-Za-z0-9_]+}}:d32t  flat[{{[A-Za-z0-9_]+}}]:a32
+; FORCE: lsc_load.slm (M1_NM, 1)  {{[A-Za-z0-9_]+}}:d32t  flat[{{[A-Za-z0-9_]+}}+0x8000]:a32
+  %narrow.ld = load i32, ptr addrspace(3) %narrow.ptr, align 4
+
+  ; The i16 base may have the sign bit set and would be sign-extended, so it is not folded.
+  %wide = shl i16 %localIdX, 4
+  %wide.or = or i16 %wide, 4
+  %wide.ptr = inttoptr i16 %wide.or to ptr addrspace(3)
+; CHECK: lsc_load.slm (M1_NM, 1)  {{[A-Za-z0-9_]+}}:d32t  flat[{{[A-Za-z0-9_]+}}]:a32
+; NOFOLD: lsc_load.slm (M1_NM, 1)  {{[A-Za-z0-9_]+}}:d32t  flat[{{[A-Za-z0-9_]+}}]:a32
+; FORCE: lsc_load.slm (M1_NM, 1)  {{[A-Za-z0-9_]+}}:d32t  flat[{{[A-Za-z0-9_]+}}]:a32
+  %wide.ld = load i32, ptr addrspace(3) %wide.ptr, align 4
+
+  ; A negative i16 immediate can wrap: 16 - 32 is 0xfff0, not -16. These are not folded.
+  %neg.add = add i16 %narrow, -32
+  %neg.add.ptr = inttoptr i16 %neg.add to ptr addrspace(3)
+; CHECK: lsc_load.slm (M1_NM, 1)  {{[A-Za-z0-9_]+}}:d32t  flat[{{[A-Za-z0-9_]+}}]:a32
+; FORCE: lsc_load.slm (M1_NM, 1)  {{[A-Za-z0-9_]+}}:d32t  flat[{{[A-Za-z0-9_]+}}]:a32
+  %neg.add.ld = load i32, ptr addrspace(3) %neg.add.ptr, align 4
+  %neg.sub = sub i16 %narrow, 32
+  %neg.sub.ptr = inttoptr i16 %neg.sub to ptr addrspace(3)
+; CHECK: lsc_load.slm (M1_NM, 1)  {{[A-Za-z0-9_]+}}:d32t  flat[{{[A-Za-z0-9_]+}}]:a32
+; FORCE: lsc_load.slm (M1_NM, 1)  {{[A-Za-z0-9_]+}}:d32t  flat[{{[A-Za-z0-9_]+}}]:a32
+  %neg.sub.ld = load i32, ptr addrspace(3) %neg.sub.ptr, align 4
+
   %15 = add i32 %7, %11
-  store i32 %15, ptr addrspace(1) %out0
+  %sum0 = add i32 %15, %narrow.ld
+  %sum1 = add i32 %sum0, %wide.ld
+  %sum2 = add i32 %sum1, %neg.add.ld
+  %sum = add i32 %sum2, %neg.sub.ld
+  store i32 %sum, ptr addrspace(1) %out0
   ret void
 }
 

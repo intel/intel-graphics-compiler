@@ -3355,6 +3355,18 @@ bool CodeGenPatternMatch::MatchImmOffsetLSC(llvm::Instruction &I) {
       immOffset = ConstantInt::get(immOffset->getContext(), -immOffset->getValue());
     }
 
+    // inttoptr zero-extends an address narrower than 32 bits, but the folded base and
+    // immediate are sign-extended. A non-negative base plus a non-negative immediate
+    // cannot wrap, and an "or" does not carry: "or i16 %var, 0x8000" is %var + 0x8000.
+    if (addSubInst->getType()->getScalarSizeInBits() < 32) {
+      if (!IGCLLVM::computeKnownBits(varOffset, *m_DL).isNonNegative())
+        return false;
+      if (Opcode == Instruction::Or)
+        immOffset = ConstantInt::get(immOffset->getContext(), immOffset->getValue().zext(32));
+      else if (immOffset->isNegative())
+        return false;
+    }
+
     // A 32-bit immediate of at least VALID_LOCAL_HIGH_BITS carries the tag, so the variable
     // part has no tag and the plain sign check is enough.
     bool mayHaveSLMTag = mayBeTaggedSLMPointer(intToPtrInst, m_ctx) &&
