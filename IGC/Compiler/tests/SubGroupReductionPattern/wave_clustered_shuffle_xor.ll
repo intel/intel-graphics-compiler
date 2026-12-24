@@ -22,11 +22,11 @@ entry:
 ; CHECK:         ret float [[RESULT]]
   %0 = call float @get_float()
   %simdShuffleXor27 = call float @llvm.genx.GenISA.simdShuffleXor.f32(float %0, i32 4)
-  %1 = fadd float %0, %simdShuffleXor27
+  %1 = fadd reassoc float %0, %simdShuffleXor27
   %simdShuffleXor28 = call float @llvm.genx.GenISA.simdShuffleXor.f32(float %1, i32 2)
-  %2 = fadd float %1, %simdShuffleXor28
+  %2 = fadd reassoc float %1, %simdShuffleXor28
   %simdShuffleXor29 = call float @llvm.genx.GenISA.simdShuffleXor.f32(float %2, i32 1)
-  %3 = fadd float %2, %simdShuffleXor29
+  %3 = fadd reassoc float %2, %simdShuffleXor29
   ret float %3
 }
 
@@ -38,9 +38,9 @@ entry:
 ; CHECK:         ret float [[RESULT]]
   %0 = call float @get_float()
   %simdShuffleXor28 = call float @llvm.genx.GenISA.simdShuffleXor.f32(float %0, i32 2)
-  %1 = fadd float %0, %simdShuffleXor28
+  %1 = fadd reassoc float %0, %simdShuffleXor28
   %simdShuffleXor29 = call float @llvm.genx.GenISA.simdShuffleXor.f32(float %1, i32 1)
-  %2 = fadd float %1, %simdShuffleXor29
+  %2 = fadd reassoc float %1, %simdShuffleXor29
   ret float %2
 }
 
@@ -52,7 +52,7 @@ entry:
 ; CHECK:         ret float [[RESULT]]
   %0 = call float @get_float()
   %simdShuffleXor29 = call float @llvm.genx.GenISA.simdShuffleXor.f32(float %0, i32 1)
-  %1 = fadd float %0, %simdShuffleXor29
+  %1 = fadd reassoc float %0, %simdShuffleXor29
   ret float %1
 }
 

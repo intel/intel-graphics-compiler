@@ -184,13 +184,13 @@ entry:
 ; CHECK:         ret float [[RESULT]]
   %0 = call float @get_float()
   %simdShuffleXor = call float @llvm.genx.GenISA.simdShuffleXor.f32(float %0, i32 8)
-  %1 = fadd float %simdShuffleXor, %0
+  %1 = fadd reassoc float %simdShuffleXor, %0
   %simdShuffleXor27 = call float @llvm.genx.GenISA.simdShuffleXor.f32(float %1, i32 4)
-  %2 = fadd float %1, %simdShuffleXor27
+  %2 = fadd reassoc float %1, %simdShuffleXor27
   %simdShuffleXor28 = call float @llvm.genx.GenISA.simdShuffleXor.f32(float %2, i32 2)
-  %3 = fadd float %2, %simdShuffleXor28
+  %3 = fadd reassoc float %2, %simdShuffleXor28
   %simdShuffleXor29 = call float @llvm.genx.GenISA.simdShuffleXor.f32(float %3, i32 1)
-  %4 = fadd float %3, %simdShuffleXor29
+  %4 = fadd reassoc float %3, %simdShuffleXor29
   ret float %4
 }
 
@@ -202,13 +202,13 @@ entry:
 ; CHECK:         ret float [[RESULT]]
   %0 = call float @get_float()
   %simdShuffleXor = call float @llvm.genx.GenISA.simdShuffleXor.f32(float %0, i32 8)
-  %1 = fmul float %simdShuffleXor, %0
+  %1 = fmul reassoc float %simdShuffleXor, %0
   %simdShuffleXor27 = call float @llvm.genx.GenISA.simdShuffleXor.f32(float %1, i32 4)
-  %2 = fmul float %1, %simdShuffleXor27
+  %2 = fmul reassoc float %1, %simdShuffleXor27
   %simdShuffleXor28 = call float @llvm.genx.GenISA.simdShuffleXor.f32(float %2, i32 2)
-  %3 = fmul float %2, %simdShuffleXor28
+  %3 = fmul reassoc float %2, %simdShuffleXor28
   %simdShuffleXor29 = call float @llvm.genx.GenISA.simdShuffleXor.f32(float %3, i32 1)
-  %4 = fmul float %3, %simdShuffleXor29
+  %4 = fmul reassoc float %3, %simdShuffleXor29
   ret float %4
 }
 
