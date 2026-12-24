@@ -3926,6 +3926,13 @@ void CEncoder::InitVISABuilderOptions(TARGET_PLATFORM VISAPlatform, bool canAbor
             V |= (1 << 4); // skip hold-list before PVC
           }
         }
+        // On a partial VRT retry, let vISA overlap one more load when
+        // the block already exceeds the provisional GRF mode.
+        if (context->type == ShaderType::OPENCL_SHADER && !context->m_retryManager->IsFirstTry() &&
+            !hasDpas && !m_program->HasStackCalls() && !IGC_GET_FLAG_VALUE(VISAPreSchedRPThreshold) &&
+            !IGC_GET_FLAG_VALUE(VISAPreSchedExtraGRF) &&
+            context->m_retryManager->partialVRTSinks.count(m_program->entry->getName().str()))
+          V |= (1u << 7); // MASK_VRT_RETRY
         SaveOption(vISA_preRA_ScheduleCtrl, V);
       }
     }
@@ -6436,7 +6443,13 @@ void CEncoder::createSymbolAndGlobalHostAccessTables(bool hasSymbolTable, VISAKe
 void CEncoder::SetKernelRetryState(CodeGenContext *context, vISA::FINALIZER_INFO *jitInfo,
                                    GenXFunctionGroupAnalysis *&pFGA) {
   bool isStackCallProgram = m_program->HasStackCalls() || m_program->IsIntelSymbolTableVoidProgram();
-  bool noRetry = jitInfo->avoidRetry;
+  // Keep a first OpenCL attempt with residual spills after partial VRT sinking
+  // eligible for the normal retry budget checks in NeedsRetry, even when vISA
+  // marks the smaller residual spill as avoidRetry or below the spill-cost threshold.
+  bool keepPartialVRTRetry = !isStackCallProgram && context->type == ShaderType::OPENCL_SHADER &&
+                             jitInfo->stats.spillMemUsed > 0 && context->m_retryManager->IsFirstTry() &&
+                             context->m_retryManager->partialVRTSinks.count(m_program->entry->getName().str());
+  bool noRetry = jitInfo->avoidRetry && !keepPartialVRTRetry;
 
   // either having spillFill instructions or has vISA stack size is considered
   // isSpill
@@ -6457,8 +6470,7 @@ void CEncoder::SetKernelRetryState(CodeGenContext *context, vISA::FINALIZER_INFO
       float threshold = oclCtx->GetSpillThreshold(m_program->m_State.m_dispatchSize);
       noRetry = noRetry || (m_program->m_spillCost <= threshold);
 
-      if (jitInfo->stats.spillMemUsed > 0 && oclCtx->m_InternalOptions.NoSpill) {
-        // NoSpill flag is set, must retry if spilled
+      if (keepPartialVRTRetry || (jitInfo->stats.spillMemUsed > 0 && oclCtx->m_InternalOptions.NoSpill)) {
         noRetry = false;
       }
     }
