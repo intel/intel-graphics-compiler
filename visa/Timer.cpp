@@ -109,9 +109,9 @@ struct Timer {
 
 } // namespace vISA
 
-static vISA::Timer timers[static_cast<int>(TimerID::NUM_TIMERS)];
-[[maybe_unused]] static LARGE_INTEGER proc_freq;
-static int numTimers = static_cast<int>(TimerID::NUM_TIMERS);
+static thread_local vISA::Timer timers[static_cast<int>(TimerID::NUM_TIMERS)];
+[[maybe_unused]] static thread_local LARGE_INTEGER proc_freq;
+static thread_local int numTimers = static_cast<int>(TimerID::NUM_TIMERS);
 
 void initTimer() {
 

@@ -267,10 +267,8 @@ void G4_BB::emitInstructionSourceLineMapping(std::ostream &output,
                                              INST_LIST_ITER &it) {
   // We record the previous instruction's source code locations so that they are
   // emitted only when there's a change.
-  // Using global variables is ok here since this function is for shader dumps
-  // (i.e., debugging) only.
-  static std::string prevFilename;
-  static int prevSrcLineNo = 0;
+  static thread_local std::string prevFilename;
+  static thread_local int prevSrcLineNo = 0;
 
   const char *curFilename = (*it)->getSrcFilename();
   int curSrcLineNo = (*it)->getLineNo();

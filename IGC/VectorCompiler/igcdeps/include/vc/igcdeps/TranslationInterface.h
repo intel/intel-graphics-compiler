@@ -21,6 +21,11 @@ std::error_code translateBuild(const TC::STB_TranslateInputArgs *InputArgs,
                                const IGC::CPlatform &IGCPlatform,
                                float ProfilingTimerResolution);
 
+// See vc/Driver/Driver.h. Declared here so that the OCL adaptor does not
+// need the heavier driver header.
+void acquireOCLGlobalState();
+void releaseGlobalState();
+
 } // namespace vc
 
 #endif

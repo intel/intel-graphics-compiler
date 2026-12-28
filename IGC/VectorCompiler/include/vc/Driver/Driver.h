@@ -189,6 +189,13 @@ Compile(llvm::ArrayRef<char> Input, const CompileOptions &Opts,
         const ExternalData &ExtData, llvm::ArrayRef<uint32_t> SpecConstIds,
         llvm::ArrayRef<uint64_t> SpecConstValues, llvm::raw_ostream &Log);
 
+void acquireOCLGlobalState();
+
+// Releases the process-global LLVM state held by the VC or OCL compile on
+// this thread, if any. Crash recovery calls it because it may skip the
+// destructors of the crashed compile.
+void releaseGlobalState();
+
 llvm::Expected<CompileOptions> ParseOptions(llvm::StringRef ApiOptions,
                                             llvm::StringRef InternalOptions,
                                             bool IsStrictMode);

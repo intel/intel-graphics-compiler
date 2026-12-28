@@ -1994,7 +1994,7 @@ Need to split sample_d and sample_dc in to two simd8 sends since HW doesn't
 support it. Also need to split any sample instruciton that has more then 5
 parameters. Since there is a limit on msg length.
 */
-static unsigned TmpSmplDstID = 0;
+static thread_local unsigned TmpSmplDstID = 0;
 
 // split simd32/16 sampler messages into simd16/8 messages due to HW limitation.
 int IR_Builder::splitSampleInst(
