@@ -21,6 +21,7 @@
 ; NO-ABIVER-NOT: -abiver
 
 ; CHECK-XE3PLPG-DAG: -enable320and448Vrt
+; CHECK-XE3PLPG-DAG: -waFlatA32SNegGlobalOffset
 
 
 

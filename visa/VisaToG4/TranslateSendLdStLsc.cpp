@@ -845,6 +845,72 @@ int IR_Builder::translateLscUntypedInstUnified(
     }
   }
 
+  // The address fixes below apply only to UGM flat messages. Only :a32s
+  // produces AddrSizeType::GLB_A64_A32S.
+  const bool isUgmFlat =
+      lscSfid == LSC_UGM && addrInfo.type == LSC_ADDR_TYPE_FLAT;
+  const bool isUgmFlatA32S = isUgmFlat && addrInfo.size == LSC_ADDR_SIZE_32bS;
+  // With efficient 64-bit addressing, :a32u zero-extends the sum of the scaled
+  // lane offset and the global offset, so a negative global offset gives a
+  // wrong address on lanes where that sum is negative.
+  const bool isUgmFlatA32U = isUgmFlat && addrInfo.size == LSC_ADDR_SIZE_32bU;
+  if ((isUgmFlatA32U ||
+       (getOption(vISA_WA_FlatA32SNegGlobalOffset) && isUgmFlatA32S)) &&
+      addrInfo.immOffset < 0) {
+    // Move the negative byte offset from the descriptor into IND0. The sum is
+    // 64 bits wide so that it wraps like the HW address add.
+    const int64_t immOffset = addrInfo.immOffset;
+    if (isNullZero(surface)) {
+      surface = createImm(immOffset, Type_Q);
+    } else if (surface->isImm() && !surface->isRelocImm()) {
+      // Add as unsigned to wrap without signed overflow.
+      const uint64_t sum = static_cast<uint64_t>(surface->asImm()->getImm()) +
+                           static_cast<uint64_t>(immOffset);
+      surface = createImm(static_cast<int64_t>(sum), Type_Q);
+    } else {
+      G4_Operand *base = surface;
+      if (base->isImm()) {
+        // Copy a relocation to a register as add cannot take it with an imm.
+        G4_Declare *relocDcl =
+            createTempVar(1, Type_UQ, Get_G4_SubRegAlign_From_Type(Type_UQ));
+        createMov(g4::SIMD1, createDstRegRegion(relocDcl, 1), base,
+                  InstOpt_WriteEnable, true);
+        base = createSrcRegRegion(relocDcl, getRegionScalar());
+      }
+      G4_Type baseType = IS_SIGNED_INT(base->getType()) ? Type_Q : Type_UQ;
+      G4_Declare *foldedBaseDcl =
+          createTempVar(1, baseType, Get_G4_SubRegAlign_From_Type(baseType));
+      createBinOp(G4_add, g4::SIMD1, createDstRegRegion(foldedBaseDcl, 1), base,
+                  createImm(immOffset, Type_D), InstOpt_WriteEnable, true);
+      surface = createSrcRegRegion(foldedBaseDcl, getRegionScalar());
+    }
+    addrInfo.immOffset = 0;
+  }
+
+  if (getOption(vISA_WA_FlatA32SNonzeroIND0) && isUgmFlatA32S &&
+      !isNullZero(surface)) {
+    // Use :a64 instead. A null per-lane offset is legal for :a64 as is.
+    if (!src0Addr->isNullReg()) {
+      // Read the offsets as signed since :a32s sign-extends them.
+      G4_SrcRegRegion *signedAddr = createSrcRegRegion(*src0Addr);
+      if (signedAddr->getType() == Type_UD)
+        signedAddr->setType(*this, Type_D);
+      // Size the temp to the full payload the send reads, which covers at
+      // least SIMD16 lanes when not transposed.
+      const G4_ExecSize payloadLanes =
+          dataShape.order == LSC_DATA_ORDER_NONTRANSPOSE
+              ? std::max(execSize, g4::SIMD16)
+              : execSize;
+      G4_Declare *wideAddrDcl =
+          createTempVar(payloadLanes, Type_Q, getGRFAlign());
+      createMov(execSize, createDst(wideAddrDcl->getRegVar(), 0, 0, 1, Type_Q),
+                signedAddr, instOpt, true);
+      src0Addr =
+          createSrc(wideAddrDcl->getRegVar(), 0, 0, getRegionStride1(), Type_Q);
+    }
+    addrInfo.size = LSC_ADDR_SIZE_64b;
+  }
+
   SFID sfid = SFID::NULL_SFID;
   switch (lscSfid) {
   case LSC_UGM:

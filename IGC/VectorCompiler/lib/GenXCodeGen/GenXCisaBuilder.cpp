@@ -6043,6 +6043,10 @@ static void applyVCFinalizerOptions(VISABuilder &VB, const GenXSubtarget &ST,
     VB.SetOption(vISA_PVCSendWARWA, true);
   if (Target >= GenXSubtarget::Xe2 && !ST.hasEfficient64b())
     VB.SetOption(vISA_samplerHeaderWA, true);
+  if (ST.needWaLscA32SNegativeOffset())
+    VB.SetOption(vISA_WA_FlatA32SNegGlobalOffset, true);
+  if (ST.needWaLscA32SUniformBase())
+    VB.SetOption(vISA_WA_FlatA32SNonzeroIND0, true);
 }
 
 LLVMContext &GenXModule::getContext() {
