@@ -1086,9 +1086,8 @@ public:
     return m_platformInfo.eRenderCoreFamily >= IGFX_GEN12_CORE && !isCoreChildOf(IGFX_XE_HPC_CORE);
   }
 
-  bool requireCallWA() const {
-    return IGC_IS_FLAG_ENABLED(EnableCallWA) && hasFusedEU() && (getWATable().Wa_14016243945 == false);
-  }
+  // Also gates vISA fusedCallWA in CISABuilder.
+  bool requireCallWA() const { return IGC_IS_FLAG_ENABLED(EnableCallWA) && hasFusedEU(); }
 
   // switchjmp is used on XeHPC and later, as in VC (vISA rejects it with fused
   // EUs), and only when scalar jumps (jmpi) are enabled.
