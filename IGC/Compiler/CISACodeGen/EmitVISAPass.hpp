@@ -345,6 +345,8 @@ public:
   static bool ScanReduceIsInt64Bitwise(e_opcode op, VISA_Type type);
   void ScanReduceEmitInt64BitwiseAsDwords(e_opcode op, uint numQwords, CVariable *dst, CVariable *src0,
                                           CVariable *src1);
+  void ScanReduceEmulateInt64(e_opcode op, VISA_Type type, SIMDMode simd, CVariable *src0, CVariable *src1,
+                              CVariable *dst, const char *infix);
   CVariable *ScanReducePrepareSrc(VISA_Type type, uint64_t identityValue, bool negate, bool secondHalf, CVariable *src,
                                   CVariable *dst, CVariable *flag = nullptr);
   CVariable *ReductionReduceHelper(e_opcode op, VISA_Type type, SIMDMode simd, CVariable *src,

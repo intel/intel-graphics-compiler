@@ -14435,6 +14435,202 @@ void EmitPass::ScanReduceEmitInt64BitwiseAsDwords(e_opcode op, uint numQwords, C
   }
 }
 
+// Input:
+// * src0 and src1 contain at least `numLanes(simd)` of (u)int64 data elements,
+//   or are uniforms
+// * dst contains at least `numLanes(simd)` of (u)int64 data elements
+// * infix is for debug var naming, usually serves as prefix
+// Result: generate code for certain (u)int64 `op` emulation on these sources.
+void EmitPass::ScanReduceEmulateInt64(e_opcode op, VISA_Type type, SIMDMode simd, CVariable *src0, CVariable *src1,
+                                      CVariable *dst, const char *infix) {
+  IGC_ASSERT(src0->isQType() && src1->isQType() && src0->GetType() == src1->GetType() && src0->GetType() == type);
+  IGC_ASSERT((simd == SIMDMode::SIMD1) || ((src0->IsUniform() || (src0->GetNumberElement() >= numLanes(simd))) &&
+                                           (src1->IsUniform() || (src1->GetNumberElement() >= numLanes(simd)))));
+  // The `dst`'s type may be different than `type`
+  IGC_ASSERT(dst->isQType() && dst->GetNumberElement() >= numLanes(simd));
+
+  // Create a pair of variables of D/UD type, with the same properties.
+  // Used as lower and higher halves of the parent (u)int64 type.
+  using VariablePair = std::pair<CVariable *, CVariable *>;
+  auto CreateVariablePair = [&](VISA_Type type, SIMDMode simd, e_alignment align, const char *infix) -> VariablePair {
+    IGC_ASSERT(type == ISA_TYPE_D || type == ISA_TYPE_UD);
+    auto GetNewVariable = [&](const char *const suffix) -> CVariable * {
+      return m_currShader->GetNewVariable(numLanes(simd), type, align, CName(CName(infix), suffix));
+    };
+    return std::make_pair(GetNewVariable("_Lo32bit"), GetNewVariable("_Hi32bit"));
+  };
+
+  // Split src of Q/UQ type into lower and higher halves; if src is uniform, its
+  // havles shall be replicated.
+  auto PrepareVariablePair = [&](VISA_Type type, SIMDMode simd, CVariable *src, e_alignment align,
+                                 const char *infix) -> VariablePair {
+    IGC_ASSERT((type == ISA_TYPE_D || type == ISA_TYPE_UD) && src->isQType() &&
+               (src->IsUniform() || (src->GetNumberElement() == numLanes(simd))));
+
+    const bool isUniform = src->IsUniform();
+
+    auto [L0, H0] = CreateVariablePair(type, simd, isUniform ? EALIGN_HWORD : align, infix);
+
+    src = m_currShader->GetNewAlias(src, type, 0, 0);
+
+    // Split src into Lo and Hi
+    m_encoder->SetNoMask();
+    m_encoder->SetSimdSize(simd);
+    m_encoder->SetSrcRegion(0, isUniform ? 0 : 2, 1, 0);
+    m_encoder->Copy(L0, src);
+    m_encoder->Push();
+
+    m_encoder->SetNoMask();
+    m_encoder->SetSimdSize(simd);
+    m_encoder->SetSrcSubReg(0, 1);
+    m_encoder->SetSrcRegion(0, isUniform ? 0 : 2, 1, 0);
+    m_encoder->Copy(H0, src);
+    m_encoder->Push();
+
+    return std::make_pair(L0, H0);
+  };
+
+  // A 32-bit type for emulation
+  IGC_ASSERT(type == ISA_TYPE_Q || type == ISA_TYPE_UQ);
+  const VISA_Type newType = (type == ISA_TYPE_Q) ? ISA_TYPE_D : ISA_TYPE_UD;
+  // 8QW allocated inside 32B GRF crosses 2GRF boundary
+  const e_alignment align = (numLanes(simd) >= 8) ? EALIGN_GRF : EALIGN_QWORD;
+
+  // If [U]Q src/dst must be split into [U]D halves
+  const bool UseLoHiPairs = op == EOPCODE_ADD;
+
+  VariablePair srcPair0 = UseLoHiPairs ? PrepareVariablePair(newType, simd, src0, align, "srcPair0") : VariablePair{};
+  VariablePair srcPair1 = UseLoHiPairs ? PrepareVariablePair(newType, simd, src1, align, "srcPair1") : VariablePair{};
+
+  auto [dstLo, dstHi] = UseLoHiPairs ? CreateVariablePair(newType, simd, align, infix) : VariablePair{};
+
+  switch (op) {
+  case EOPCODE_ADD:
+    m_encoder->SetNoMask();
+    m_encoder->SetSimdSize(simd);
+    m_encoder->AddPair(dstLo, dstHi, srcPair0.first, srcPair0.second, srcPair1.first, srcPair1.second);
+    m_encoder->Push();
+    break;
+  case EOPCODE_XOR:
+  case EOPCODE_OR:
+  case EOPCODE_AND: {
+    CVariable *dstAlias = m_currShader->GetNewAlias(dst, newType, 0, 0);
+    CVariable *srcAlias0 = m_currShader->GetNewAlias(src0, newType, 0, 0);
+    CVariable *srcAlias1 = m_currShader->GetNewAlias(src1, newType, 0, 0);
+
+    m_encoder->SetNoMask();
+    m_encoder->SetSimdSize(simd);
+    m_encoder->SetSrcRegion(0, srcAlias0->IsUniform() ? 0 : 2, 1, 0);
+    m_encoder->SetSrcRegion(1, srcAlias1->IsUniform() ? 0 : 2, 1, 0);
+    m_encoder->SetDstRegion(2);
+    m_encoder->GenericAlu(op, dstAlias, srcAlias0, srcAlias1);
+    m_encoder->Push();
+
+    m_encoder->SetNoMask();
+    m_encoder->SetSimdSize(simd);
+    m_encoder->SetSrcRegion(0, srcAlias0->IsUniform() ? 0 : 2, 1, 0);
+    m_encoder->SetSrcRegion(1, srcAlias1->IsUniform() ? 0 : 2, 1, 0);
+    m_encoder->SetSrcSubReg(0, 1);
+    m_encoder->SetSrcSubReg(1, 1);
+    m_encoder->SetDstSubReg(1);
+    m_encoder->SetDstRegion(2);
+    m_encoder->GenericAlu(op, dstAlias, srcAlias0, srcAlias1);
+    m_encoder->Push();
+    break;
+  }
+  case EOPCODE_MIN:
+  case EOPCODE_MAX: {
+    const bool isMin = op == EOPCODE_MIN;
+    const bool isSigned = newType == ISA_TYPE_D;
+
+    CVariable *dstAlias = m_currShader->GetNewAlias(dst, newType, 0, 0);
+    CVariable *srcAlias0 = m_currShader->GetNewAlias(src0, newType, 0, 0);
+    CVariable *srcAlias1 = m_currShader->GetNewAlias(src1, newType, 0, 0);
+
+    CVariable *flag = m_currShader->GetNewVariable(numLanes(m_SimdMode), ISA_TYPE_BOOL, EALIGN_GRF, CName::NONE);
+    CVariable *flag1 = m_currShader->GetNewVariable(flag);
+
+    auto Initialize = [this, simd]() {
+      m_encoder->SetNoMask();
+      m_encoder->SetSimdSize(simd);
+    };
+
+    // Regioning for hi/lo dw src&dst access, subregs to be set elsewhere
+    auto SetSrcAndDstRegion = [this](const CVariable *src0, const CVariable *src1) {
+      m_encoder->SetSrcRegion(0, src0->IsUniform() ? 0 : 2, 1, 0);
+      m_encoder->SetSrcRegion(1, src1->IsUniform() ? 0 : 2, 1, 0);
+      m_encoder->SetDstRegion(2);
+    };
+
+    // Subregs for hi src&dst access
+    auto SetSrcAndDstSubregHi = [this]() {
+      m_encoder->SetSrcSubReg(0, 1);
+      m_encoder->SetSrcSubReg(1, 1);
+      m_encoder->SetDstSubReg(1);
+    };
+
+    Initialize();
+    SetSrcAndDstRegion(srcAlias0, srcAlias1);
+    m_encoder->Cmp(isMin ? EPREDICATE_GT : EPREDICATE_LT, flag,
+                   isSigned ? m_currShader->GetNewAlias(srcAlias0, ISA_TYPE_UD, 0, 0) : srcAlias0,
+                   isSigned ? m_currShader->GetNewAlias(srcAlias1, ISA_TYPE_UD, 0, 0) : srcAlias1);
+    m_encoder->Push();
+
+    Initialize();
+    SetSrcAndDstRegion(srcAlias0, srcAlias1);
+    SetSrcAndDstSubregHi();
+    m_encoder->Cmp(EPREDICATE_EQ, flag1, srcAlias0, srcAlias1);
+    m_encoder->Push();
+
+    Initialize();
+    m_encoder->And(flag, flag, flag1);
+    m_encoder->Push();
+
+    Initialize();
+    SetSrcAndDstRegion(srcAlias0, srcAlias1);
+    SetSrcAndDstSubregHi();
+    m_encoder->Cmp(isMin ? EPREDICATE_GT : EPREDICATE_LT, flag1, srcAlias0, srcAlias1);
+    m_encoder->Push();
+
+    Initialize();
+    m_encoder->Or(flag, flag, flag1);
+    m_encoder->Push();
+
+    Initialize();
+    SetSrcAndDstRegion(srcAlias1, srcAlias0);
+    m_encoder->Select(flag, dstAlias, srcAlias1, srcAlias0);
+    m_encoder->Push();
+
+    Initialize();
+    SetSrcAndDstRegion(srcAlias1, srcAlias0);
+    SetSrcAndDstSubregHi();
+    m_encoder->Select(flag, dstAlias, srcAlias1, srcAlias0);
+    m_encoder->Push();
+    break;
+  }
+  default:
+    IGC_ASSERT(0);
+    break;
+  }
+
+  if (UseLoHiPairs) {
+    // Take dst low and high 32-bit halves, and copy them to 64-bit dst
+    CVariable *dstAlias = m_currShader->GetNewAlias(dst, newType, 0, 0);
+
+    m_encoder->SetNoMask();
+    m_encoder->SetSimdSize(simd);
+    m_encoder->SetDstRegion(2);
+    m_encoder->Copy(dstAlias, dstLo);
+    m_encoder->Push();
+
+    m_encoder->SetNoMask();
+    m_encoder->SetSimdSize(simd);
+    m_encoder->SetDstSubReg(1);
+    m_encoder->SetDstRegion(2);
+    m_encoder->Copy(dstAlias, dstHi);
+    m_encoder->Push();
+  }
+}
 
 // Copy identity value to dst with NoMask, then src to dst with mask. Notes:
 // * dst may be nullptr - it will be created then
@@ -14510,7 +14706,10 @@ CVariable *EmitPass::ReductionReduceHelper(e_opcode op, VISA_Type type, SIMDMode
         CVariable *tmpMulSrc[2] = {src, srcSecondHalf};
         Mul64(temp, tmpMulSrc, simd, true /* noMask */);
       } else {
-        IGC_ASSERT_MESSAGE(0, "Unsupported");
+        IGC_ASSERT(!m_encoder->IsSecondHalf());
+        m_encoder->SetSecondHalf(true);
+        ScanReduceEmulateInt64(op, type, simd, src, srcSecondHalf, temp, "reduceTmpSecondHalf");
+        m_encoder->SetSecondHalf(false);
       }
     }
 
@@ -14543,7 +14742,10 @@ CVariable *EmitPass::ReductionReduceHelper(e_opcode op, VISA_Type type, SIMDMode
           op, numLanes(simd), temp,
           m_currShader->GetNewAlias(src, type, sizeof(QWORD) * numLanes(simd), numLanes(simd)), src);
     } else {
-      IGC_ASSERT_MESSAGE(0, "Unsupported");
+      ScanReduceEmulateInt64(
+          op, type, simd, m_currShader->GetNewAlias(src, type, 0, numLanes(simd)),
+          m_currShader->GetNewAlias(src, type, CEncoder::GetCISADataTypeSize(type) * numLanes(simd), numLanes(simd)),
+          temp, "reduceTmp");
     }
   }
 
@@ -14581,7 +14783,24 @@ void EmitPass::ReductionExpandHelper(e_opcode op, VISA_Type type, CVariable *src
         m_encoder->Push();
       }
     } else {
-      IGC_ASSERT_MESSAGE(0, "Unsupported");
+      const SIMDMode simd = SIMDMode::SIMD1;
+
+      CVariable *tmpDst = dst->IsUniform() ? dst
+                                           : m_currShader->GetNewVariable(numLanes(simd), type,
+                                                                          m_encoder->GetCISADataTypeAlignment(type),
+                                                                          true /* uniform */, "expandTmp");
+
+      ScanReduceEmulateInt64(
+          op, type, simd, m_currShader->GetNewAlias(src, type, 0, numLanes(simd)),
+          m_currShader->GetNewAlias(src, type, CEncoder::GetCISADataTypeSize(type) * numLanes(simd), numLanes(simd)),
+          tmpDst, "expandTmp");
+
+      if (!dst->IsUniform()) {
+        m_encoder->SetSimdSize(m_currShader->m_SIMDSize);
+        m_encoder->SetSrcRegion(0, 0, 1, 0);
+        m_encoder->Copy(dst, tmpDst);
+        m_encoder->Push();
+      }
     }
   }
 }
@@ -14690,7 +14909,7 @@ CVariable *EmitPass::ReductionClusteredReduceHelper(e_opcode op, VISA_Type type,
       if (isInt64Mul) {
         Mul64(dst, pSrc, simd, true /* noMask */);
       } else {
-        IGC_ASSERT_MESSAGE(0, "Unsupported");
+        ScanReduceEmulateInt64(op, type, simd, pSrc[0], pSrc[1], dst, "reduceTmp");
       }
     }
     m_encoder->SetSecondHalf(false);
@@ -14765,7 +14984,7 @@ void EmitPass::ReductionClusteredExpandHelper(e_opcode op, VISA_Type type, SIMDM
       if (isInt64Mul) {
         Mul64(tempDst, pSrc, tmpSimd, true /* noMask */);
       } else {
-        IGC_ASSERT_MESSAGE(0, "Unsupported");
+        ScanReduceEmulateInt64(op, type, tmpSimd, pSrc[0], pSrc[1], tempDst, "expandTmp");
       }
     }
     m_encoder->SetSecondHalf(false);
@@ -14999,7 +15218,7 @@ void EmitPass::emitReductionTree(e_opcode op, VISA_Type type, CVariable *src, CV
           CVariable *tempMulSrc[2] = {layerSrc0, layerSrc1};
           Mul64(layerDst, tempMulSrc, layerMaxSimdMode, true /*noMask*/);
         } else {
-          IGC_ASSERT_MESSAGE(0, "Unsupported");
+          ScanReduceEmulateInt64(op, type, layerMaxSimdMode, layerSrc0, layerSrc1, layerDst, "reduceTmp");
         }
       }
     }
@@ -15863,7 +16082,10 @@ void EmitPass::emitPreOrPostFixOpScalar(e_opcode op, uint64_t identityValue, VIS
                                 m_currShader->GetNewAlias(result[i], type, (dstIdx - 1) * sizeof(QWORD), 1, true)};
           Mul64(tmpDst, pSrc, simd, true /* noMask */);
         } else {
-          IGC_ASSERT_MESSAGE(0, "Unsupported");
+          ScanReduceEmulateInt64(
+              op, type, simd, m_currShader->GetNewAlias(pSrcCopy[i], type, srcIdx * sizeof(QWORD), numLanes(simd)),
+              m_currShader->GetNewAlias(result[i], type, (dstIdx - 1) * sizeof(QWORD), numLanes(simd)), tmpDst,
+              CName(CName("scalarResultEmul"), i * numLanes(m_currShader->m_SIMDSize) + dstIdx).getCString());
         }
 
         // (W) mov (1) result[dstIdx] tmpDst
@@ -15897,7 +16119,9 @@ void EmitPass::emitPreOrPostFixOpScalar(e_opcode op, uint64_t identityValue, VIS
         CVariable *pSrc[2] = {m_currShader->GetNewAlias(result[0], type, 15 * sizeof(QWORD), 1, true), result[1]};
         Mul64(result[1], pSrc, simd, true /* noMask */);
       } else {
-        IGC_ASSERT_MESSAGE(0, "Unsupported");
+        ScanReduceEmulateInt64(op, type, simd, m_currShader->GetNewAlias(result[0], type, 15 * sizeof(QWORD), 1, true),
+                               m_currShader->GetNewAlias(result[1], type, 0, numLanes(simd)), result[1],
+                               "scalarResultEmulSecondHalf");
       }
     }
 
@@ -23102,7 +23326,11 @@ void EmitPass::emitWaveAll(llvm::GenIntrinsicInst *inst) {
             CVariable *tmpMulSrc[2] = {reduceSrcAlias, reduceSrcSecondHalfAlias};
             Mul64(reduceSrcAlias, tmpMulSrc, SIMDMode::SIMD16, true);
           } else {
-            IGC_ASSERT_MESSAGE(0, "Unsupported");
+            IGC_ASSERT(!m_encoder->IsSecondHalf());
+            m_encoder->SetSecondHalf(true);
+            ScanReduceEmulateInt64(opCode, type, SIMDMode::SIMD16, reduceSrcAlias, reduceSrcSecondHalfAlias,
+                                   reduceSrcAlias, "reduceTmpSecondHalf");
+            m_encoder->SetSecondHalf(false);
           }
         }
       }
