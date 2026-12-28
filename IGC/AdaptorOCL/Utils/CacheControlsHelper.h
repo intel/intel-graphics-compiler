@@ -344,8 +344,8 @@ CacheControlFromMDNodes resolveCacheControlFromMDNodes(CodeGenContext *ctx,
     return result;
   }
   // Defaults -1 (no default), 0 and 16 do not set the cache levels, they all come from state.
-  const bool isStateDefault = cacheDefault == -1 || cacheDefault == LSC_L1DEF_L3DEF ||
-                              cacheDefault == LSC_LDCC_L1_L2_L3_DEF || cacheDefault == LSC_STCC_L1_L2_L3_DEF;
+  bool isStateDefault = cacheDefault == -1 || cacheDefault == LSC_L1DEF_L3DEF ||
+                        cacheDefault == LSC_LDCC_L1_L2_L3_DEF || cacheDefault == LSC_STCC_L1_L2_L3_DEF;
 
   // In the new encoding a legacy pair becomes L1, L2 from level 1 and L3 uncached. A two-level pair that the
   // legacy encoding does not have (e.g. L1 streaming with const cached, L1 write-back with uncached) is given
