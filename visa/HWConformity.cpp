@@ -9121,8 +9121,15 @@ bool HWConformity::fixMovCvtByteFloat(INST_LIST_ITER i, G4_BB *bb) {
   vISA_ASSERT(IS_FP8TYPE(dstTy) || IS_FP8TYPE(srcTy), "expect FP8 mov");
   vISA_ASSERT(!inst->getPredicate() && !inst->getCondMod(),
               "FP8<->HF move does not support pred/cond mod");
-  vISA_ASSERT(inst->getSrc(0)->isSrcRegRegion(),
-              "FP8<->HF currently supports non-imm source only");
+
+  // The conversion reads a register: move an hf immediate to a temp first. The
+  // temp is read with the scalar region returned by insertMovBefore().
+  if (inst->getSrc(0)->isImm()) {
+    vISA_ASSERT(IS_FP8TYPE(dstTy) && IS_HFTYPE(srcTy),
+                "FP8 move supports only HF immediate source");
+    inst->setSrc(insertMovBefore(i, 0, srcTy, bb, builder.getGRFAlign()), 0);
+  }
+
   vISA_ASSERT(inst->getSrc(0)->isSrcRegRegion() &&
                   inst->getSrc(0)->asSrcRegRegion()->getRegAccess() == Direct &&
                   inst->getSrc(0)->asSrcRegRegion()->getModifier() ==
