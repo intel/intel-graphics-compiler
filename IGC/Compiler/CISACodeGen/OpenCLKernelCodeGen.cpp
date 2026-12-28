@@ -2682,7 +2682,7 @@ void CodeGen(OpenCLProgramContext *ctx) {
           ctx->m_retryManager->kernelSet.insert(shader->entry->getName().str());
         } else {
           int reqdSubGroupSize = IGC::getSIMDSize(ctx->getModuleMetaData(), pFunc);
-          if (ctx->m_ForceSIMDRPELimit != 0 && !reqdSubGroupSize) {
+          if (ctx->m_ForceSIMDRPELimit != 0 && !reqdSubGroupSize && !ctx->m_retryManager->IsFirstTry()) {
             ctx->m_ForceSIMDRPELimit = 0;
             ctx->m_retryManager->kernelSet.insert(shader->entry->getName().str());
             ctx->EmitWarning("we couldn't compile without exceeding max permitted PTSS, drop SIMD \n", shader->entry);
