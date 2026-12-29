@@ -507,7 +507,7 @@ void GenIntrinsicsTTIImpl::getUnrollingPreferences(Loop *L, ScalarEvolution &SE,
           if (!isGEPLoopConstDerived(GEP, L, SE))
             continue;
 
-          auto *SBase = dyn_cast<SCEVUnknown>(SE.getPointerBase(SE.getSCEV(GEP)));
+          auto *SBase = cast<SCEVUnknown>(SE.getPointerBase(SE.getSCEV(GEP)));
           AI = dyn_cast<AllocaInst>(SBase->getValue());
         } else
           continue;

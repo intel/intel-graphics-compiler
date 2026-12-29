@@ -197,8 +197,10 @@ const char *CISAAtomicOpNames[] = {
     "fmin",    // ATOMIC_FMIN      = 0x11,
     "fcmpwr",  // ATOMIC_FCMPWR    = 0x12,
     "fadd",    // ATOMIC_FADD      = 0x13,
-    "fsub",    // ATOMIC_FSUB      = 0x14
+    "fsub",    // ATOMIC_FSUB      = 0x14,
 };
+static_assert(sizeof(CISAAtomicOpNames) / sizeof(CISAAtomicOpNames[0]) ==
+              ATOMIC_UNDEF);
 
 CISATypeInfo CISATypeTable[ISA_TYPE_NUM] = {
     {ISA_TYPE_UD, "ud", 4},       {ISA_TYPE_D, "d", 4},
