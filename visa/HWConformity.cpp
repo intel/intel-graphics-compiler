@@ -8226,7 +8226,7 @@ void HWConformity::fixVxHFloat64b(INST_LIST_ITER it, G4_BB *bb) {
                                  inst->getDst()->getType() == Type_F);
     }
     if (isFloatPipe) {
-      auto intType = TypeSize(type) == 4 ? Type_UD : Type_UW;
+      auto intType = getUnsignedType(TypeSize(type));
       if (inst->isRawMov()) {
         // directly change the dst/src type to int
         inst->getDst()->setType(builder, intType);
