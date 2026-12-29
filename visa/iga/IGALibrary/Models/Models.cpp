@@ -73,10 +73,11 @@ static const struct RegInfo REGISTER_SPECIFICATIONS[] = {
     IGA_REGISTER_SPEC_LE(Platform::GEN11, RegName::GRF_R, "r", "General", 0, 0,
                          1, 128, (0)),
 
-    IGA_REGISTER_SPEC_GE(Platform::XE, RegName::GRF_R, "r", "General", 0,
-                         0, // regNum7_4, regNumBase
-                         1, // accGran
-                         256, (0)),
+    IGA_REGISTER_SPEC(Platform::XE, Platform::XE3, RegName::GRF_R, "r",
+                      "General", 0,
+                      0, // regNum7_4, regNumBase
+                      1, // accGran
+                      256, (0)),
     IGA_REGISTER_SPEC_GE(Platform::XE3P_XPC, RegName::GRF_R, "r", "General", 0,
                          0, // regNum7_4, regNumBase
                          1, // accGran
@@ -154,8 +155,9 @@ static const struct RegInfo REGISTER_SPECIFICATIONS[] = {
                          "State Register", 0x7, 0, 1, 1,
                          (20)), // sr0.{0..4}:d
 
-    IGA_REGISTER_SPEC_UNIFORM(RegName::ARF_CR, "cr", "Control Register", 0x8, 0,
-                              4, 1, (3 * 4)), // cr0.{0..2}:d
+    IGA_REGISTER_SPEC_LE(Platform::XE3, RegName::ARF_CR, "cr",
+                         "Control Register", 0x8, 0,
+                         4, 1, (3 * 4)), // cr0.{0..2}:d
     IGA_REGISTER_SPEC_GE(Platform::XE3P_XPC, RegName::ARF_CR, "cr",
                          "Control Register", 0x8, 0,
                          4, 1, (4 * 4)), // cr0.{0..3}:d
@@ -207,8 +209,8 @@ static const struct RegInfo REGISTER_SPECIFICATIONS[] = {
 
     IGA_REGISTER_SPEC(Platform::GEN7, Platform::GEN7P5, RegName::ARF_DBG, "dbg",
                       "Debug", 0xF, 0, 4, 1, (4)), // dbg0.0:ud
-    IGA_REGISTER_SPEC_GE(Platform::GEN8, RegName::ARF_DBG, "dbg", "Debug", 0xF,
-                         0, 4, 1, (2 * 4)), // dbg0.{0,1}:ud
+    IGA_REGISTER_SPEC(Platform::GEN8, Platform::XE3, RegName::ARF_DBG, "dbg",
+                      "Debug", 0xF, 0, 4, 1, (2 * 4)), // dbg0.{0,1}:ud
     IGA_REGISTER_SPEC_GE(Platform::XE3P_XPC, RegName::ARF_DBG, "dbg", "Debug", 0xF,
                          0, 4, 1, (5 * 4)), // dbg0.{0,1,2,3,4}:ud
 };
