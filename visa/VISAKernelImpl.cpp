@@ -2713,7 +2713,7 @@ int VISAKernelImpl::AppendVISAArithmeticInst(
 
       status = m_builder->translateVISAArithmeticInst(
           opcode, executionSize, emask, g4Pred, g4SatMode, nullptr,
-          tmpDst->g4opnd->asDstRegRegion(), getSrc(src0), GET_G4_OPNG(src1),
+          tmpDst->g4opnd->asDstRegRegion(), getSrc(src0), getSrc(src1),
           getSrc(src2), NULL);
     } else {
       status = m_builder->translateVISAArithmeticInst(
