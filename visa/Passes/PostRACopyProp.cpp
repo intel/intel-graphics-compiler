@@ -137,6 +137,13 @@ bool PostRACopyProp::isRewriteLegal(G4_INST* inst, unsigned srcIdx,
     }
 
     if (inst->isSend()) {
+        // In 512 GRF mode a sendgx/sendgxc operand starting at r511 encodes
+        // null, so RA forbids it (see FBD_LASTGRF in GraphColor).
+        if (kernel.getNumRegTotal() == 512) {
+            unsigned startGRF = newFp.start / grfSize;
+            if (startGRF == 511)
+                return false;
+        }
         // Send payloads must not overlap each other.
         for (unsigned i = 0, e = inst->getNumSrc(); i != e; ++i) {
             G4_Operand* other = inst->getSrc(i);
