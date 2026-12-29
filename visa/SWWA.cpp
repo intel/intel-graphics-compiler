@@ -477,9 +477,10 @@ void Optimizer::finishFusedCallWA_preSWSB() {
     //    (W) or (1|M0)  dmask(sr0.2)  dmasksr0.2  0xFFFF0000
     if (true /*kernel.getInt32KernelAttr(Attributes::ATTR_Target) != VISA_CM */)
         {
-      // Use M16 always.
+      // Use M16 always. Set only bits[31:16] of the dispatch mask, also in
+      // SIMD8.
       vASSERT(kernel.getSimdSize() <= 16);
-      uint32_t orImm = kernel.getSimdSize() == 16 ? 0xFFFF0000 : 0xFFFFFF00;
+      const uint32_t orImm = 0xFFFF0000;
 
       G4_VarBase *V_sr0 = builder.phyregpool.getSr0Reg();
       G4_SrcRegRegion *I0_Src0 =
