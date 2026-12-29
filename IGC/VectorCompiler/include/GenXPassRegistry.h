@@ -1,6 +1,6 @@
 /*========================== begin_copyright_notice ============================
 
-Copyright (C) 2024 Intel Corporation
+Copyright (C) 2024-2026 Intel Corporation
 
 SPDX-License-Identifier: MIT
 
@@ -8,10 +8,34 @@ SPDX-License-Identifier: MIT
 
 // NOTE: NO INCLUDE GUARD DESIRED!
 
+// FunctionGroup analyses. Each NAME is also usable as a pass that computes the
+// analysis (rerunning it if it changes the IR) built by CREATE_PASS, and as
+// require<NAME>, invalidate<NAME> and print<NAME>.
+#ifndef FUNCTION_GROUP_ANALYSIS
+#define FUNCTION_GROUP_ANALYSIS(NAME, IMPL, CREATE_PASS)
+#endif
+
+FUNCTION_GROUP_ANALYSIS("groupdomtree", DominatorTreeGroupWrapperPass,
+                        FunctionGroupRunPass<DominatorTreeGroupWrapperPass>())
+FUNCTION_GROUP_ANALYSIS("grouploopinfo", LoopInfoGroupWrapperPass,
+                        FunctionGroupRunPass<LoopInfoGroupWrapperPass>())
+FUNCTION_GROUP_ANALYSIS(
+    "GenXGroupBaling", GenXGroupBaling,
+    createFunctionGroupRunPass<GenXGroupBaling>(BalingKind::BK_Legalization,
+                                                &GetGTM()->getGenXSubtarget()))
+FUNCTION_GROUP_ANALYSIS("GenXNumbering", GenXNumbering,
+                        FunctionGroupRunPass<GenXNumbering>())
+
+#undef FUNCTION_GROUP_ANALYSIS
+
 #ifndef MODULE_PASS
 #define MODULE_PASS(NAME, CREATE_PASS)
 #endif
 
+MODULE_PASS("FunctionGroupLegalization", FunctionGroupLegalizationPass())
+MODULE_PASS("GenXGroupBaling<analysis>",
+            createFunctionGroupRunPass<GenXGroupBaling>(
+                BalingKind::BK_Analysis, &GetGTM()->getGenXSubtarget()))
 MODULE_PASS("CMABI", CMABIPass())
 MODULE_PASS("CMImpParam", CMImpParamPass())
 MODULE_PASS(

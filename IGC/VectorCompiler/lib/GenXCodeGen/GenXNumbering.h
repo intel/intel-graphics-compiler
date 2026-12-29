@@ -1,6 +1,6 @@
 /*========================== begin_copyright_notice ============================
 
-Copyright (C) 2017-2021 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
 SPDX-License-Identifier: MIT
 
@@ -134,6 +134,9 @@ public:
   getPhiIncomingFromNumber(unsigned Number);
   // Debug dump
   void print(raw_ostream &OS) const;
+  void print(raw_ostream &OS, const FunctionGroup *) const override {
+    print(OS);
+  }
   void dump();
 
   void releaseMemory() override;

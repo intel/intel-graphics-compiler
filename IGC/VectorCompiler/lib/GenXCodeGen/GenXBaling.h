@@ -453,6 +453,8 @@ class GenXBaling {
   typedef SmallVector<NeedClone, 8> NeedCloneStack_t;
   NeedCloneStack_t NeedCloneStack;
   SmallVector<CallInst *, 4> TwoAddrSends;
+  // Set by the IR changes made while processing instructions.
+  bool IRChanged = false;
 
 protected:
   BalingKind Kind;
@@ -606,6 +608,9 @@ public:
   void releaseMemory() final { clear(); }
   static void getAnalysisUsage(AnalysisUsage &AU);
   bool runOnFunctionGroup(FunctionGroup &FG) final;
+  void print(raw_ostream &OS, const FunctionGroup *) const final {
+    GenXBaling::print(OS);
+  }
   // processFunctionGroup : process all the Functions in a FunctionGroup
   bool processFunctionGroup(FunctionGroup &FG);
 };

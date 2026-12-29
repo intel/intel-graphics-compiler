@@ -28,6 +28,10 @@ SPDX-License-Identifier: MIT
 
 #include "GenXTargetMachine.h"
 
+#include "FunctionGroup.h"
+#include "GenXBaling.h"
+#include "GenXNumbering.h"
+
 #include <memory>
 
 using namespace llvm;
@@ -95,6 +99,12 @@ void registerPluginPasses(PassBuilder &PB) {
   PB.registerAnalysisRegistrationCallback([=](ModuleAnalysisManager &MAM) {
     MAM.registerPass([&] { return CMABIAnalysisPass(); });
     MAM.registerPass([&] { return GenXBackendConfigPass(); });
+    SmallVector<AnalysisKey *, 8> FGAnalyses;
+#define FUNCTION_GROUP_ANALYSIS(NAME, IMPL, CREATE_PASS)                       \
+  MAM.registerPass([&] { return FunctionGroupWrapperAnalysis<IMPL>(); });      \
+  FGAnalyses.push_back(FunctionGroupWrapperAnalysis<IMPL>::ID());
+#include "GenXPassRegistry.h"
+    MAM.registerPass([&] { return FunctionGroupAnalysisPass(FGAnalyses); });
   });
 
   auto *BC = GetBackendConfig();
@@ -117,6 +127,20 @@ void registerPluginPasses(PassBuilder &PB) {
   PB.registerPipelineParsingCallback(
       [=](StringRef Name, ModulePassManager &PM,
           ArrayRef<PassBuilder::PipelineElement>) {
+        ADD_PASS("require<FunctionGroupAnalysis>",
+                 (RequireAnalysisPass<FunctionGroupAnalysisPass, Module>()))
+        ADD_PASS("invalidate<FunctionGroupAnalysis>",
+                 InvalidateAnalysisPass<FunctionGroupAnalysisPass>())
+        ADD_PASS("print<FunctionGroupAnalysis>",
+                 FunctionGroupAnalysisPrinterPass(errs()))
+#define FUNCTION_GROUP_ANALYSIS(NAME, IMPL, CREATE_PASS)                       \
+  ADD_PASS(NAME, CREATE_PASS)                                                  \
+  ADD_PASS(                                                                    \
+      "require<" NAME ">",                                                     \
+      (RequireAnalysisPass<FunctionGroupWrapperAnalysis<IMPL>, Module>()))     \
+  ADD_PASS("invalidate<" NAME ">",                                             \
+           InvalidateAnalysisPass<FunctionGroupWrapperAnalysis<IMPL>>())       \
+  ADD_PASS("print<" NAME ">", FunctionGroupPrinterPass<IMPL>(errs()))
 #define MODULE_PASS(NAME, CREATE_PASS) ADD_PASS(NAME, CREATE_PASS)
 #include "GenXPassRegistry.h"
 #undef MODULE_PASS
@@ -139,6 +163,8 @@ PassPluginLibraryInfo getNewPMPluginInfo() {
   LLVMInitializeGenXTarget();
   LLVMInitializeGenXTargetInfo();
   LLVMInitializeGenXTargetMC();
+  // FunctionGroup passes query the legacy AnalysisUsage of the GenX passes.
+  LLVMInitializeGenXPasses();
   return {LLVM_PLUGIN_API_VERSION, "NewPMPlugin", "v0.1", registerPluginPasses};
 }
 

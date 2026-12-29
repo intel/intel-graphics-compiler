@@ -109,6 +109,11 @@ void FunctionGroup::dump() const { print(dbgs()); }
 /***********************************************************************
  * FunctionGroupAnalysis implementation
  */
+void FunctionGroupFunctionVH::Handle::deleted() {
+  FG->getParent()->functionDeleted(*cast<Function>(getValPtr()));
+  setValPtr(nullptr);
+}
+
 char FunctionGroupAnalysis::ID = 0;
 INITIALIZE_PASS(FunctionGroupAnalysis, "FunctionGroupAnalysis",
                 "FunctionGroupAnalysis", false, true /*analysis*/)
@@ -126,6 +131,7 @@ void FunctionGroupAnalysis::clear() {
   Groups.clear();
   NonMainGroups.clear();
   M = nullptr;
+  Stale = false;
 }
 
 FunctionGroup *FunctionGroupAnalysis::getGroup(const Function *F,
@@ -529,6 +535,30 @@ void FunctionGroupAnalysis::print(raw_ostream &OS, const Module *) const {
 void FunctionGroupAnalysis::dump() const { print(dbgs(), nullptr); }
 #endif // if !defined(NDEBUG) || defined(LLVM_ENABLE_DUMP)
 
+#if LLVM_VERSION_MAJOR >= 16
+AnalysisKey FunctionGroupAnalysisPass::Key;
+
+FunctionGroupAnalysisPass::Result
+FunctionGroupAnalysisPass::run(Module &M, ModuleAnalysisManager &) {
+  auto FGA = std::make_unique<FunctionGroupAnalysis>();
+  FGA->runOnModule(M);
+  FGA->buildGroups();
+  FGA->allowFunctionDeletion();
+  return Result(std::move(FGA), FGAnalyses);
+}
+
+PreservedAnalyses FunctionGroupLegalizationPass::run(Module &M,
+                                                     ModuleAnalysisManager &) {
+  FunctionGroupAnalysis FGA;
+  FGA.runOnModule(M);
+  if (!FGA.legalizeGroups())
+    return PreservedAnalyses::all();
+  PreservedAnalyses PA;
+  PA.abandon<FunctionGroupAnalysisPass>();
+  return PA;
+}
+#endif // LLVM_VERSION_MAJOR >= 16
+
 //===----------------------------------------------------------------------===//
 //  DominatorTreeGroupWrapperPass Implementation
 //===----------------------------------------------------------------------===//
@@ -565,9 +595,12 @@ void DominatorTreeGroupWrapperPass::verifyAnalysis() const {
 }
 
 void DominatorTreeGroupWrapperPass::print(raw_ostream &OS,
-                                          const FunctionGroup *) const {
-  for (auto i = DTs.begin(), e = DTs.end(); i != e; ++i)
-    i->second->print(OS);
+                                          const FunctionGroup *FG) const {
+  IGC_ASSERT(FG);
+  for (Function *F : *FG) {
+    OS << "Function: " << F->getName() << "\n";
+    DTs.at(F)->print(OS);
+  }
 }
 
 //===----------------------------------------------------------------------===//
@@ -608,7 +641,10 @@ void LoopInfoGroupWrapperPass::verifyAnalysis() const {
 }
 
 void LoopInfoGroupWrapperPass::print(raw_ostream &OS,
-                                     const FunctionGroup *) const {
-  for (auto i = LIs.begin(), e = LIs.end(); i != e; ++i)
-    i->second->print(OS);
+                                     const FunctionGroup *FG) const {
+  IGC_ASSERT(FG);
+  for (Function *F : *FG) {
+    OS << "Function: " << F->getName() << "\n";
+    LIs.at(F)->print(OS);
+  }
 }

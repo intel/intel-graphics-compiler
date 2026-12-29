@@ -1,6 +1,6 @@
 /*========================== begin_copyright_notice ============================
 
-Copyright (C) 2017-2024 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
 SPDX-License-Identifier: MIT
 
@@ -30,10 +30,16 @@ SPDX-License-Identifier: MIT
 #include "vc/Utils/GenX/KernelInfo.h"
 
 #include <llvm/ADT/SetVector.h>
+#include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/SmallVector.h>
+#include <llvm/Config/abi-breaking.h>
+#include <llvm/Config/llvm-config.h>
 #include <llvm/IR/Module.h>
+#include <llvm/IR/PassManager.h>
 #include <llvm/IR/ValueHandle.h>
 #include <llvm/Pass.h>
+#include <llvm/Support/ErrorHandling.h>
+#include <llvm/Support/TypeName.h>
 
 #include "Probe/Assertion.h"
 
@@ -46,6 +52,7 @@ SPDX-License-Identifier: MIT
 
 namespace llvm {
 
+class FunctionGroup;
 class FunctionGroupAnalysis;
 class LLVMContext;
 class PMStack;
@@ -66,14 +73,63 @@ inline bool isHead(const Function &F) {
 } // namespace genx
 
 //----------------------------------------------------------------------
+// FunctionGroupFunctionVH : handle to a Function of a FunctionGroup. Deleting
+// the Function is an error, unless the FunctionGroupAnalysis allows it, which
+// then becomes stale.
+class FunctionGroupFunctionVH {
+  class Handle final : public CallbackVH {
+    FunctionGroup *FG;
+    void deleted() override;
+
+  public:
+    Handle(Function *F, FunctionGroup *FG) : CallbackVH(F), FG(FG) {}
+    using CallbackVH::setValPtr;
+    Function *get() const { return cast_or_null<Function>(getValPtr()); }
+  };
+  Handle H;
+
+  Function *get() const {
+    Function *F = H.get();
+    IGC_ASSERT_MESSAGE(F, "Function of a stale FunctionGroup");
+    return F;
+  }
+
+public:
+  FunctionGroupFunctionVH(Function *F, FunctionGroup *FG) : H(F, FG) {}
+  FunctionGroupFunctionVH(const FunctionGroupFunctionVH &) = default;
+  FunctionGroupFunctionVH(FunctionGroupFunctionVH &&) = default;
+  FunctionGroupFunctionVH &operator=(const FunctionGroupFunctionVH &) = default;
+  FunctionGroupFunctionVH &operator=(FunctionGroupFunctionVH &&) = default;
+  FunctionGroupFunctionVH &operator=(Function *F) {
+    H.setValPtr(F);
+    return *this;
+  }
+  operator Function *() const { return get(); }
+  Function *operator->() const { return get(); }
+  Function &operator*() const { return *get(); }
+};
+
+template <> struct simplify_type<FunctionGroupFunctionVH> {
+  using SimpleType = Function *;
+  static SimpleType getSimplifiedValue(const FunctionGroupFunctionVH &VH) {
+    return VH;
+  }
+};
+template <> struct simplify_type<const FunctionGroupFunctionVH> {
+  using SimpleType = Function *;
+  static SimpleType getSimplifiedValue(const FunctionGroupFunctionVH &VH) {
+    return VH;
+  }
+};
+
+//----------------------------------------------------------------------
 // FunctionGroup : a group of Functions
 //
 class FunctionGroup {
   FunctionGroupAnalysis *FGA = nullptr;
   // Vector of Functions in the FunctionGroup. Element 0 is the head.
-  // Elements are asserting value handles, so we spot when a Function
-  // in the group gets destroyed too early.
-  SmallVector<AssertingVH<Function>, 8> Functions;
+  // The handles spot when a Function in the group gets destroyed too early.
+  SmallVector<FunctionGroupFunctionVH, 8> Functions;
   // FunctionGroup can call the head function of another FunctionGroups with
   // SUBGROUP type.
   SetVector<const FunctionGroup *> Subgroups;
@@ -83,17 +139,20 @@ public:
   FunctionGroupAnalysis *getParent() const { return FGA; }
   // push_back : push a Function into the group. The first time this is done,
   // the Function is the head Function.
-  void push_back(Function *F) { Functions.push_back(AssertingVH<Function>(F)); }
+  void push_back(Function *F) {
+    Functions.push_back(FunctionGroupFunctionVH(F, this));
+  }
   // iterator and forwarders. The iterator iterates over the Functions in the
   // group, starting with the head Function.
-  AssertingVH<Function> &at(unsigned i) { return Functions[i]; }
-  typedef SmallVectorImpl<AssertingVH<Function>>::iterator iterator;
-  typedef SmallVectorImpl<AssertingVH<Function>>::const_iterator const_iterator;
+  FunctionGroupFunctionVH &at(unsigned i) { return Functions[i]; }
+  typedef SmallVectorImpl<FunctionGroupFunctionVH>::iterator iterator;
+  typedef SmallVectorImpl<FunctionGroupFunctionVH>::const_iterator
+      const_iterator;
   iterator begin() { return Functions.begin(); }
   iterator end() { return Functions.end(); }
   const_iterator begin() const { return Functions.begin(); }
   const_iterator end() const { return Functions.end(); }
-  typedef SmallVectorImpl<AssertingVH<Function>>::reverse_iterator
+  typedef SmallVectorImpl<FunctionGroupFunctionVH>::reverse_iterator
       reverse_iterator;
   reverse_iterator rbegin() { return Functions.rbegin(); }
   reverse_iterator rend() { return Functions.rend(); }
@@ -178,6 +237,10 @@ private:
   };
 
   FGMap GroupMap;
+  // Set when the analysis is only cached, so deleting a grouped Function makes
+  // it stale instead of being an error.
+  bool AllowFunctionDeletion = false;
+  bool Stale = false;
 
 public:
   static char ID;
@@ -185,6 +248,18 @@ public:
   ~FunctionGroupAnalysis() { clear(); }
   FunctionGroupAnalysis(const FunctionGroupAnalysis &) = delete;
   FunctionGroupAnalysis &operator=(const FunctionGroupAnalysis &) = delete;
+
+  void allowFunctionDeletion() { AllowFunctionDeletion = true; }
+  bool isStale() const { return Stale; }
+  void functionDeleted(const Function &F) {
+    // Matches the AssertingVH that the FunctionGroups used to keep.
+#if LLVM_ENABLE_ABI_BREAKING_CHECKS
+    if (!AllowFunctionDeletion)
+      report_fatal_error("Function " + F.getName() +
+                         " of a FunctionGroup was deleted");
+#endif
+    Stale = true;
+  }
 
   StringRef getPassName() const override { return "function group analysis"; }
   // runOnModule : does almost nothing
@@ -384,13 +459,54 @@ public:
   }
 };
 
+#if LLVM_VERSION_MAJOR >= 16
+template <typename FGPassImpl> class FunctionGroupWrapperAnalysis;
+
+// Operations on a FunctionGroup analysis that another one depends on.
+struct FGAnalysisDepOps {
+  bool (*Invalidate)(Module &, const PreservedAnalyses &,
+                     ModuleAnalysisManager::Invalidator &);
+  AnalysisKey *Key;
+  // Legacy pass ID, to check it against a legacy AnalysisUsage.
+  const void *LegacyID;
+};
+using FGAnalysisDeps = SmallSetVector<const FGAnalysisDepOps *, 4>;
+
+// Maps a module-level legacy analysis used by FunctionGroup passes to its
+// new pass manager counterpart. Specialized for the ported analyses.
+template <typename LegacyAnalysis> struct NewPMModuleAnalysis {
+  static LegacyAnalysis &get(ModuleAnalysisManager &, Module &) {
+    report_fatal_error(Twine("VC: ") + getTypeName<LegacyAnalysis>() +
+                       " is not available in the new pass manager");
+  }
+  static LegacyAnalysis *getIfAvailable(ModuleAnalysisManager &, Module &) {
+    return nullptr;
+  }
+};
+#endif
+
 struct FGAnalysisGetter {
   ModulePass *Parent = nullptr;
   FunctionGroup *AnalyzedFG = nullptr;
+#if LLVM_VERSION_MAJOR >= 16
+  // Set instead of Parent when the pass runs under the new pass manager.
+  ModuleAnalysisManager *MAM = nullptr;
+  // FunctionGroup analyses used by the pass, whose invalidation invalidates it.
+  FGAnalysisDeps *Deps = nullptr;
+#endif
   template <typename AnalysisPass>
   typename std::enable_if_t<std::is_base_of_v<FGAnalysisGetter, AnalysisPass>,
                             AnalysisPass &>
   getAnalysis() const {
+#if LLVM_VERSION_MAJOR >= 16
+    if (MAM) {
+      using AnalysisT = FunctionGroupWrapperAnalysis<AnalysisPass>;
+      AnalysisT::checkRegistered(*MAM, *AnalyzedFG->getModule());
+      auto &Res = MAM->template getResult<AnalysisT>(*AnalyzedFG->getModule());
+      AnalysisT::addDependency(Deps, Res);
+      return Res.get(AnalyzedFG);
+    }
+#endif
     return Parent->getAnalysis<FunctionGroupWrapperPass<AnalysisPass>>()
         .getFGPassImpl(AnalyzedFG);
   }
@@ -398,6 +514,11 @@ struct FGAnalysisGetter {
   typename std::enable_if_t<!std::is_base_of_v<FGAnalysisGetter, AnalysisPass>,
                             AnalysisPass &>
   getAnalysis() const {
+#if LLVM_VERSION_MAJOR >= 16
+    if (MAM)
+      return NewPMModuleAnalysis<AnalysisPass>::get(*MAM,
+                                                    *AnalyzedFG->getModule());
+#endif
     return Parent->getAnalysis<AnalysisPass>();
   }
 
@@ -405,6 +526,19 @@ struct FGAnalysisGetter {
   typename std::enable_if_t<std::is_base_of_v<FGAnalysisGetter, AnalysisPass>,
                             AnalysisPass *>
   getAnalysisIfAvailable() const {
+#if LLVM_VERSION_MAJOR >= 16
+    if (MAM) {
+      using AnalysisT = FunctionGroupWrapperAnalysis<AnalysisPass>;
+      if (!AnalysisT::isRegistered(*MAM, *AnalyzedFG->getModule()))
+        return nullptr;
+      auto *Res =
+          MAM->template getCachedResult<AnalysisT>(*AnalyzedFG->getModule());
+      auto *Impl = Res ? Res->getIfAvailable(AnalyzedFG) : nullptr;
+      if (Impl)
+        AnalysisT::addDependency(Deps, *Res);
+      return Impl;
+    }
+#endif
     using WrapperT = FunctionGroupWrapperPass<AnalysisPass>;
     WrapperT *WrapperPtr = Parent->getAnalysisIfAvailable<WrapperT>();
     if (WrapperPtr)
@@ -415,6 +549,11 @@ struct FGAnalysisGetter {
   typename std::enable_if_t<!std::is_base_of_v<FGAnalysisGetter, AnalysisPass>,
                             AnalysisPass *>
   getAnalysisIfAvailable() const {
+#if LLVM_VERSION_MAJOR >= 16
+    if (MAM)
+      return NewPMModuleAnalysis<AnalysisPass>::getIfAvailable(
+          *MAM, *AnalyzedFG->getModule());
+#endif
     return Parent->getAnalysisIfAvailable<AnalysisPass>();
   }
 };
@@ -502,6 +641,300 @@ public:
 using LoopInfoGroupWrapperPassWrapper =
     FunctionGroupWrapperPass<LoopInfoGroupWrapperPass>;
 void initializeLoopInfoGroupWrapperPassWrapperPass(PassRegistry &);
+
+#if LLVM_VERSION_MAJOR >= 16
+//----------------------------------------------------------------------
+// New pass manager support
+//
+// FunctionGroupAnalysisPass : the FunctionGroups of a module. The groups are
+// built from the call graph, so FunctionGroupLegalizationPass must run first.
+class FunctionGroupAnalysisPass
+    : public AnalysisInfoMixin<FunctionGroupAnalysisPass> {
+  // The FunctionGroupWrapperAnalysis keys registered with the same analysis
+  // manager as this analysis.
+  SmallVector<AnalysisKey *, 8> FGAnalyses;
+
+public:
+  explicit FunctionGroupAnalysisPass(
+      SmallVector<AnalysisKey *, 8> FGAnalyses = {})
+      : FGAnalyses(std::move(FGAnalyses)) {}
+
+  class Result {
+    std::unique_ptr<FunctionGroupAnalysis> FGA;
+    SmallVector<AnalysisKey *, 8> FGAnalyses;
+
+  public:
+    Result(std::unique_ptr<FunctionGroupAnalysis> FGA,
+           SmallVector<AnalysisKey *, 8> FGAnalyses)
+        : FGA(std::move(FGA)), FGAnalyses(std::move(FGAnalyses)) {}
+    FunctionGroupAnalysis &getFGA() { return *FGA; }
+    ArrayRef<AnalysisKey *> getFGAnalyses() const { return FGAnalyses; }
+    bool hasFGAnalysis(AnalysisKey *Key) const {
+      return is_contained(FGAnalyses, Key);
+    }
+    // Function passes can change the call graph too, e.g. make an indirect
+    // call direct, so the groups are only kept if explicitly preserved.
+    bool invalidate(Module &, const PreservedAnalyses &PA,
+                    ModuleAnalysisManager::Invalidator &) {
+      auto PAC = PA.getChecker<FunctionGroupAnalysisPass>();
+      return FGA->isStale() ||
+             !(PAC.preserved() || PAC.preservedSet<AllAnalysesOn<Module>>());
+    }
+  };
+  Result run(Module &M, ModuleAnalysisManager &);
+  static AnalysisKey Key;
+};
+
+template <> struct NewPMModuleAnalysis<FunctionGroupAnalysis> {
+  static FunctionGroupAnalysis &get(ModuleAnalysisManager &MAM, Module &M) {
+    return MAM.getResult<FunctionGroupAnalysisPass>(M).getFGA();
+  }
+  static FunctionGroupAnalysis *getIfAvailable(ModuleAnalysisManager &MAM,
+                                               Module &M) {
+    auto *Res = MAM.getCachedResult<FunctionGroupAnalysisPass>(M);
+    return Res ? &Res->getFGA() : nullptr;
+  }
+};
+
+// FunctionGroupLegalizationPass : clones the functions that are called from
+// several function groups, so that each function belongs to one group.
+struct FunctionGroupLegalizationPass
+    : public PassInfoMixin<FunctionGroupLegalizationPass> {
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &);
+  static bool isRequired() { return true; }
+};
+
+struct FunctionGroupAnalysisPrinterPass
+    : public PassInfoMixin<FunctionGroupAnalysisPrinterPass> {
+  raw_ostream &OS;
+  explicit FunctionGroupAnalysisPrinterPass(raw_ostream &OS) : OS(OS) {}
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &MAM) {
+    MAM.getResult<FunctionGroupAnalysisPass>(M).getFGA().print(OS, &M);
+    return PreservedAnalyses::all();
+  }
+  static bool isRequired() { return true; }
+};
+
+// FunctionGroupWrapperAnalysis : a module analysis holding one FGPassImpl per
+// FunctionGroup, the new pass manager counterpart of FunctionGroupWrapperPass.
+// An FGPassImpl that changes the IR (does not preserve all) is not computed
+// lazily: FunctionGroupRunPass must run it before it is used.
+template <typename FGPassImpl>
+class FunctionGroupWrapperAnalysis
+    : public AnalysisInfoMixin<FunctionGroupWrapperAnalysis<FGPassImpl>> {
+public:
+  inline static AnalysisKey Key;
+
+  using ImplMap =
+      std::map<FunctionGroup *, FGPassImpl, FunctionGroupWrapperMapComparator>;
+  using CreateFn = std::function<FGPassImpl &(FunctionGroup *, ImplMap &)>;
+
+  class Result {
+    ImplMap Impls;
+    // On the heap, as the Impls keep a pointer to it and Result is moved.
+    std::unique_ptr<FGAnalysisDeps> Deps = std::make_unique<FGAnalysisDeps>();
+    bool Computed = false;
+
+    void clear() {
+      for (auto &[FG, Impl] : Impls)
+        Impl.releaseMemory();
+      Impls.clear();
+    }
+
+  public:
+    Result() = default;
+    Result(Result &&) = default;
+    Result &operator=(Result &&) = default;
+    ~Result() { clear(); }
+
+    // Runs FGPassImpl on every FunctionGroup. Returns true if the IR changed.
+    bool compute(Module &M, ModuleAnalysisManager &MAM,
+                 const CreateFn &Create) {
+      clear();
+      Deps->clear();
+      Computed = true;
+      bool Changed = false;
+      auto &FGA = MAM.getResult<FunctionGroupAnalysisPass>(M).getFGA();
+      for (auto *FG : FGA.AllGroups()) {
+        FGPassImpl &Impl = Create(FG, Impls);
+        Impl.MAM = &MAM;
+        Impl.Deps = Deps.get();
+        Impl.AnalyzedFG = FG;
+        Changed |= Impl.runOnFunctionGroup(*FG);
+        // The analysis manager may move, and later queries must not add deps.
+        Impl.MAM = nullptr;
+        Impl.Deps = nullptr;
+      }
+      return Changed;
+    }
+    FGPassImpl *getIfAvailable(FunctionGroup *FG) {
+      auto It = Impls.find(FG);
+      return It == Impls.end() ? nullptr : &It->second;
+    }
+    const FGAnalysisDeps &deps() const { return *Deps; }
+    FGPassImpl &get(FunctionGroup *FG) {
+      checkComputed();
+      auto *Impl = getIfAvailable(FG);
+      IGC_ASSERT_MESSAGE(Impl, "No result for this FunctionGroup");
+      return *Impl;
+    }
+    void print(raw_ostream &OS) const {
+      checkComputed();
+      for (auto &[FG, Impl] : Impls) {
+        OS << "Dump of <" << FGPassImpl::getPassName()
+           << "> for FunctionGroup: " << FG->getName() << " --start\n";
+        Impl.getAsFGPassImplInterface().print(OS, FG);
+        OS << "Dump of <" << FGPassImpl::getPassName()
+           << "> for FunctionGroup: " << FG->getName() << " --end\n\n";
+      }
+    }
+    void checkComputed() const {
+      if (!Computed)
+        report_fatal_error(Twine(FGPassImpl::getPassName()) +
+                               " must run as a pass before it is used",
+                           /*gen_crash_diag=*/false);
+    }
+    bool invalidate(Module &M, const PreservedAnalyses &PA,
+                    ModuleAnalysisManager::Invalidator &Inv) {
+      auto PAC = PA.getChecker<FunctionGroupWrapperAnalysis>();
+      if (!(PAC.preserved() ||
+            PAC.template preservedSet<AllAnalysesOn<Module>>()))
+        return true;
+      // An empty result depends on nothing.
+      if (!Computed)
+        return false;
+      return Inv.invalidate<FunctionGroupAnalysisPass>(M, PA) ||
+             any_of(*Deps, [&](const FGAnalysisDepOps *Dep) {
+               return Dep->Invalidate(M, PA, Inv);
+             });
+    }
+  };
+
+  static bool isRegistered(ModuleAnalysisManager &MAM, Module &M) {
+    return MAM.getResult<FunctionGroupAnalysisPass>(M).hasFGAnalysis(
+        FunctionGroupWrapperAnalysis::ID());
+  }
+  static void checkRegistered(ModuleAnalysisManager &MAM, Module &M) {
+    if (!isRegistered(MAM, M))
+      report_fatal_error(Twine("VC: ") + FGPassImpl::getPassName() +
+                         " is not available in the new pass manager");
+  }
+  // Records Res and, transitively, its dependencies, so that a pass keeping Res
+  // keeps everything it relies on.
+  static void addDependency(FGAnalysisDeps *Deps, const Result &Res) {
+    if (!Deps)
+      return;
+    Deps->insert(&DepOps);
+    Deps->insert(Res.deps().begin(), Res.deps().end());
+  }
+
+  static bool invalidateDependent(Module &M, const PreservedAnalyses &PA,
+                                  ModuleAnalysisManager::Invalidator &Inv) {
+    return Inv.invalidate<FunctionGroupWrapperAnalysis>(M, PA);
+  }
+  inline static const FGAnalysisDepOps DepOps = {&invalidateDependent, &Key,
+                                                 &IDMixin<FGPassImpl>::ID};
+
+  static bool preservesAll() {
+    AnalysisUsage AU;
+    FGPassImpl::getAnalysisUsage(AU);
+    return AU.getPreservesAll();
+  }
+  // Whether the legacy pass preserves the legacy analysis with LegacyID.
+  // setPreservesCFG() lists only the registered CFG-only passes, so the
+  // legacy GenX passes must be registered (LLVMInitializeGenXPasses).
+  static bool preserves(const void *LegacyID) {
+    AnalysisUsage AU;
+    FGPassImpl::getAnalysisUsage(AU);
+    return AU.getPreservesAll() || is_contained(AU.getPreservedSet(), LegacyID);
+  }
+  static FGPassImpl &createDefault(FunctionGroup *FG, ImplMap &Impls) {
+    auto [It, Inserted] = Impls.try_emplace(FG);
+    IGC_ASSERT_MESSAGE(Inserted, "PassImpl not created");
+    (void)Inserted;
+    return It->second;
+  }
+
+  Result run(Module &M, ModuleAnalysisManager &MAM) {
+    Result Res;
+    if (preservesAll())
+      Res.compute(M, MAM, createDefault);
+    return Res;
+  }
+};
+
+// FunctionGroupRunPass : runs FGPassImpl on every FunctionGroup as a pass
+// and keeps the result for the passes that use it as an analysis.
+template <typename FGPassImpl>
+class FunctionGroupRunPass
+    : public PassInfoMixin<FunctionGroupRunPass<FGPassImpl>> {
+  using AnalysisT = FunctionGroupWrapperAnalysis<FGPassImpl>;
+  typename AnalysisT::CreateFn Create;
+  bool DefaultCreate;
+
+public:
+  FunctionGroupRunPass()
+      : Create(AnalysisT::createDefault), DefaultCreate(true) {}
+  explicit FunctionGroupRunPass(typename AnalysisT::CreateFn Create)
+      : Create(std::move(Create)), DefaultCreate(false) {}
+
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &MAM) {
+    // Rerunning an analysis that does not change the IR gives the same result.
+    if (DefaultCreate && AnalysisT::preservesAll()) {
+      MAM.getResult<AnalysisT>(M);
+      return PreservedAnalyses::all();
+    }
+    auto &Res = MAM.getResult<AnalysisT>(M);
+    bool Changed = Res.compute(M, MAM, Create);
+    // Other FunctionGroup analyses may point into the replaced results, so
+    // only this one and the ones it used are kept, even if nothing changed.
+    SmallPtrSet<AnalysisKey *, 8> Kept = {AnalysisT::ID()};
+    for (const FGAnalysisDepOps *Dep : Res.deps())
+      if (!Changed || AnalysisT::preserves(Dep->LegacyID))
+        Kept.insert(Dep->Key);
+    if (!Changed) {
+      auto PA = PreservedAnalyses::all();
+      for (AnalysisKey *FGAnalysis :
+           MAM.getResult<FunctionGroupAnalysisPass>(M).getFGAnalyses())
+        if (!Kept.contains(FGAnalysis))
+          PA.abandon(FGAnalysis);
+      return PA;
+    }
+    PreservedAnalyses PA;
+    PA.preserve<FunctionGroupAnalysisPass>();
+    for (AnalysisKey *FGAnalysis : Kept)
+      PA.preserve(FGAnalysis);
+    return PA;
+  }
+  static bool isRequired() { return true; }
+};
+
+// Creates a FunctionGroupRunPass that constructs FGPassImpl from Args.
+template <typename FGPassImpl, typename... ArgsT>
+FunctionGroupRunPass<FGPassImpl> createFunctionGroupRunPass(ArgsT... Args) {
+  return FunctionGroupRunPass<FGPassImpl>(
+      [Args...](FunctionGroup *FG,
+                typename FunctionGroupWrapperAnalysis<FGPassImpl>::ImplMap
+                    &Impls) -> FGPassImpl & {
+        auto [It, Inserted] = Impls.try_emplace(FG, Args...);
+        IGC_ASSERT_MESSAGE(Inserted, "PassImpl not created");
+        (void)Inserted;
+        return It->second;
+      });
+}
+
+template <typename FGPassImpl>
+struct FunctionGroupPrinterPass
+    : public PassInfoMixin<FunctionGroupPrinterPass<FGPassImpl>> {
+  raw_ostream &OS;
+  explicit FunctionGroupPrinterPass(raw_ostream &OS) : OS(OS) {}
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &MAM) {
+    MAM.getResult<FunctionGroupWrapperAnalysis<FGPassImpl>>(M).print(OS);
+    return PreservedAnalyses::all();
+  }
+  static bool isRequired() { return true; }
+};
+#endif // LLVM_VERSION_MAJOR >= 16
 } // end namespace llvm
 
 #endif // LIB_GENXCODEGEN_FUNCTIONGROUP_H

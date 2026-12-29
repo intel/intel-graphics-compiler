@@ -176,6 +176,7 @@ bool GenXBaling::processFunction(Function &F, const DominatorTree &DTRef) {
   LLVM_DEBUG(llvm::dbgs() << "Baling function analysis for " << F.getName()
                           << "\n");
   DT = &DTRef;
+  IRChanged = false;
 
   bool Changed = preBalingCleanAndOptimize(F);
 
@@ -195,7 +196,7 @@ bool GenXBaling::processFunction(Function &F, const DominatorTree &DTRef) {
   }
   if (PrintBaling)
     GenXBaling::print(outs());
-  return Changed;
+  return Changed || IRChanged;
 }
 
 /***********************************************************************
@@ -1575,6 +1576,7 @@ void GenXBaling::processMainInst(Instruction *Inst, int IntrinID) {
                          "expecting a constant when simplifying a modifier");
       Inst->replaceAllUsesWith(Simplified);
       Inst->eraseFromParent();
+      IRChanged = true;
       return;
     }
   }
@@ -1627,6 +1629,7 @@ bool GenXBaling::processSelectToPredicate(SelectInst *SI) {
     if (Liveness)
       Liveness->replaceValue(SI, WrRegion);
     SI->eraseFromParent();
+    IRChanged = true;
     processWrRegion(WrRegion);
     return true;
   }
@@ -1771,6 +1774,7 @@ void GenXBaling::processTwoAddrSend(CallInst *CI) {
       return;
   // We can bale, but we need to unlegalize back to a single rdregion and
   // single wrregion.
+  IRChanged = true;
   auto NewRd =
       RdSeq.RdR.createRdRegion(RdSeq.Input, RdSeq.StartWr->getName(),
                                RdSeq.StartWr, RdSeq.StartWr->getDebugLoc());
@@ -2282,14 +2286,18 @@ static void normalizeGStore(StoreInst &SI) {
 }
 
 // Normalize ill-formed g_stores.
-static void normalizeGStores(Function &F) {
+static bool normalizeGStores(Function &F) {
+  bool Changed = false;
   for (auto &I : instructions(F)) {
     if (!isGlobalStore(&I))
       continue;
     auto *SI = cast<StoreInst>(&I);
-    if (!isGlobalStoreLegal(SI))
+    if (!isGlobalStoreLegal(SI)) {
       normalizeGStore(*SI);
+      Changed = true;
+    }
   }
+  return Changed;
 }
 
 // If operand of gstore is phi and all its incoming values
@@ -2329,7 +2337,7 @@ static void propagatePhiGStore(StoreInst &SI) {
 }
 
 // If g_store value comes from phi node, try to hoist it.
-static void propagatePhiGStores(Function &F) {
+static bool propagatePhiGStores(Function &F) {
   SmallVector<StoreInst *, 8> Worklist;
   for (auto &I : instructions(F)) {
     auto *SI = dyn_cast<StoreInst>(&I);
@@ -2340,6 +2348,7 @@ static void propagatePhiGStores(Function &F) {
   }
   for (auto *SI : Worklist)
     propagatePhiGStore(*SI);
+  return !Worklist.empty();
 }
 
 // Cleanup and optimization before do baling on a function.
@@ -2415,7 +2424,7 @@ bool GenXBaling::preBalingCleanAndOptimize(Function &F) {
     }
   }
 
-  propagatePhiGStores(F);
+  Changed |= propagatePhiGStores(F);
 
   // fold bitcast into store/load if any. This allows to bale a g_store
   // instruction crossing a bitcast.
@@ -2477,6 +2486,7 @@ bool GenXBaling::preBalingCleanAndOptimize(Function &F) {
         if (Liveness)
           Liveness->eraseLiveRange(Inst);
         Inst->eraseFromParent();
+        Changed = true;
       }
     }
   }
@@ -2532,7 +2542,7 @@ bool GenXBaling::preBalingCleanAndOptimize(Function &F) {
     }
   }
 
-  normalizeGStores(F);
+  Changed |= normalizeGStores(F);
 
   // Remove Phi node with single incoming value
   for (auto &BB : F) {
