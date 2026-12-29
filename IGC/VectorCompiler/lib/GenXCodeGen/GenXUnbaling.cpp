@@ -1,6 +1,6 @@
 /*========================== begin_copyright_notice ============================
 
-Copyright (C) 2017-2023 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
 SPDX-License-Identifier: MIT
 
@@ -292,7 +292,7 @@ namespace {
 class GenXUnbaling : public FGPassImplInterface, public IDMixin<GenXUnbaling> {
   enum { UNKNOWN, BEFORE, AFTER, NOTREACHES, REACHES };
 
-  const GenXBackendConfig *BackendConfig = nullptr;
+  const GenXBackendConfigResult *BackendConfig = nullptr;
   GenXBaling *Baling = nullptr;
   GenXLiveness *Liveness = nullptr;
   GenXNumbering *Numbering = nullptr;

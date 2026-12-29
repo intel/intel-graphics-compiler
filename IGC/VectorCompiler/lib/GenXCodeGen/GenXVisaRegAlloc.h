@@ -185,7 +185,7 @@ private:
   GenXNumbering *Numbering = nullptr;
   FunctionGroupAnalysis *FGA = nullptr;
   const GenXSubtarget *ST = nullptr;
-  const GenXBackendConfig *BackendConfig = nullptr;
+  const GenXBackendConfigResult *BackendConfig = nullptr;
   const DataLayout *DL = nullptr;
 
   // pushReg callback that will be called once new register is created

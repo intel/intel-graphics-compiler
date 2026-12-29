@@ -1,6 +1,6 @@
 /*========================== begin_copyright_notice ============================
 
-Copyright (C) 2017-2021 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
 SPDX-License-Identifier: MIT
 
@@ -21,6 +21,7 @@ SPDX-License-Identifier: MIT
 /// we erase the LiveRange here.
 ///
 //===----------------------------------------------------------------------===//
+#include "GenXLiveRanges.h"
 #include "FunctionGroup.h"
 #include "GenX.h"
 #include "GenXBaling.h"
@@ -44,24 +45,6 @@ using namespace llvm;
 using namespace genx;
 
 namespace {
-
-class GenXLiveRanges : public FGPassImplInterface,
-                       public IDMixin<GenXLiveRanges> {
-  FunctionGroup *FG = nullptr;
-  GenXBaling *Baling = nullptr;
-  GenXLiveness *Liveness = nullptr;
-
-public:
-  explicit GenXLiveRanges() {}
-  static StringRef getPassName() { return "GenX live ranges analysis"; }
-  static void getAnalysisUsage(AnalysisUsage &AU);
-  bool runOnFunctionGroup(FunctionGroup &FG) override;
-
-private:
-  void buildLiveRanges();
-
-  bool isPredefinedVariable(Value *) const;
-};
 
 /***********************************************************************
  * Local function for testing one assertion statement.
@@ -98,10 +81,6 @@ bool testDuplicates(/*const*/ llvm::GenXLiveness &Liveness) {
 
 } // end anonymous namespace
 
-namespace llvm {
-void initializeGenXLiveRangesWrapperPass(PassRegistry &);
-using GenXLiveRangesWrapper = FunctionGroupWrapperPass<GenXLiveRanges>;
-} // namespace llvm
 INITIALIZE_PASS_BEGIN(GenXLiveRangesWrapper, "GenXLiveRangesWrapper",
                       "GenXLiveRangesWrapper", false, false)
 INITIALIZE_PASS_DEPENDENCY(GenXGroupBalingWrapper)

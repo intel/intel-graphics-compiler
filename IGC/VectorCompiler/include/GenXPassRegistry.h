@@ -25,6 +25,12 @@ FUNCTION_GROUP_ANALYSIS(
                                                 &GetGTM()->getGenXSubtarget()))
 FUNCTION_GROUP_ANALYSIS("GenXNumbering", GenXNumbering,
                         FunctionGroupRunPass<GenXNumbering>())
+FUNCTION_GROUP_ANALYSIS("GenXGroupLiveElements", GenXGroupLiveElements,
+                        FunctionGroupRunPass<GenXGroupLiveElements>())
+FUNCTION_GROUP_ANALYSIS("GenXLiveness", GenXLiveness,
+                        FunctionGroupRunPass<GenXLiveness>())
+FUNCTION_GROUP_ANALYSIS("GenXLiveRanges", GenXLiveRanges,
+                        FunctionGroupRunPass<GenXLiveRanges>())
 
 #undef FUNCTION_GROUP_ANALYSIS
 

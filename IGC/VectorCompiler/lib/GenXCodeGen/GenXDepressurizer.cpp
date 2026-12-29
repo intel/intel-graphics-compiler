@@ -1,6 +1,6 @@
 /*========================== begin_copyright_notice ============================
 
-Copyright (C) 2017-2025 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
 SPDX-License-Identifier: MIT
 
@@ -341,7 +341,7 @@ class GenXDepressurizer : public FGPassImplInterface,
   unsigned FlagGRFTolerance = 0;
   bool Modified = false;
   GenXGroupBaling *Baling = nullptr;
-  const GenXBackendConfig *BC = nullptr;
+  const GenXBackendConfigResult *BC = nullptr;
   DominatorTree *DT = nullptr;
   LoopInfoBase<BasicBlock, Loop> *LI = nullptr;
   PseudoCFG *PCFG = nullptr;

@@ -30,6 +30,9 @@ SPDX-License-Identifier: MIT
 
 #include "FunctionGroup.h"
 #include "GenXBaling.h"
+#include "GenXLiveElements.h"
+#include "GenXLiveRanges.h"
+#include "GenXLiveness.h"
 #include "GenXNumbering.h"
 
 #include <memory>
@@ -99,10 +102,11 @@ void registerPluginPasses(PassBuilder &PB) {
   PB.registerAnalysisRegistrationCallback([=](ModuleAnalysisManager &MAM) {
     MAM.registerPass([&] { return CMABIAnalysisPass(); });
     MAM.registerPass([&] { return GenXBackendConfigPass(); });
-    SmallVector<AnalysisKey *, 8> FGAnalyses;
+    MAM.registerPass([&] { return FGTargetMachineAnalysis(GetTM); });
+    SmallVector<const FGAnalysisDepOps *, 8> FGAnalyses;
 #define FUNCTION_GROUP_ANALYSIS(NAME, IMPL, CREATE_PASS)                       \
   MAM.registerPass([&] { return FunctionGroupWrapperAnalysis<IMPL>(); });      \
-  FGAnalyses.push_back(FunctionGroupWrapperAnalysis<IMPL>::ID());
+  FGAnalyses.push_back(&FunctionGroupWrapperAnalysis<IMPL>::DepOps);
 #include "GenXPassRegistry.h"
     MAM.registerPass([&] { return FunctionGroupAnalysisPass(FGAnalyses); });
   });

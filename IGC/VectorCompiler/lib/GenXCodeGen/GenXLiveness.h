@@ -1,6 +1,6 @@
 /*========================== begin_copyright_notice ============================
 
-Copyright (C) 2017-2023 Intel Corporation
+Copyright (C) 2017-2026 Intel Corporation
 
 SPDX-License-Identifier: MIT
 
@@ -184,6 +184,7 @@ class CallInst;
 class Function;
 class FunctionPass;
 class GenXBaling;
+class GenXGroupBaling;
 class GenXLiveness;
 class GenXNumbering;
 class GenXSubtarget;
@@ -477,9 +478,10 @@ class GenXLiveness : public FGPassImplInterface, public IDMixin<GenXLiveness> {
   using LiveRangeMap_t = std::map<genx::SimpleValue, genx::LiveRange *>;
   LiveRangeMap_t LiveRangeMap;
   std::unique_ptr<genx::CallGraph> CG;
-  GenXBaling *Baling = nullptr;
-  GenXNumbering *Numbering = nullptr;
-  GenXLiveElements *LiveElements = nullptr;
+  // Installed by GenXLiveRanges; null once the pass manager drops them.
+  FGImplRef<GenXGroupBaling> Baling;
+  FGImplRef<GenXNumbering> Numbering;
+  FGImplRef<GenXGroupLiveElements> LiveElements;
   const GenXSubtarget *Subtarget = nullptr;
   const DataLayout *DL = nullptr;
   std::map<Function *, Value *> UnifiedRets;
@@ -501,8 +503,8 @@ public:
   GenXLiveness &operator=(const GenXLiveness &) = delete;
   bool runOnFunctionGroup(FunctionGroup &FG) override;
   // setBaling : tell GenXLiveness where GenXBaling is
-  void setBaling(GenXBaling *B) { Baling = B; }
-  void setLiveElements(GenXLiveElements *LE) { LiveElements = LE; }
+  void setBaling(GenXGroupBaling *B);
+  void setLiveElements(GenXGroupLiveElements *LE) { LiveElements = LE; }
   // experimental option to extend all LR till the end of a function
   void setNoCoalescingMode(bool NoCoalescingMode) {
     CoalescingDisabled = NoCoalescingMode;
@@ -560,8 +562,8 @@ public:
   genx::LiveRange *coalesce(genx::LiveRange *LR1, genx::LiveRange *LR2,
                             bool DisallowCASC);
   // Set the GenXNumbering pointer for use by live range building
-  void setNumbering(GenXNumbering *N) { Numbering = N; }
-  GenXNumbering *getNumbering() { return Numbering; }
+  void setNumbering(GenXNumbering *N);
+  GenXNumbering *getNumbering();
   // rebuildCallGraph : rebuild GenXLiveness's call graph
   void rebuildCallGraph();
   // buildSubroutineLRs : build an LR for each subroutine. Must be called
@@ -636,6 +638,9 @@ private:
   void printValueLiveness(genx::SimpleValue SV, raw_ostream &OS) const;
 };
 using GenXLivenessWrapper = FunctionGroupWrapperPass<GenXLiveness>;
+// Later passes build and update the live ranges in place. The result holds
+// detached unified return placeholders, so drop it before verifying the module.
+template <> struct FGRunsAsPass<GenXLiveness> : std::true_type {};
 
 void initializeGenXLivenessWrapperPass(PassRegistry &);
 

@@ -64,9 +64,7 @@ void GenXLiveness::getAnalysisUsage(AnalysisUsage &AU) {
 bool GenXLiveness::runOnFunctionGroup(FunctionGroup &ArgFG) {
   LLVM_DEBUG(dbgs() << "init GenXLiveness\n");
   FG = &ArgFG;
-  Subtarget = &getAnalysis<TargetPassConfig>()
-                   .getTM<GenXTargetMachine>()
-                   .getGenXSubtarget();
+  Subtarget = &getTM<GenXTargetMachine>().getGenXSubtarget();
   DL = &ArgFG.getModule()->getDataLayout();
   return false;
 }
@@ -93,6 +91,10 @@ void GenXLiveness::releaseMemory() {
   ArgAddressBaseMap.clear();
   BaseToArgAddrMap.clear();
 }
+
+void GenXLiveness::setBaling(GenXGroupBaling *B) { Baling = B; }
+void GenXLiveness::setNumbering(GenXNumbering *N) { Numbering = N; }
+GenXNumbering *GenXLiveness::getNumbering() { return Numbering.getChecked(); }
 
 static vc::RegCategory getCategoryForPredefinedVariable(SimpleValue SV) {
   const vc::RegCategory Category =

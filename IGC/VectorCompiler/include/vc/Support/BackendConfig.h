@@ -36,6 +36,9 @@ SPDX-License-Identifier: MIT
 #include <llvm/PassRegistry.h>
 #include <llvm/ADT/StringSet.h>
 #include <llvm/Support/MemoryBuffer.h>
+#if LLVM_VERSION_MAJOR >= 16
+#include <llvm/IR/PassManager.h>
+#endif
 
 #include <limits>
 #include <memory>
@@ -375,6 +378,13 @@ protected:
         Data{GenXBackendData::InitFromLLMVOpts{}} {};
 
 public:
+#if LLVM_VERSION_MAJOR >= 16
+  bool invalidate(Module &, const PreservedAnalyses &,
+                  ModuleAnalysisManager::Invalidator &) {
+    return false;
+  }
+#endif
+
   // Return whether regalloc results should be printed.
   bool enableRegAllocDump() const { return Options.DumpRegAlloc; }
 
@@ -650,8 +660,6 @@ public:
 } // namespace llvm
 
 #if LLVM_VERSION_MAJOR >= 16
-
-#include "llvm/IR/PassManager.h"
 
 struct GenXBackendConfigPass
     : public llvm::AnalysisInfoMixin<GenXBackendConfigPass> {

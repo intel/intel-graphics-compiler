@@ -23,6 +23,11 @@
 ; RUN:   -GenXLiveRangesWrapper -march=genx64 \
 ; RUN:   -mcpu=Xe2 -mtriple=spir64-unknown-unknown \
 ; RUN:   -print-after=GenXLiveRangesWrapper -S < %s 2>&1 | FileCheck %s
+; GenXLiveness holds detached placeholders for the unified return values, so it
+; must go before the module is verified.
+; RUN: %opt_new_pm_opaque -passes='FunctionGroupLegalization,GenXGroupBaling,GenXLiveness,GenXLiveRanges,print<GenXLiveness>,invalidate<GenXLiveness>' \
+; RUN:   -march=genx64 -mcpu=Xe2 -mtriple=spir64-unknown-unknown \
+; RUN:   -disable-output < %s 2>&1 | FileCheck %s
 
 target datalayout = "e-p:64:64-i64:64-n8:16:32:64"
 target triple = "spir64-unknown-unknown"
