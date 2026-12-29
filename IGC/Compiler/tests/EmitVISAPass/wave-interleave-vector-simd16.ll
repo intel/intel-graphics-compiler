@@ -51,9 +51,9 @@
 ; VISAASM-DAG:   .decl [[WORKUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=64 align=wordx32 alias=<[[WORK]], 0>
 ; VISAASM-DAG:   .decl [[DSTUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=64 align=wordx32 alias=<r, 0>
 ; VISAASM:       cmp.eq (M1, 16) [[EM:P[0-9]+]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 16) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 16) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x80000000:f
 ; VISAASM-COUNT-2: ([[EM]]) sel (M1_NM, 16) [[WORK]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 16) [[WORK]](3,0)<1> [[SRC]](3,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 16) [[WORK]](3,0)<1> [[SRC]](3,0)<1;1,0> 0x80000000:f
 ; packet 16 -> 8: 2 rows of 32 lanes -> 1
 ; VISAASM:       setp (M1_NM, 16) [[PK:P[0-9]+]] 0xff:ud
 ; VISAASM-NEXT:  ([[PK]]) sel (M1_NM, 16) {{even_temp[A-Za-z0-9_]*}}(0,0)<1> [[WORKUD]](0,8)<1;1,0> [[WORKUD]](2,0)<1;1,0>
@@ -75,9 +75,9 @@
 ; VISAASM-DAG:   .decl [[WORKUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=128 align=wordx32 alias=<[[WORK]], 0>
 ; VISAASM-DAG:   .decl [[DSTUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=128 align=wordx32 alias=<r, 0>
 ; VISAASM:       cmp.eq (M1, 16) [[EM:P[0-9]+]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 16) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 16) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x80000000:f
 ; VISAASM-COUNT-6: ([[EM]]) sel (M1_NM, 16) [[WORK]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 16) [[WORK]](7,0)<1> [[SRC]](7,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 16) [[WORK]](7,0)<1> [[SRC]](7,0)<1;1,0> 0x80000000:f
 ; packet 16 -> 8: 4 rows of 32 lanes -> 2
 ; VISAASM:       setp (M1_NM, 16) [[PK:P[0-9]+]] 0xff:ud
 ; VISAASM-NEXT:  ([[PK]]) sel (M1_NM, 16) {{even_temp[A-Za-z0-9_]*}}(0,0)<1> [[WORKUD]](0,8)<1;1,0> [[WORKUD]](2,0)<1;1,0>
@@ -111,9 +111,9 @@
 ; VISAASM-DAG:   .decl [[WORKUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=128 align=wordx32 alias=<[[WORK]], 0>
 ; VISAASM-DAG:   .decl [[DSTUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=128 align=wordx32 alias=<r, 0>
 ; VISAASM:       cmp.eq (M1, 16) [[EM:P[0-9]+]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 16) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 16) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x80000000:f
 ; VISAASM-COUNT-6: ([[EM]]) sel (M1_NM, 16) [[WORK]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 16) [[WORK]](7,0)<1> [[SRC]](7,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 16) [[WORK]](7,0)<1> [[SRC]](7,0)<1;1,0> 0x80000000:f
 ; packet 16 -> 8: 4 rows of 32 lanes -> 2
 ; VISAASM:       setp (M1_NM, 16) [[PK:P[0-9]+]] 0xff:ud
 ; VISAASM-NEXT:  ([[PK]]) sel (M1_NM, 16) {{even_temp[A-Za-z0-9_]*}}(0,0)<1> [[WORKUD]](0,8)<1;1,0> [[WORKUD]](2,0)<1;1,0>
@@ -140,9 +140,9 @@
 ; VISAASM-DAG:   .decl [[WORKUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=256 align=wordx32 alias=<[[WORK]], 0>
 ; VISAASM-DAG:   .decl [[DSTUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=256 align=wordx32 alias=<r, 0>
 ; VISAASM:       cmp.eq (M1, 16) [[EM:P[0-9]+]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 16) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 16) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x80000000:f
 ; VISAASM-COUNT-14: ([[EM]]) sel (M1_NM, 16) [[WORK]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 16) [[WORK]](15,0)<1> [[SRC]](15,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 16) [[WORK]](15,0)<1> [[SRC]](15,0)<1;1,0> 0x80000000:f
 ; packet 16 -> 8: 8 rows of 32 lanes -> 4
 ; VISAASM:       setp (M1_NM, 16) [[PK:P[0-9]+]] 0xff:ud
 ; VISAASM-NEXT:  ([[PK]]) sel (M1_NM, 16) {{even_temp[A-Za-z0-9_]*}}(0,0)<1> [[WORKUD]](0,8)<1;1,0> [[WORKUD]](2,0)<1;1,0>
@@ -194,9 +194,9 @@
 ; VISAASM-DAG:   .decl [[WORKUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=256 align=wordx32 alias=<[[WORK]], 0>
 ; VISAASM-DAG:   .decl [[DSTUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=256 align=wordx32 alias=<r, 0>
 ; VISAASM:       cmp.eq (M1, 16) [[EM:P[0-9]+]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 16) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 16) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x80000000:f
 ; VISAASM-COUNT-14: ([[EM]]) sel (M1_NM, 16) [[WORK]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 16) [[WORK]](15,0)<1> [[SRC]](15,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 16) [[WORK]](15,0)<1> [[SRC]](15,0)<1;1,0> 0x80000000:f
 ; packet 16 -> 8: 8 rows of 32 lanes -> 4
 ; VISAASM:       setp (M1_NM, 16) [[PK:P[0-9]+]] 0xff:ud
 ; VISAASM-NEXT:  ([[PK]]) sel (M1_NM, 16) {{even_temp[A-Za-z0-9_]*}}(0,0)<1> [[WORKUD]](0,8)<1;1,0> [[WORKUD]](2,0)<1;1,0>
@@ -241,9 +241,9 @@
 ; VISAASM-DAG:   .decl [[WORKUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=256 align=wordx32 alias=<[[WORK]], 0>
 ; VISAASM-DAG:   .decl [[DSTUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=256 align=wordx32 alias=<r, 0>
 ; VISAASM:       cmp.eq (M1, 16) [[EM:P[0-9]+]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 16) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 16) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x80000000:f
 ; VISAASM-COUNT-14: ([[EM]]) sel (M1_NM, 16) [[WORK]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 16) [[WORK]](15,0)<1> [[SRC]](15,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 16) [[WORK]](15,0)<1> [[SRC]](15,0)<1;1,0> 0x80000000:f
 ; packet 16 -> 8: 8 rows of 32 lanes -> 4
 ; VISAASM:       setp (M1_NM, 16) [[PK:P[0-9]+]] 0xff:ud
 ; VISAASM-NEXT:  ([[PK]]) sel (M1_NM, 16) {{even_temp[A-Za-z0-9_]*}}(0,0)<1> [[WORKUD]](0,8)<1;1,0> [[WORKUD]](2,0)<1;1,0>

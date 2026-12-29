@@ -36,17 +36,17 @@
 
 ; Prefill (10 instructions): the execution mask goes to a flag, then every
 ; row is copied with one sel, active lanes take the source and inactive lanes
-; the identity (0.0) so they don't contribute to the fold.
+; the identity (-0.0) so they don't contribute to the fold.
 ; VISAASM:       setp (M1_NM, 32) [[EM:P[0-9]+]] 0x0:ud
 ; VISAASM-NEXT:  cmp.eq (M1, 32) [[EM]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x0:f
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](2,0)<1> [[SRC]](2,0)<1;1,0> 0x0:f
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](4,0)<1> [[SRC]](4,0)<1;1,0> 0x0:f
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](6,0)<1> [[SRC]](6,0)<1;1,0> 0x0:f
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](8,0)<1> [[SRC]](8,0)<1;1,0> 0x0:f
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](10,0)<1> [[SRC]](10,0)<1;1,0> 0x0:f
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](12,0)<1> [[SRC]](12,0)<1;1,0> 0x0:f
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](14,0)<1> [[SRC]](14,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x80000000:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](2,0)<1> [[SRC]](2,0)<1;1,0> 0x80000000:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](4,0)<1> [[SRC]](4,0)<1;1,0> 0x80000000:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](6,0)<1> [[SRC]](6,0)<1;1,0> 0x80000000:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](8,0)<1> [[SRC]](8,0)<1;1,0> 0x80000000:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](10,0)<1> [[SRC]](10,0)<1;1,0> 0x80000000:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](12,0)<1> [[SRC]](12,0)<1;1,0> 0x80000000:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](14,0)<1> [[SRC]](14,0)<1;1,0> 0x80000000:f
 
 ; Layer 0 (32 -> 16): the left half of row i is X_left + X_right, the right
 ; half is Y_left + Y_right, two GRF-aligned SIMD16 adds per pair.
@@ -130,8 +130,8 @@
 ; VISAASM-DAG:   .decl [[WORKUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=64 align=wordx32 alias=<[[WORK]], 0>
 ; VISAASM-DAG:   .decl [[DSTUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=64 align=wordx32 alias=<r, 0>
 ; VISAASM:       cmp.eq (M1, 32) [[EM:P[0-9]+]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x0:f
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](2,0)<1> [[SRC]](2,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x80000000:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](2,0)<1> [[SRC]](2,0)<1;1,0> 0x80000000:f
 ; packet 32 -> 16: 2 rows of 32 lanes -> 1
 ; VISAASM:       add (M1_NM, 16) [[WORK]](0,0)<1> [[WORK]](0,0)<1;1,0> [[WORK]](1,0)<1;1,0>
 ; VISAASM-NEXT:  add (M1_NM, 16) [[WORK]](1,0)<1> [[WORK]](2,0)<1;1,0> [[WORK]](3,0)<1;1,0>
@@ -147,9 +147,9 @@
 ; VISAASM-DAG:   .decl [[WORKUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=128 align=wordx32 alias=<[[WORK]], 0>
 ; VISAASM-DAG:   .decl [[DSTUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=128 align=wordx32 alias=<r, 0>
 ; VISAASM:       cmp.eq (M1, 32) [[EM:P[0-9]+]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x80000000:f
 ; VISAASM-COUNT-2: ([[EM]]) sel (M1_NM, 32) [[WORK]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](6,0)<1> [[SRC]](6,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](6,0)<1> [[SRC]](6,0)<1;1,0> 0x80000000:f
 ; packet 32 -> 16: 4 rows of 32 lanes -> 2
 ; VISAASM:       add (M1_NM, 16) [[WORK]](0,0)<1> [[WORK]](0,0)<1;1,0> [[WORK]](1,0)<1;1,0>
 ; VISAASM-NEXT:  add (M1_NM, 16) [[WORK]](1,0)<1> [[WORK]](2,0)<1;1,0> [[WORK]](3,0)<1;1,0>
@@ -176,9 +176,9 @@
 ; VISAASM-DAG:   .decl [[WORKUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=128 align=wordx32 alias=<[[WORK]], 0>
 ; VISAASM-DAG:   .decl [[DSTUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=128 align=wordx32 alias=<r, 0>
 ; VISAASM:       cmp.eq (M1, 32) [[EM:P[0-9]+]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x80000000:f
 ; VISAASM-COUNT-2: ([[EM]]) sel (M1_NM, 32) [[WORK]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](6,0)<1> [[SRC]](6,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](6,0)<1> [[SRC]](6,0)<1;1,0> 0x80000000:f
 ; packet 32 -> 16: 4 rows of 32 lanes -> 2
 ; VISAASM:       add (M1_NM, 16) [[WORK]](0,0)<1> [[WORK]](0,0)<1;1,0> [[WORK]](1,0)<1;1,0>
 ; VISAASM-NEXT:  add (M1_NM, 16) [[WORK]](1,0)<1> [[WORK]](2,0)<1;1,0> [[WORK]](3,0)<1;1,0>
@@ -198,9 +198,9 @@
 ; VISAASM-DAG:   .decl [[WORKUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=256 align=wordx32 alias=<[[WORK]], 0>
 ; VISAASM-DAG:   .decl [[DSTUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=256 align=wordx32 alias=<r, 0>
 ; VISAASM:       cmp.eq (M1, 32) [[EM:P[0-9]+]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x80000000:f
 ; VISAASM-COUNT-6: ([[EM]]) sel (M1_NM, 32) [[WORK]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](14,0)<1> [[SRC]](14,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](14,0)<1> [[SRC]](14,0)<1;1,0> 0x80000000:f
 ; packet 32 -> 16: 8 rows of 32 lanes -> 4
 ; VISAASM:       add (M1_NM, 16) [[WORK]](0,0)<1> [[WORK]](0,0)<1;1,0> [[WORK]](1,0)<1;1,0>
 ; VISAASM-NEXT:  add (M1_NM, 16) [[WORK]](1,0)<1> [[WORK]](2,0)<1;1,0> [[WORK]](3,0)<1;1,0>
@@ -236,9 +236,9 @@
 ; VISAASM-DAG:   .decl [[WORKUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=256 align=wordx32 alias=<[[WORK]], 0>
 ; VISAASM-DAG:   .decl [[DSTUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=256 align=wordx32 alias=<r, 0>
 ; VISAASM:       cmp.eq (M1, 32) [[EM:P[0-9]+]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x80000000:f
 ; VISAASM-COUNT-6: ([[EM]]) sel (M1_NM, 32) [[WORK]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](14,0)<1> [[SRC]](14,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](14,0)<1> [[SRC]](14,0)<1;1,0> 0x80000000:f
 ; packet 32 -> 16: 8 rows of 32 lanes -> 4
 ; VISAASM:       add (M1_NM, 16) [[WORK]](0,0)<1> [[WORK]](0,0)<1;1,0> [[WORK]](1,0)<1;1,0>
 ; VISAASM-NEXT:  add (M1_NM, 16) [[WORK]](1,0)<1> [[WORK]](2,0)<1;1,0> [[WORK]](3,0)<1;1,0>
@@ -266,9 +266,9 @@
 ; VISAASM-DAG:   .decl [[WORKUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=512 align=wordx32 alias=<[[WORK]], 0>
 ; VISAASM-DAG:   .decl [[DSTUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=512 align=wordx32 alias=<r, 0>
 ; VISAASM:       cmp.eq (M1, 32) [[EM:P[0-9]+]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x80000000:f
 ; VISAASM-COUNT-14: ([[EM]]) sel (M1_NM, 32) [[WORK]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](30,0)<1> [[SRC]](30,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](30,0)<1> [[SRC]](30,0)<1;1,0> 0x80000000:f
 ; packet 32 -> 16: 16 rows of 32 lanes -> 8
 ; VISAASM:       add (M1_NM, 16) [[WORK]](0,0)<1> [[WORK]](0,0)<1;1,0> [[WORK]](1,0)<1;1,0>
 ; VISAASM-NEXT:  add (M1_NM, 16) [[WORK]](1,0)<1> [[WORK]](2,0)<1;1,0> [[WORK]](3,0)<1;1,0>
@@ -337,9 +337,9 @@
 ; VISAASM-DAG:   .decl [[WORKUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=512 align=wordx32 alias=<[[WORK]], 0>
 ; VISAASM-DAG:   .decl [[DSTUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=512 align=wordx32 alias=<r, 0>
 ; VISAASM:       cmp.eq (M1, 32) [[EM:P[0-9]+]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x80000000:f
 ; VISAASM-COUNT-14: ([[EM]]) sel (M1_NM, 32) [[WORK]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](30,0)<1> [[SRC]](30,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](30,0)<1> [[SRC]](30,0)<1;1,0> 0x80000000:f
 ; packet 32 -> 16: 16 rows of 32 lanes -> 8
 ; VISAASM:       add (M1_NM, 16) [[WORK]](0,0)<1> [[WORK]](0,0)<1;1,0> [[WORK]](1,0)<1;1,0>
 ; VISAASM-NEXT:  add (M1_NM, 16) [[WORK]](1,0)<1> [[WORK]](2,0)<1;1,0> [[WORK]](3,0)<1;1,0>
@@ -401,9 +401,9 @@
 ; VISAASM-DAG:   .decl [[WORKUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=512 align=wordx32 alias=<[[WORK]], 0>
 ; VISAASM-DAG:   .decl [[DSTUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=512 align=wordx32 alias=<r, 0>
 ; VISAASM:       cmp.eq (M1, 32) [[EM:P[0-9]+]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x80000000:f
 ; VISAASM-COUNT-14: ([[EM]]) sel (M1_NM, 32) [[WORK]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](30,0)<1> [[SRC]](30,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](30,0)<1> [[SRC]](30,0)<1;1,0> 0x80000000:f
 ; packet 32 -> 16: 16 rows of 32 lanes -> 8
 ; VISAASM:       add (M1_NM, 16) [[WORK]](0,0)<1> [[WORK]](0,0)<1;1,0> [[WORK]](1,0)<1;1,0>
 ; VISAASM-NEXT:  add (M1_NM, 16) [[WORK]](1,0)<1> [[WORK]](2,0)<1;1,0> [[WORK]](3,0)<1;1,0>
@@ -457,9 +457,9 @@
 ; VISAASM-DAG:   .decl [[WORKUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=512 align=wordx32 alias=<[[WORK]], 0>
 ; VISAASM-DAG:   .decl [[DSTUD:[A-Za-z0-9_]+]] v_type=G type=ud num_elts=512 align=wordx32 alias=<r, 0>
 ; VISAASM:       cmp.eq (M1, 32) [[EM:P[0-9]+]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](0,0)<1> [[SRC]](0,0)<1;1,0> 0x80000000:f
 ; VISAASM-COUNT-14: ([[EM]]) sel (M1_NM, 32) [[WORK]]
-; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](30,0)<1> [[SRC]](30,0)<1;1,0> 0x0:f
+; VISAASM-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](30,0)<1> [[SRC]](30,0)<1;1,0> 0x80000000:f
 ; packet 32 -> 16: 16 rows of 32 lanes -> 8
 ; VISAASM:       add (M1_NM, 16) [[WORK]](0,0)<1> [[WORK]](0,0)<1;1,0> [[WORK]](1,0)<1;1,0>
 ; VISAASM-NEXT:  add (M1_NM, 16) [[WORK]](1,0)<1> [[WORK]](2,0)<1;1,0> [[WORK]](3,0)<1;1,0>

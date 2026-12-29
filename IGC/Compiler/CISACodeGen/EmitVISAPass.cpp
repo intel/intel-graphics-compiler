@@ -23147,7 +23147,8 @@ static void GetReductionOp(WaveOps op, Type *opndTy, uint64_t &identity, e_opcod
   case WaveOps::FSUM:
     opcode = EOPCODE_ADD;
     type = getISAType(opndTy);
-    identity = 0;
+    // -0.0 is the additive identity; +0.0 would turn a sum of -0.0 into +0.0.
+    identity = cast<ConstantFP>(ConstantFP::getNegativeZero(opndTy))->getValueAPF().bitcastToAPInt().getZExtValue();
     break;
   case WaveOps::FPROD:
     opcode = EOPCODE_MUL;
