@@ -148,8 +148,6 @@ class GenXPrologEpilogInsertion
   bool ArgRegUsed = false;
   // is ret reg used for return value passing.
   bool RetRegUsed = false;
-  // is a non-entry-block alloca lowered.
-  bool DynamicAllocaLowered = false;
 
   // Variable length arrays
   bool HasVLA = false;
@@ -450,7 +448,7 @@ bool GenXPrologEpilogInsertion::runOnFunction(Function &F) {
 
   removeAttrs(F);
 
-  return isStackPrimitivesUsed() || DynamicAllocaLowered;
+  return isStackPrimitivesUsed();
 }
 
 Value *GenXPrologEpilogInsertion::getThreadID(Module *M,
@@ -660,6 +658,8 @@ void GenXPrologEpilogInsertion::visitAllocaInst(AllocaInst &AI) {
     if (!isa<ConstantInt>(AI.getArraySize()))
       HasVLA = true;
   } else {
+    // SP moves here, so the prolog must save it for the epilog to restore.
+    StackUsed |= true;
     IRBuilder<> IRB(&AI);
     unsigned Alignment = getAllocaAlignment(&AI);
     createBinOpPredefReg(PreDefined_Vars::PREDEFINED_FE_SP, IRB,
@@ -684,7 +684,6 @@ void GenXPrologEpilogInsertion::visitAllocaInst(AllocaInst &AI) {
     auto *AllocaAddr = IRB.CreateIntToPtr(OrigSP, AI.getType(), AI.getName());
     AI.replaceAllUsesWith(AllocaAddr);
     AI.eraseFromParent();
-    DynamicAllocaLowered = true;
   }
 }
 
@@ -822,7 +821,6 @@ void GenXPrologEpilogInsertion::clear() {
   StackUsed = false;
   ArgRegUsed = false;
   RetRegUsed = false;
-  DynamicAllocaLowered = false;
   HasVLA = false;
 
   Allocas.clear();
