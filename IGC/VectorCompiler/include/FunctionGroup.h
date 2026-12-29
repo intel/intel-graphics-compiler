@@ -133,10 +133,14 @@ class FunctionGroup {
   // FunctionGroup can call the head function of another FunctionGroups with
   // SUBGROUP type.
   SetVector<const FunctionGroup *> Subgroups;
+  // Creation order in the FunctionGroupAnalysis, unique unlike the head name.
+  unsigned Index;
 
 public:
-  FunctionGroup(FunctionGroupAnalysis *FGA) : FGA(FGA) {}
+  FunctionGroup(FunctionGroupAnalysis *FGA, unsigned Index)
+      : FGA(FGA), Index(Index) {}
   FunctionGroupAnalysis *getParent() const { return FGA; }
+  unsigned getIndex() const { return Index; }
   // push_back : push a Function into the group. The first time this is done,
   // the Function is the head Function.
   void push_back(Function *F) {
@@ -370,8 +374,10 @@ template <typename FGPassImpl> struct IDMixin {
 // runs a pass instance per FunctionGroup, and for each FunctionGroup data holds
 // separately
 struct FunctionGroupWrapperMapComparator {
+  // Orders by head name for deterministic dumps; unnamed heads share a name.
   bool operator()(const FunctionGroup *Lhs, const FunctionGroup *Rhs) const {
-    return Lhs->getName() < Rhs->getName();
+    return std::make_pair(Lhs->getName(), Lhs->getIndex()) <
+           std::make_pair(Rhs->getName(), Rhs->getIndex());
   }
 };
 template <typename FGPassImpl>

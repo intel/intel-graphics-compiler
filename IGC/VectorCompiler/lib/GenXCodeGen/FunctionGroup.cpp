@@ -207,7 +207,7 @@ void FunctionGroupAnalysis::addToFunctionGroup(FunctionGroup *FG, Function *F,
 // createFunctionGroup : create new FunctionGroup for which F is the head
 FunctionGroup *FunctionGroupAnalysis::createFunctionGroup(Function *F,
                                                           FGType Type) {
-  auto *FG = new FunctionGroup(this);
+  auto *FG = new FunctionGroup(this, Groups.size() + NonMainGroups.size());
   auto FGOwner = std::unique_ptr<FunctionGroup>(FG);
   if (Type == FGType::GROUP)
     Groups.push_back(std::move(FGOwner));
