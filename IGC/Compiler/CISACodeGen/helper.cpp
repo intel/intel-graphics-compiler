@@ -16,7 +16,6 @@ SPDX-License-Identifier: MIT
 #include "llvm/Config/llvm-config.h"
 #include "llvm/IR/GetElementPtrTypeIterator.h"
 #include <llvm/IR/ConstantRange.h>
-#include <llvm/IR/MDBuilder.h>
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/Support/KnownBits.h>
@@ -1384,16 +1383,6 @@ llvm::Instruction *AdjustSystemValueCall(llvm::GenIntrinsicInst *inst) {
       llvm::Function *systemValueFunc =
           llvm::GenISAIntrinsic::getDeclaration(pModule, GenISAIntrinsic::GenISA_DCL_SystemValue, outputType);
       llvm::Instruction *sgv = builder.CreateCall(systemValueFunc, inst->getOperand(0));
-      // The replacement call needs range bounds of its own bit width.
-      if (const llvm::MDNode *range = inst->getMetadata(llvm::LLVMContext::MD_range)) {
-        llvm::ConstantRange bounds = llvm::getConstantRangeFromMetadata(*range);
-        if (bounds.getBitWidth() > outputType->getIntegerBitWidth()) {
-          bounds = bounds.truncate(outputType->getIntegerBitWidth());
-          llvm::MDBuilder mdb(pModule->getContext());
-          sgv->setMetadata(llvm::LLVMContext::MD_range, mdb.createRange(bounds.getLower(), bounds.getUpper()));
-        }
-      }
-
       // a default system value intrinsic function returns a float value. The returned value is bit casted to an
       // appropriate integer or floating point value in reference to HW specification. Casting from floating point to
       // integer and in the opposite direction is not expected.
