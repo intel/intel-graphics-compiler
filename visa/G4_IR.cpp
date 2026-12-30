@@ -7969,6 +7969,14 @@ bool G4_INST::canSrcBeAccBeforeHWConform(Gen4_Operand_Number opndNum) const {
     // since they are modular on the low bits.
     return false;
   }
+  if (!builder.removedAccRestrictionsAsGRF() &&
+      !IS_TYPE_FLOAT_ALL(src->getType()) && opcode() == G4_shr) {
+    // The integer acc keeps extra precision bits, and shr would shift them
+    // into the result.
+    // TODO: audit other opcodes whose result may depend on those bits, such as
+    // avg, ror and rol.
+    return false;
+  }
   if (!src->getRegion()->isContiguous(getExecSize())) {
     return false;
   }
