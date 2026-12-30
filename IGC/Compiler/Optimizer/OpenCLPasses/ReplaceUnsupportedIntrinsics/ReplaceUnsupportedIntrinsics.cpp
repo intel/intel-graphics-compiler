@@ -957,19 +957,43 @@ void ReplaceUnsupportedIntrinsics::replaceFunnelShift(IntrinsicInst *I) {
   I->eraseFromParent();
 }
 
+// Rounds x to the nearest integer of type dstType, with ties to even or away from zero. Code generation has no
+// llvm.round or llvm.rint, so x is truncated and the integer moved one step away from zero when the dropped
+// fraction requires it. A result that does not fit in dstType is unspecified: poison from fptosi, or a wrapped add.
+static Value *createFPToSIRounded(IGCLLVM::IRBuilder<> &Builder, Value *x, Type *dstType, bool tiesToEven,
+                                  const Twine &name) {
+  Value *truncated = Builder.CreateUnaryIntrinsic(Intrinsic::trunc, x);
+  Value *fraction = Builder.CreateUnaryIntrinsic(Intrinsic::fabs, Builder.CreateFSub(x, truncated));
+  Value *intPart = Builder.CreateFPToSI(truncated, dstType);
+  Value *half = ConstantFP::get(x->getType(), 0.5);
+  Value *awayFromZero = nullptr;
+  if (tiesToEven) {
+    Value *isOdd = Builder.CreateTrunc(intPart, Builder.getInt1Ty());
+    Value *isTie = Builder.CreateFCmpOEQ(fraction, half);
+    Value *isOddTie = Builder.CreateAnd(isTie, isOdd);
+    Value *isAboveHalf = Builder.CreateFCmpOGT(fraction, half);
+    awayFromZero = Builder.CreateOr(isAboveHalf, isOddTie);
+  } else {
+    awayFromZero = Builder.CreateFCmpOGE(fraction, half);
+  }
+  Value *isNegative = Builder.CreateFCmpOLT(x, ConstantFP::get(x->getType(), 0.0));
+  Value *step = Builder.CreateSelect(isNegative, ConstantInt::getSigned(dstType, -1), ConstantInt::get(dstType, 1));
+  return Builder.CreateSelect(awayFromZero, Builder.CreateAdd(intPart, step), intPart, name);
+}
+
 /*
-  Replaces llvm.lround.* and llvm.llround.* intrinsics.
-  The llvm.lround.* intrinsics return the operand rounded to
-  the nearest integer with ties away from zero.
-  @llvm.lround.i32.f32(float f) => (i32)(f + (f >= 0.0 ? 0.5 : -0.5))
-  E.g. for lround we would produce a following sequence:
-  %r = call i32 @llvm.lround.i32.f32(float f)
+  Replaces llvm.lround.* and llvm.llround.* intrinsics, which round to the nearest integer with ties away from zero.
+  %r = call i32 @llvm.lround.i32.f32(float %f)
   =>
-  %cmp = fcmp oge float %f, 0.000000e+00
-  %cond = select i1 %cmp, double 5.000000e-01, double -5.000000e-01
-  %df = fpext float %f to double
-  %add = fadd double %df, %cond
-  %conv = fptosi double %add to i32
+  %t = call float @llvm.trunc.f32(float %f)
+  %d = fsub float %f, %t
+  %frac = call float @llvm.fabs.f32(float %d)
+  %n = fptosi float %t to i32
+  %away = fcmp oge float %frac, 5.000000e-01
+  %neg = fcmp olt float %f, 0.000000e+00
+  %step = select i1 %neg, i32 -1, i32 1
+  %n1 = add i32 %n, %step
+  %r = select i1 %away, i32 %n1, i32 %n
 */
 void ReplaceUnsupportedIntrinsics::replaceLRound(IntrinsicInst *I) {
   IGC_ASSERT(I->getIntrinsicID() == Intrinsic::lround || I->getIntrinsicID() == Intrinsic::llround);
@@ -980,34 +1004,43 @@ void ReplaceUnsupportedIntrinsics::replaceLRound(IntrinsicInst *I) {
   IGC_ASSERT(srcType->isFloatTy() || srcType->isDoubleTy());
   IGC_ASSERT(dstType->isIntegerTy());
   IGCLLVM::IRBuilder<> Builder(I);
-  Value *rounded = Builder.CreateUnaryIntrinsic(Intrinsic::round, inVal);
-  Value *conv = Builder.CreateFPToSI(rounded, dstType);
+  Value *conv = createFPToSIRounded(Builder, inVal, dstType, /*tiesToEven=*/false, inVal->getName() + ".lround");
   I->replaceAllUsesWith(conv);
   I->eraseFromParent();
 }
 
 /*
-  Replaces llvm.lrint.* and llvm.llrint.* intrinsics.
-  Both simply return the operand rounded to the nearest integer.
-  @llvm.lrint.i32.f32(float f) => (i32)(f)
-  Example:
+  Replaces llvm.lrint.* and llvm.llrint.* intrinsics, which round in the current rounding mode, to nearest even
+  by default. For float, rnde rounds and fptosi only converts the integral result:
   %r = call i32 @llvm.lrint.i32.f32(float %f)
   =>
-  %f.lrint = fptosi float %f.fpext to i32
+  %f.rne = call float @llvm.genx.GenISA.ROUNDNE(float %f)
+  %f.lrint = fptosi float %f.rne to i32
+  GenISA_ROUNDNE has no double variant, so for double this is as replaceLRound, but a fraction of exactly 0.5
+  moves away from zero only an odd integer part:
+  %tie = fcmp oeq double %frac, 5.000000e-01
+  %odd = trunc i64 %n to i1
+  %away = or (fcmp ogt double %frac, 5.000000e-01), (and %tie, %odd)
 */
 void ReplaceUnsupportedIntrinsics::replaceLRint(IntrinsicInst *I) {
   auto IntrID = I->getIntrinsicID();
   IGC_ASSERT(IntrID == Intrinsic::lrint || IntrID == Intrinsic::llrint);
   Value *inVal = I->getArgOperand(0);
   Type *dstType = I->getType();
-  [[maybe_unused]] Type *srcType = inVal->getType();
+  Type *srcType = inVal->getType();
   IGC_ASSERT(!(srcType->isVectorTy() || dstType->isVectorTy()));
   IGC_ASSERT(srcType->isFloatTy() || srcType->isDoubleTy());
   IGC_ASSERT(dstType->isIntegerTy());
   IGCLLVM::IRBuilder<> Builder(I);
-  StringRef inValName = inVal->getName();
   const char *suffix = IntrID == Intrinsic::lrint ? ".lrint" : ".llrint";
-  Value *FPToInt = Builder.CreateFPToSI(inVal, dstType, inValName + suffix);
+  Value *FPToInt = nullptr;
+  if (srcType->isFloatTy()) {
+    Function *RoundNE = GenISAIntrinsic::getDeclaration(I->getModule(), GenISAIntrinsic::GenISA_ROUNDNE);
+    Value *rounded = Builder.CreateCall(RoundNE, inVal, inVal->getName() + ".rne");
+    FPToInt = Builder.CreateFPToSI(rounded, dstType, inVal->getName() + suffix);
+  } else {
+    FPToInt = createFPToSIRounded(Builder, inVal, dstType, /*tiesToEven=*/true, inVal->getName() + suffix);
+  }
   I->replaceAllUsesWith(FPToInt);
   I->eraseFromParent();
 }
