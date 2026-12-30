@@ -30,7 +30,7 @@ SPDX-License-Identifier: MIT
 namespace llvm {
 
 class Type;
-class FunctionType;
+class CallBase;
 
 namespace IndexFlattener {
 // getNumElements : get the number of non-aggregate elements in the flattened
@@ -46,14 +46,14 @@ unsigned flatten(Type *AggrTy, ArrayRef<unsigned> Indices);
 // unflatten : convert a flattened index back into normal aggregate indices.
 SmallVector<unsigned, 4> unflatten(Type *AggrTy, unsigned FlattenedIndex);
 
-// flattenArg : flatten an arg in a function or call, i.e. calculate the total
+// flattenArg : flatten an arg in a call, i.e. calculate the total
 // number of flattened indices used up by previous args. If all previous args
 // are not aggregate type, then this just returns the arg index.
-unsigned flattenArg(FunctionType *FT, unsigned ArgIndex);
+unsigned flattenArg(const CallBase &Call, unsigned ArgIndex);
 
 // getNumArgElements : get the number of non-aggregate elements in all args of
-// the function.
-unsigned getNumArgElements(FunctionType *FT);
+// the call.
+unsigned getNumArgElements(const CallBase &Call);
 
 } // end namespace IndexFlattener
 } // end namespace llvm

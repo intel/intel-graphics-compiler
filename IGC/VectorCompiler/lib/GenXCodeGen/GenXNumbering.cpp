@@ -118,8 +118,7 @@ unsigned GenXNumbering::numberInstructionsInFunc(Function *Func, unsigned Num) {
           // two slots, and most calls never have address args added by arg
           // indirection. But treating all call args the same is easier, and
           // wasting numbers does not really matter.
-          PreReserve =
-              2 * IndexFlattener::getNumArgElements(CI->getFunctionType());
+          PreReserve = 2 * IndexFlattener::getNumArgElements(*CI);
           PreReserve += 2 * IGCLLVM::getNumArgOperands(
                                 CI); // extra for pre-copy addresses of args
           unsigned NumRetVals = IndexFlattener::getNumElements(CI->getType());
@@ -212,9 +211,8 @@ void GenXNumbering::setNumber(Value *V, unsigned Number) {
 unsigned GenXNumbering::getArgIndirectionNumber(CallInst *CI,
                                                 unsigned OperandNum,
                                                 unsigned Index) {
-  auto FT = cast<FunctionType>(CI->getFunctionType());
   return getStartNumber(CI) +
-         2 * (IndexFlattener::flattenArg(FT, OperandNum) + Index);
+         2 * (IndexFlattener::flattenArg(*CI, OperandNum) + Index);
 }
 
 /***********************************************************************

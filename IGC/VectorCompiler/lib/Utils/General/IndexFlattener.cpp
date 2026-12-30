@@ -9,6 +9,7 @@ SPDX-License-Identifier: MIT
 #include "vc/Utils/General/IndexFlattener.h"
 #include "Probe/Assertion.h"
 #include "llvm/IR/DerivedTypes.h"
+#include "llvm/IR/InstrTypes.h"
 
 namespace llvm {
 namespace IndexFlattener {
@@ -118,25 +119,25 @@ SmallVector<unsigned, 4> unflatten(Type *AggrTy, unsigned Flattened) {
 }
 
 /***********************************************************************
- * flattenArg : flatten an arg in a function or call
+ * flattenArg : flatten an arg in a call
  *
  * This calculates the total number of flattened indices used up by previous
  * args. If all previous args are not aggregate type, then this just returns the
  * arg index.
  */
-unsigned flattenArg(FunctionType *FT, unsigned ArgIndex) {
+unsigned flattenArg(const CallBase &Call, unsigned ArgIndex) {
   unsigned FlattenedIndex = 0;
   for (unsigned i = 0; i < ArgIndex; ++i)
-    FlattenedIndex += getNumElements(FT->getParamType(i));
+    FlattenedIndex += getNumElements(Call.getArgOperand(i)->getType());
   return FlattenedIndex;
 }
 
 /***********************************************************************
  * getNumArgElements : get the number of non-aggregate elements
- * in all args of the function.
+ * in all args of the call.
  */
-unsigned getNumArgElements(FunctionType *FT) {
-  return flattenArg(FT, FT->getNumParams());
+unsigned getNumArgElements(const CallBase &Call) {
+  return flattenArg(Call, Call.arg_size());
 }
 } // namespace IndexFlattener
 } // namespace llvm
