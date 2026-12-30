@@ -33,6 +33,8 @@ SPDX-License-Identifier: MIT
 #include "llvmWrapper/IR/InstrTypes.h"
 #include "llvmWrapper/IR/Instructions.h"
 
+#include "llvm/ADT/SCCIterator.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/CodeGen/TargetPassConfig.h"
 #include "llvm/IR/BasicBlock.h"
@@ -179,6 +181,23 @@ void GenXLiveness::rebuildCallGraph() {
   CG->build(this);
 }
 
+template <> struct llvm::GraphTraits<genx::CallGraph *> {
+  using NodeRef = genx::CallGraph::Node *;
+  using Edge = genx::CallGraph::Edge;
+  static NodeRef callee(const Edge &E) { return E.Callee; }
+  using ChildIteratorType =
+      mapped_iterator<genx::CallGraph::Node::iterator, decltype(&callee)>;
+  static NodeRef getEntryNode(genx::CallGraph *Graph) {
+    return Graph->getRoot();
+  }
+  static ChildIteratorType child_begin(NodeRef Node) {
+    return map_iterator(Node->begin(), &callee);
+  }
+  static ChildIteratorType child_end(NodeRef Node) {
+    return map_iterator(Node->end(), &callee);
+  }
+};
+
 /***********************************************************************
  * buildSubroutineLRs : build the subroutine LRs
  *
@@ -197,36 +216,24 @@ void GenXLiveness::buildSubroutineLRs() {
     LLVM_DEBUG(dbgs() << "No subroutines\n");
     return; // no subroutines
   }
-  // Build a call graph for the FunctionGroup. It is acyclic because there is
-  // no recursion.
   rebuildCallGraph();
-  // Depth-first walk the graph to propagate live ranges upwards.
-  visitPropagateSLRs(FG->getHead());
-}
-
-/***********************************************************************
- * visitPropagateSLRs : visit a callgraph node to propagate subroutine LR
- *
- * This is recursive.
- */
-LiveRange *GenXLiveness::visitPropagateSLRs(Function *F) {
-  LLVM_DEBUG(dbgs() << "VisitPropagateSLRs begin\n");
-  LiveRange *LR = getOrCreateLiveRange(F);
-  // Add a segment for just this function.
-  LR->push_back(Segment(Numbering->getNumber(F),
-                        Numbering->getNumber(F->back().getTerminator()) + 1,
-                        Segment::WEAK));
-  // For each child...
-  genx::CallGraph::Node *N = CG->getNode(F);
-  for (auto i = N->begin(), e = N->end(); i != e; ++i) {
-    // Visit the child to calculate its LR.
-    LiveRange *ChildLR = visitPropagateSLRs(i->Call->getCalledFunction());
-    // Merge it into ours.
-    LR->addSegments(ChildLR);
+  for (const auto &SCC : make_range(scc_begin(CG.get()), scc_end(CG.get()))) {
+    SmallPtrSet<genx::CallGraph::Node *, 4> Members(SCC.begin(), SCC.end());
+    auto *Range = getOrCreateLiveRange(SCC.front()->Func);
+    for (auto *Node : SCC) {
+      auto *Func = Node->Func;
+      Range->push_back(
+          Segment(Numbering->getNumber(Func),
+                  Numbering->getNumber(Func->back().getTerminator()) + 1,
+                  Segment::WEAK));
+      for (const auto &Edge : *Node)
+        if (!Members.contains(Edge.Callee))
+          Range->addSegments(getLiveRange(Edge.Callee->Func));
+    }
+    Range->sortAndMerge();
+    for (auto *Node : drop_begin(SCC))
+      getOrCreateLiveRange(Node->Func)->setSegmentsFrom(Range);
   }
-  LR->sortAndMerge();
-  LLVM_DEBUG(dbgs() << "VisitPropagateSLRs return: " << *LR << "\n");
-  return LR;
 }
 
 /***********************************************************************
@@ -1815,16 +1822,13 @@ void LiveRange::printSegments(raw_ostream &OS) const {
 
 /***********************************************************************
  * CallGraph::build : build the call graph for the FunctionGroup
- *
- * The call graph is acyclic because no recursive edges added here
- * CM supports recursion though
  */
 void genx::CallGraph::build(GenXLiveness *Liveness) {
   Nodes.clear();
   // Create a node for each Function.
   for (auto fgi = FG->begin(), fge = FG->end(); fgi != fge; ++fgi) {
     Function *F = *fgi;
-    (void)Nodes[F];
+    Nodes[F].Func = F;
   }
   // For each Function, find its call sites and add edges for them.
   for (auto fgi = FG->begin() + 1, fge = FG->end(); fgi != fge; ++fgi) {
@@ -1835,12 +1839,12 @@ void genx::CallGraph::build(GenXLiveness *Liveness) {
       if (isa<CallInst>(ui->getUser())) {
         auto Call = cast<CallInst>(ui->getUser());
         auto Caller = Call->getFunction();
-        // do not add edges for indirect, recursive and intrinsic calls
+        // do not add edges for indirect calls, self-calls and intrinsics
         auto IID = vc::getAnyIntrinsicID(Call);
         if (Call->getCalledFunction() && !vc::isAnyNonTrivialIntrinsic(IID) &&
             Caller != F)
           Nodes[Caller].insert(
-              Edge(Liveness->getNumbering()->getNumber(Call), Call));
+              Edge(Liveness->getNumbering()->getNumber(Call), Call, &Nodes[F]));
       }
     }
   }

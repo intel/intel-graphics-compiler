@@ -444,12 +444,14 @@ public:
     bool operator!=(Edge Rhs) const { return !(*this == Rhs); }
     bool operator<(Edge Rhs) const { return Number < Rhs.Number; }
     Edge() : Number(0), Call(0) {}
-    Edge(unsigned Number, CallInst *Call) : Number(Number), Call(Call) {}
+    Edge(unsigned Number, CallInst *Call, Node *Callee)
+        : Number(Number), Call(Call), Callee(Callee) {}
   };
   class Node {
     std::set<Edge> Edges;
 
   public:
+    Function *Func = nullptr;
     typedef std::set<Edge>::iterator iterator;
     iterator begin() { return Edges.begin(); }
     iterator end() { return Edges.end(); }
@@ -633,7 +635,6 @@ private:
   unsigned numberInstructionsInFunc(Function *Func, unsigned Num);
   unsigned getPhiOffset(PHINode *Phi) const;
   void rebuildLiveRangeForValue(genx::LiveRange *LR, genx::SimpleValue SV);
-  genx::LiveRange *visitPropagateSLRs(Function *F);
   void merge(genx::LiveRange *LR1, genx::LiveRange *LR2);
   void printValueLiveness(genx::SimpleValue SV, raw_ostream &OS) const;
 };
