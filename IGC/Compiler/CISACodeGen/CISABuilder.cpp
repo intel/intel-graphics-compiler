@@ -4170,8 +4170,7 @@ void CEncoder::InitVISABuilderOptions(TARGET_PLATFORM VISAPlatform, bool canAbor
     }
   }
 
-  if (m_program->m_Platform->hasFusedEU() && !pCtx->getModuleMetaData()->compOpt.DisableEUFusion &&
-      IGC_IS_FLAG_ENABLED(EnableCallWA)) {
+  if (m_program->m_Platform->requireCallWA() && !pCtx->getModuleMetaData()->compOpt.DisableEUFusion) {
     bool forceNoWA = false;
     if (context->type == ShaderType::OPENCL_SHADER) {
       auto ClContext = static_cast<OpenCLProgramContext *>(context);

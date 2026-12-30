@@ -1086,9 +1086,12 @@ public:
     return m_platformInfo.eRenderCoreFamily >= IGFX_GEN12_CORE && !isCoreChildOf(IGFX_XE_HPC_CORE);
   }
 
-  bool requireCallWA() const {
-    return IGC_IS_FLAG_ENABLED(EnableCallWA) && hasFusedEU() && (getWATable().Wa_14016243945 == false);
-  }
+  // Also gates vISA fusedCallWA in CISABuilder.
+  bool requireCallWA() const { return IGC_IS_FLAG_ENABLED(EnableCallWA) && hasFusedEU(); }
+
+  // No FCC with the call WA, except on MTL/ARL (Wa_14016243945): there, cloning shared
+  // -O0 stack calls into every kernel costs far more compile time than indirect calls.
+  bool disableFunctionCloningForCallWA() const { return requireCallWA() && !getWATable().Wa_14016243945; }
 
   // switchjmp is used on XeHPC and later, as in VC (vISA rejects it with fused
   // EUs), and only when scalar jumps (jmpi) are enabled.
