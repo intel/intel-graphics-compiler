@@ -520,6 +520,10 @@ class BB_Scheduler {
   // The most recent schedule result.
   std::vector<G4_INST *> schedule;
   unsigned CycleEstimation = 0;
+  // The block pressure of the schedule evaluated by the last
+  // commitIfBeneficial call, or the max value if it was rejected before
+  // evaluation.
+  unsigned LastNewRPE = std::numeric_limits<unsigned>::max();
   // save the original list before any scheduling
   INST_LIST OrigInstList;
 
@@ -554,7 +558,7 @@ public:
                              bool UseSubtreeHeuristic = false);
 
 private:
-  void LatencyScheduling(unsigned GroupingThreshold);
+  void LatencyScheduling(const std::vector<unsigned> &Segments);
   bool verifyScheduling();
 
   // Relocate pseudo-kills right before its successors.
@@ -1609,9 +1613,15 @@ class LatencyQueue : public QueueBase {
   // Assign a priority to each node.
   std::vector<unsigned> Priorities;
 
-  // Map each instruction to a group ID. Instructions in the same
-  // group will be scheduled for latency.
-  std::map<G4_INST *, unsigned> GroupInfo;
+  // Map each node (indexed by node ID) to a group ID. Instructions in the same
+  // group will be scheduled for latency. Nodes without an instruction (entry
+  // and exit) use NullGroup, which tracks the current group.
+  std::vector<unsigned> GroupInfo;
+  unsigned NullGroup = 0;
+
+  unsigned getGroup(const preNode *N) const {
+    return N->getInst() ? GroupInfo[N->getID()] : NullGroup;
+  }
 
   // Instruction latency information.
   const LatencyTable &LT;
@@ -1624,17 +1634,17 @@ class LatencyQueue : public QueueBase {
   std::priority_queue<preNode *, std::vector<preNode *>,
                       std::function<bool(preNode *, preNode *)>>
       HoldList;
-  // The register-pressure limit we use to decide sub-blocking
-  unsigned GroupingPressureLimit;
+  // The group boundaries of the block (see computeLatencyGroupSegments).
+  const std::vector<unsigned> &Segments;
 
   AregUsage<G4_FLAG> FlagUsage;
 
 public:
   LatencyQueue(preDDD &ddd, RegisterPressure &rp, SchedConfig config,
-               const LatencyTable &LT, unsigned GroupingThreshold)
+               const LatencyTable &LT, const std::vector<unsigned> &Segments)
       : QueueBase(ddd, rp, config), LT(LT),
         HoldList([this](preNode *a, preNode *b) { return compareHold(a, b); }),
-        GroupingPressureLimit(GroupingThreshold),
+        Segments(Segments),
         FlagUsage(ddd.getKernel().fg.builder->getNumFlagRegisters()) {
     init();
   }
@@ -1686,11 +1696,11 @@ public:
       vASSERT(HoldList.empty());
       return;
     }
-    GroupInfo[nullptr] = CurGroup;
+    NullGroup = CurGroup;
     // move inst out of hold-list based on current group and cycle
     while (!HoldList.empty()) {
       preNode *N = HoldList.top();
-      if (GroupInfo[N->getInst()] <= CurGroup &&
+      if (getGroup(N) <= CurGroup &&
           N->getReadyCycle() <= CurCycle) {
         HoldList.pop();
         ReadyList.push_back(N);
@@ -1703,10 +1713,10 @@ public:
     if (ReadyList.empty() && !HoldList.empty()) {
       preNode *N = HoldList.top();
       CurCycle = std::max(CurCycle, N->getReadyCycle());
-      CurGroup = std::max(CurGroup, GroupInfo[N->getInst()]);
+      CurGroup = std::max(CurGroup, getGroup(N));
       do {
         preNode *N = HoldList.top();
-        if (GroupInfo[N->getInst()] <= CurGroup &&
+        if (getGroup(N) <= CurGroup &&
             N->getReadyCycle() <= CurCycle) {
           HoldList.pop();
           ReadyList.push_back(N);
@@ -1832,8 +1842,8 @@ private:
       return Res.value() == &TryCand;
 
     // Group ID has higher priority, smaller ID means higher priority.
-    unsigned CandGID = GroupInfo[Cand.Node->getInst()];
-    unsigned TryCandGID = GroupInfo[TryCand.Node->getInst()];
+    unsigned CandGID = getGroup(Cand.Node);
+    unsigned TryCandGID = getGroup(TryCand.Node);
     if (auto Res = tryLess(TryCandGID, CandGID, TryCand, Cand, NodeGroup))
       return Res.value() == &TryCand;
 
@@ -1875,6 +1885,10 @@ private:
 
 } // namespace
 
+static std::vector<unsigned>
+computeLatencyGroupSegments(G4_BB *BB, const RegisterPressure &rp,
+                            unsigned GroupingPressureLimit);
+
 bool BB_Scheduler::scheduleBlockForLatency(unsigned &MaxPressure,
                                            bool ReassignID,
                                            unsigned UpperBoundGRF) {
@@ -1915,6 +1929,20 @@ bool BB_Scheduler::scheduleBlockForLatency(unsigned &MaxPressure,
   unsigned SavedEstimation = 0;
   std::vector<G4_INST *> SavedSchedule;
 
+  // Every attempt starts from the same instruction order and the schedule
+  // only depends on the grouping threshold through the group segments, so
+  // attempts producing the same segments produce the same schedule. Remember
+  // the evaluated attempts to avoid scheduling the block again.
+  struct LatencyAttempt {
+    std::vector<unsigned> Segments;
+    std::vector<G4_INST *> Schedule;
+    // Local ids set on the instructions by LatencyScheduling.
+    std::vector<int> LocalIds;
+    unsigned CycleEstimation;
+    unsigned NewRPE;
+  };
+  std::vector<LatencyAttempt> Attempts;
+
   for (; NumGrfs <= UpperBoundGRF; NumGrfs += 32) {
     // try grouping-threshold decremently until we find a schedule likely won't
     // spill
@@ -1948,10 +1976,42 @@ bool BB_Scheduler::scheduleBlockForLatency(unsigned &MaxPressure,
         GroupingThreshold = Thresholds[i];
       }
 
-      ddd.reset(ReassignID);
-      ReassignID = false; // only reassign inst-local-id at most once
-      LatencyScheduling(unsigned(GroupingThreshold * Ratio));
-      if (commitIfBeneficial(MaxPressure, /*IsTopDown*/ true, NumGrfs)) {
+      std::vector<unsigned> Segments = computeLatencyGroupSegments(
+          getBB(), rp, unsigned(GroupingThreshold * Ratio));
+      auto Prev = std::find_if(
+          Attempts.begin(), Attempts.end(),
+          [&](const LatencyAttempt &A) { return A.Segments == Segments; });
+      if (Prev != Attempts.end()) {
+        // Replay the side effects of the identical attempt.
+        schedule = Prev->Schedule;
+        CycleEstimation = Prev->CycleEstimation;
+        for (size_t k = 0; k < schedule.size(); ++k)
+          schedule[k]->setLocalId(Prev->LocalIds[k]);
+        SCHED_DUMP(std::cerr << "reuse the schedule of an identical attempt\n");
+        // It would be rejected again. This mirrors the latency branch of
+        // commitIfBeneficial (UseLatency && IsTopDown), which rejects exactly
+        // when the pressure is over this threshold. The pressure-reduction
+        // branch has other rules, so reuse relies on UseLatency, which
+        // tryLatencyHiding checks above.
+        vASSERT(config.UseLatency);
+        if (Prev->NewRPE > getLatencyHidingThreshold(kernel, NumGrfs))
+          continue;
+      } else {
+        ddd.reset(ReassignID);
+        ReassignID = false; // only reassign inst-local-id at most once
+        LatencyScheduling(Segments);
+      }
+      bool Committed =
+          commitIfBeneficial(MaxPressure, /*IsTopDown*/ true, NumGrfs);
+      if (Prev == Attempts.end()) {
+        LatencyAttempt A{std::move(Segments), schedule, {}, CycleEstimation,
+                         LastNewRPE};
+        A.LocalIds.reserve(schedule.size());
+        for (auto Inst : schedule)
+          A.LocalIds.push_back(Inst->getLocalId());
+        Attempts.push_back(std::move(A));
+      }
+      if (Committed) {
         if (NumGrfs >= UpperBoundGRF && SavedEstimation == 0) {
           SCHED_DUMP(rp.dump(ddd.getBB(), "After scheduling for latency, "));
           return true;
@@ -2001,9 +2061,9 @@ bool BB_Scheduler::scheduleBlockForLatency(unsigned &MaxPressure,
 }
 
 // Scheduling block to hide latency (top down).
-void BB_Scheduler::LatencyScheduling(unsigned GroupingThreshold) {
+void BB_Scheduler::LatencyScheduling(const std::vector<unsigned> &Segments) {
   schedule.clear();
-  LatencyQueue Q(ddd, rp, config, LT, GroupingThreshold);
+  LatencyQueue Q(ddd, rp, config, LT, Segments);
   Q.push(ddd.getEntryNode());
 
   unsigned CurrentCycle = 0;
@@ -2122,9 +2182,13 @@ static void mergeSegments(const std::vector<unsigned> &RPtrace,
     Segments.push_back(Min.back());
 }
 
-void LatencyQueue::init() {
-  G4_BB *BB = ddd.getBB();
-
+// Compute the group boundaries used by latency scheduling for the current
+// instruction order of BB under the given grouping pressure limit. An empty
+// result means the whole block is a single group. The latency schedule only
+// depends on the grouping pressure limit through this result.
+static std::vector<unsigned>
+computeLatencyGroupSegments(G4_BB *BB, const RegisterPressure &rp,
+                            unsigned GroupingPressureLimit) {
   // Scan block forward and group instructions, without causing
   // excessive pressure increase. First collect the register
   // pressure trace in this block.
@@ -2160,41 +2224,46 @@ void LatencyQueue::init() {
       Min.push_back(i);
   }
 
-  if (Max.size() <= 1 || Min.size() <= 1) {
-    // Simple case, there is only a single group.
-    for (auto Inst : *BB)
-      GroupInfo[Inst] = 0;
-  } else {
-    // Multiple high/low pressure segments. We merge consective segments
-    // without breaking rpe limit. E.g. given [A, B, C, D, E] with A < B >
-    // C and C < D > E, B, D are local maximum and C is a local minimum.
-    // We merge [A, B, C] with [C, D, E] when B + D - C <= THRESHOLD,
-    // resulting a larger segment [A, B + D - C, E]. Approximately,
-    // B + D - C bounds the maximal pressure in this merged segment [A, E].
-    // Otherwise, do not merge [A, C] with [C, E], C ends the current group,
-    // and starts a new group.
-    //
-    std::vector<unsigned> Segments;
-    mergeSegments(RPtrace, Max, Min, Segments, GroupingPressureLimit);
+  // Simple case, there is only a single group.
+  std::vector<unsigned> Segments;
+  if (Max.size() <= 1 || Min.size() <= 1)
+    return Segments;
 
-    // Iterate segments and assign a group id to each insstruction.
-    unsigned i = 0;
-    unsigned j = 0;
-    for (auto Inst : *BB) {
-      if (j >= Segments.size()) {
-        GroupInfo[Inst] = j;
-      } else if (i < Segments[j]) {
-        GroupInfo[Inst] = j;
-      } else {
-        GroupInfo[Inst] = j;
-        ++j;
-      }
-      ++i;
-    }
-  }
+  // Multiple high/low pressure segments. We merge consective segments
+  // without breaking rpe limit. E.g. given [A, B, C, D, E] with A < B >
+  // C and C < D > E, B, D are local maximum and C is a local minimum.
+  // We merge [A, B, C] with [C, D, E] when B + D - C <= THRESHOLD,
+  // resulting a larger segment [A, B + D - C, E]. Approximately,
+  // B + D - C bounds the maximal pressure in this merged segment [A, E].
+  // Otherwise, do not merge [A, C] with [C, E], C ends the current group,
+  // and starts a new group.
+  //
+  mergeSegments(RPtrace, Max, Min, Segments, GroupingPressureLimit);
+  return Segments;
+}
 
+void LatencyQueue::init() {
+  G4_BB *BB = ddd.getBB();
   auto &Nodes = ddd.getNodes();
   unsigned N = (unsigned)Nodes.size();
+  vASSERT(N == BB->size());
+
+  // Iterate segments and assign a group id to each insstruction. Nodes are in
+  // reverse instruction order: Nodes[N - 1 - Pos] is the instruction at
+  // position Pos of the block. Instruction local ids cannot be used here, as
+  // relocatePseudoKills() leaves them in the order of the last schedule.
+  GroupInfo.assign(N, 0);
+  unsigned Pos = 0;
+  unsigned GID = 0;
+  for (auto Inst : *BB) {
+    preNode *Node = Nodes[N - 1 - Pos];
+    vASSERT(Node->getInst() == Inst && Node->getID() < N);
+    GroupInfo[Node->getID()] = GID;
+    if (GID < Segments.size() && Pos >= Segments[GID])
+      ++GID;
+    ++Pos;
+  }
+
   Priorities.resize(N, 0);
   for (unsigned i = 0; i < N; ++i)
     Priorities[i] = calculatePriority(Nodes[i]);
@@ -2203,7 +2272,7 @@ void LatencyQueue::init() {
     std::cerr << "\n\n";
     for (auto I = Nodes.rbegin(); I != Nodes.rend(); ++I) {
         std::cerr << "(GroupId, Priority, RPE) = ("
-                  << std::setw(2)<< GroupInfo[(*I)->getInst()]
+                  << std::setw(2)<< getGroup(*I)
                   << ", " << std::setw(4) << Priorities[(*I)->getID()]
                   << ", " << std::setw(3)<< rp.getPressure((*I)->getInst())
                   << ") ";
@@ -2273,12 +2342,10 @@ unsigned LatencyQueue::calculatePriority(preNode *N) {
 bool LatencyQueue::compareHold(preNode *N1, preNode *N2) {
   vASSERT(N1->getID() != N2->getID());
   vASSERT(N1->getInst() && N2->getInst());
-  G4_INST *Inst1 = N1->getInst();
-  G4_INST *Inst2 = N2->getInst();
 
   // Group ID has higher priority, smaller ID means higher priority.
-  unsigned GID1 = GroupInfo[Inst1];
-  unsigned GID2 = GroupInfo[Inst2];
+  unsigned GID1 = getGroup(N1);
+  unsigned GID2 = getGroup(N2);
   if (GID1 > GID2)
     return true;
   if (GID1 < GID2)
@@ -2378,6 +2445,7 @@ void BB_Scheduler::relocatePseudoKills() {
 // Commit this scheduling if it is better.
 bool BB_Scheduler::commitIfBeneficial(unsigned &MaxRPE, bool IsTopDown,
                                       unsigned NumGrfs) {
+  LastNewRPE = std::numeric_limits<unsigned>::max();
   INST_LIST &CurInsts = getBB()->getInstList();
   if (schedule.size() != CurInsts.size()) {
     SCHED_DUMP(std::cerr << "schedule reverted due to mischeduling.\n\n");
@@ -2403,6 +2471,7 @@ bool BB_Scheduler::commitIfBeneficial(unsigned &MaxRPE, bool IsTopDown,
 
   rp.recompute(getBB());
   unsigned NewRPE = rp.getPressure(getBB());
+  LastNewRPE = NewRPE;
   unsigned LatencyPressureThreshold =
       getLatencyHidingThreshold(kernel, NumGrfs);
   if (config.UseLatency && IsTopDown) {
