@@ -6032,15 +6032,26 @@ bool CodeGenPatternMatch::MatchAdd3(Instruction &I) {
       }
     }
 
+    if (!SkipMultiUseFold)
+      return true;
+
+    if (Add2->hasOneUse()) {
+      // Keep a loop-invariant BFN, ADD3 or IMAD when folding would carry both
+      // inputs through the loop instead of one result and save no instruction.
+      if (Add2->getParent() == I.getParent())
+        return true;
+      Loop *L = LI->getLoopFor(I.getParent());
+      if (!L || L->contains(Add2))
+        return true;
+      auto NeedsRegister = [&](Value *V) { return V->hasOneUse() && !IsConstOrSimdConstExpr(V); };
+      return !llvm::all_of(Add2->operands(), NeedsRegister) || !AbsorbsOperand(Add2);
+    }
+
     // If Add2 has other users, each of them costs one instruction whether it reads Add2 or folds Add2's operands (as
     // this add3 would). Folding pays off only if those operands are needed anyway; if Add2's own match absorbs one of
     // them (a single-use add/sub into an add3, or a single-use mul into a mad), reading Add2 here instead saves
     // materializing that operand. Typical case: the conditional `x + (2^k-1)` of a signed division by 2^k, where the
     // sum x also feeds the is-neg compare (IntDivConstantReduction).
-    if (!SkipMultiUseFold || Add2->hasOneUse()) {
-      return true;
-    }
-
     if (!AbsorbsOperand(Add2)) {
       return true;
     }
