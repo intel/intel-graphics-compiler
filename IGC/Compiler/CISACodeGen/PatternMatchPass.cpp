@@ -5382,8 +5382,9 @@ bool CodeGenPatternMatch::MatchFunnelShiftRotate(llvm::IntrinsicInst &I) {
   // Found the pattern.
   funnelShiftRotatePattern *pattern = new (m_allocator) funnelShiftRotatePattern();
   pattern->instruction = &I;
-  pattern->sources[0] = GetSource(A, true, false, IsSourceOfSample(&I));
-  pattern->sources[1] = GetSource(Amt, true, false, IsSourceOfSample(&I));
+  // rol and ror do not support source modifiers.
+  pattern->sources[0] = GetSource(A, false, false, IsSourceOfSample(&I));
+  pattern->sources[1] = GetSource(Amt, false, false, IsSourceOfSample(&I));
 
   AddPattern(pattern);
   return true;
