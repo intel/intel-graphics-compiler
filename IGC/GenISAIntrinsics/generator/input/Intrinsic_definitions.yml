@@ -10111,6 +10111,7 @@ intrinsics:
                 type_definition: *i32
                 comment: "V - num blocks (2 for simple 2d block read)"
         attributes:
+            - !AttributeID "Convergent"
             - !AttributeID "NoUnwind"
             - !AttributeID "WillReturn"
         memory_effects:
@@ -10129,6 +10130,7 @@ intrinsics:
                 type_definition: *ref_0_
                 comment: "input : address payload to be copied"
         attributes:
+            - !AttributeID "Convergent"
             - !AttributeID "NoUnwind"
             - !AttributeID "WillReturn"
         memory_effects:
@@ -10160,6 +10162,7 @@ intrinsics:
                 comment: "arg3: false : AP[arg1] = arg2;        true : AP[arg1] +=\
                     \ arg2"
         attributes:
+            - !AttributeID "Convergent"
             - !AttributeID "NoUnwind"
             - !AttributeID "WillReturn"
         memory_effects:
