@@ -17,6 +17,7 @@ SPDX-License-Identifier: MIT
 #include <llvm/IR/Function.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Constants.h>
+#include <llvm/IR/InlineAsm.h>
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/Support/CommandLine.h>
 #include "common/LLVMWarningsPop.hpp"
@@ -127,6 +128,7 @@ void CheckInstrTypes::print(llvm::raw_ostream &OS) const {
   OS << "\nhasIndirectCall: " << g_InstrTypes.hasIndirectCall;
   OS << "\nhasInlineAsm: " << g_InstrTypes.hasInlineAsm;
   OS << "\nhasInlineAsmPointerAccess: " << g_InstrTypes.hasInlineAsmPointerAccess;
+  OS << "\nhasInlineAsmNamedBarrier: " << g_InstrTypes.hasInlineAsmNamedBarrier;
   OS << "\nhasIndirectBranch: " << g_InstrTypes.hasIndirectBranch;
   OS << "\nhasFunctionAddressTaken: " << g_InstrTypes.hasFunctionAddressTaken;
   OS << "\nhasSel: " << g_InstrTypes.hasSel;
@@ -226,6 +228,9 @@ void CheckInstrTypes::visitCallInst(CallInst &C) {
   if (calledFunc == NULL) {
     if (C.isInlineAsm()) {
       g_InstrTypes.hasInlineAsm = true;
+      // Named barriers in inline vISA are not counted in NBarrierCnt; allowATOB() needs to see them.
+      if (cast<InlineAsm>(C.getCalledOperand())->getAsmString().contains("nbarrier"))
+        g_InstrTypes.hasInlineAsmNamedBarrier = true;
       for (unsigned i = 0; i < IGCLLVM::getNumArgOperands(&C); i++) {
         Type *opndTy = C.getArgOperand(i)->getType();
         if (opndTy->isPointerTy() && (cast<PointerType>(opndTy)->getAddressSpace() == ADDRESS_SPACE_GLOBAL ||
