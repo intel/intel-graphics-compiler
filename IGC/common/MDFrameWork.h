@@ -407,6 +407,7 @@ enum class ShaderTypeMD
         bool hasSyncRTCalls = false;
         bool hasPrintfCalls = false;
         bool hasDPAS = false;
+        uint32_t NBarrierCnt = 0;
         bool requireAssertBuffer = false;
         bool requireSyncBuffer = false;
         bool requireProgrammaticWait = false;

@@ -10,6 +10,9 @@ SPDX-License-Identifier: MIT
 #include "Compiler/Optimizer/OpenCLPasses/KernelArgs/KernelArgs.hpp"
 #include "Compiler/IGCPassSupport.h"
 #include "common/LLVMWarningsPush.hpp"
+#include <llvm/ADT/DepthFirstIterator.h>
+#include <llvm/ADT/MapVector.h>
+#include <llvm/Analysis/CallGraph.h>
 #include <llvm/IR/Function.h>
 #include "common/LLVMWarningsPop.hpp"
 #include "llvmWrapper/IR/DerivedTypes.h"
@@ -74,9 +77,56 @@ void NamedBarriersResolution::initGlobalVariables(llvm::Module *Module, llvm::Ty
 #endif // #ifndef DX_ONLY_IGC
 }
 
+void NamedBarriersResolution::AssignNamedBarrierIDs(Module &M, Function *NBarrierInitF, ModuleMetaData *pModMD) {
+  // Kernels that may reach each function. An address-taken function may be reached from any kernel.
+  SmallVector<Function *, 8> addressTaken;
+  for (Function &F : M)
+    if (F.hasAddressTaken())
+      addressTaken.push_back(&F);
+  CallGraph CG(M);
+  DenseMap<Function *, SmallVector<Function *, 4>> kernels;
+  for (Function &K : M) {
+    if (K.getCallingConv() != CallingConv::SPIR_KERNEL)
+      continue;
+    df_iterator_default_set<CallGraphNode *> visited;
+    auto reach = [&](Function *Root) {
+      for (CallGraphNode *N : depth_first_ext(CG[Root], visited))
+        if (Function *F = N->getFunction())
+          kernels[F].push_back(&K);
+    };
+    reach(&K);
+    for (Function *F : addressTaken)
+      reach(F);
+  }
+
+  MapVector<Function *, uint32_t> numInits;
+  for (User *U : NBarrierInitF->users())
+    if (auto *CI = dyn_cast<CallInst>(U))
+      numInits[CI->getFunction()]++;
+
+  // IDs only need to be unique within a kernel. Each function's IDs follow the highest ID taken in the
+  // kernels reaching it; functions reached from more than one kernel are numbered first.
+  for (bool shared : {true, false}) {
+    for (auto &[F, n] : numInits) {
+      auto &reaching = kernels[F];
+      if ((reaching.size() != 1) != shared)
+        continue;
+      uint32_t lastID = 0;
+      for (Function *K : reaching)
+        lastID = std::max(lastID, pModMD->FuncMD[K].NBarrierCnt);
+      m_LastIDInFunction[F] = lastID;
+      for (Function *K : reaching)
+        pModMD->FuncMD[K].NBarrierCnt = lastID + n;
+    }
+  }
+}
+
 bool NamedBarriersResolution::run(Module &M, ModuleMetaData *pModMD) {
   Function *nbarrierInitF = nullptr;
   Function *nbarrierBarrierF = nullptr;
+  Function *initF = M.getFunction(NAMED_BARRIERS_INIT);
+  if (initF && NamedBarrierHWSupport(m_GFX_CORE))
+    AssignNamedBarrierIDs(M, initF, pModMD);
 
   for (auto &func : M.getFunctionList()) {
     StringRef funcName = func.getName();
@@ -166,12 +216,12 @@ void NamedBarriersResolution::HandleNamedBarrierInitHW(CallInst &NBarrierInitCal
 #ifndef DX_ONLY_IGC
 #ifndef VK_ONLY_IGC
   m_CountNamedBarriers++;
-  IGC_ASSERT_MESSAGE(m_CountNamedBarriers <= GetMaxNamedBarriers(),
+  int id = ++m_LastIDInFunction[NBarrierInitCall.getFunction()];
+  IGC_ASSERT_MESSAGE(id <= GetMaxNamedBarriers(),
                      "NamedBarriersResolution : We crossed the max of amount of named barriers!");
   Module *module = NBarrierInitCall.getModule();
 
-  Value *threadGroupNBarrierID =
-      (Value *)ConstantInt::get(Type::getInt32Ty(module->getContext()), m_CountNamedBarriers, true);
+  Value *threadGroupNBarrierID = (Value *)ConstantInt::get(Type::getInt32Ty(module->getContext()), id, true);
   Value *pointerToNBarrierStruct = FindAllocStructNBarrier((Value *)(&NBarrierInitCall), true);
 
   s_namedBarrierInfo structNb;

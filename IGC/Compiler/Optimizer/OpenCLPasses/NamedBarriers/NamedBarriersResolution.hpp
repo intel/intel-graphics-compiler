@@ -84,6 +84,10 @@ private:
 
   llvm::DenseMap<llvm::Value *, s_namedBarrierInfo> m_MapInitToID;
 
+  /// @brief  Sets each kernel's NBarrierCnt and the first named barrier ID of each function.
+  void AssignNamedBarrierIDs(llvm::Module &M, llvm::Function *NBarrierInitF, ModuleMetaData *pModMD);
+  llvm::DenseMap<llvm::Function *, int> m_LastIDInFunction;
+
   void HandleNamedBarrierInitHW(llvm::CallInst &NBarrierInitCall);
   void HandleNamedBarrierSyncHW(llvm::CallInst &NBarrierSyncCall);
 };
