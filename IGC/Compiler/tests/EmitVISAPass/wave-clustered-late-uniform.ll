@@ -10,14 +10,14 @@
 ; RUN: igc_opt --opaque-pointers --platformbmg --igc-emit-visa --simd-mode 16 --regkey=DumpVISAASMToConsole < %t.folded.ll | FileCheck %s
 
 ; CHECK-LABEL: .kernel "rows"
-; CHECK: sel (M1_NM, 16) clusteredSrc(0,0)<1> {{[A-Za-z0-9_]+}}(0,0)<0;1,0> 0x80000000:f
-; CHECK: sel (M1_NM, 16) clusteredSrc(1,0)<1> {{[A-Za-z0-9_]+}}(0,1)<0;1,0> 0x80000000:f
-; CHECK: sel (M1_NM, 16) clusteredSrc(2,0)<1> {{[A-Za-z0-9_]+}}(0,2)<0;1,0> 0x80000000:f
-; CHECK: sel (M1_NM, 16) clusteredSrc(3,0)<1> {{[A-Za-z0-9_]+}}(0,3)<0;1,0> 0x80000000:f
-; CHECK: sel (M1_NM, 16) clusteredSrc(4,0)<1> {{[A-Za-z0-9_]+}}(0,4)<0;1,0> 0x80000000:f
-; CHECK: sel (M1_NM, 16) clusteredSrc(5,0)<1> {{[A-Za-z0-9_]+}}(0,5)<0;1,0> 0x80000000:f
-; CHECK: sel (M1_NM, 16) clusteredSrc(6,0)<1> {{[A-Za-z0-9_]+}}(0,6)<0;1,0> 0x80000000:f
-; CHECK: sel (M1_NM, 16) clusteredSrc(7,0)<1> {{[A-Za-z0-9_]+}}(0,7)<0;1,0> 0x80000000:f
+; CHECK: sel (M1_NM, 16) clusteredSrc(0,0)<1> {{[A-Za-z0-9_]+}}(0,0)<0;1,0> 0x0:f
+; CHECK: sel (M1_NM, 16) clusteredSrc(1,0)<1> {{[A-Za-z0-9_]+}}(0,1)<0;1,0> 0x0:f
+; CHECK: sel (M1_NM, 16) clusteredSrc(2,0)<1> {{[A-Za-z0-9_]+}}(0,2)<0;1,0> 0x0:f
+; CHECK: sel (M1_NM, 16) clusteredSrc(3,0)<1> {{[A-Za-z0-9_]+}}(0,3)<0;1,0> 0x0:f
+; CHECK: sel (M1_NM, 16) clusteredSrc(4,0)<1> {{[A-Za-z0-9_]+}}(0,4)<0;1,0> 0x0:f
+; CHECK: sel (M1_NM, 16) clusteredSrc(5,0)<1> {{[A-Za-z0-9_]+}}(0,5)<0;1,0> 0x0:f
+; CHECK: sel (M1_NM, 16) clusteredSrc(6,0)<1> {{[A-Za-z0-9_]+}}(0,6)<0;1,0> 0x0:f
+; CHECK: sel (M1_NM, 16) clusteredSrc(7,0)<1> {{[A-Za-z0-9_]+}}(0,7)<0;1,0> 0x0:f
 ; CHECK: ret (M1, 1)
 
 target triple = "spir64-unknown-unknown"

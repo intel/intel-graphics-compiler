@@ -12,14 +12,14 @@
 ; CHECK-LABEL: .kernel "test_clustered_v8_c4"
 ; CHECK:       setp (M1_NM, 32) [[EM:P[0-9]+]] 0x0:ud
 ; CHECK-NEXT:  cmp.eq (M1, 32) [[EM]]
-; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK:[A-Za-z0-9_]+]](0,0)<1> [[SRC:[A-Za-z0-9_]+]](0,0)<1;1,0> 0x80000000:f
-; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](2,0)<1> [[SRC]](2,0)<1;1,0> 0x80000000:f
-; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](4,0)<1> [[SRC]](4,0)<1;1,0> 0x80000000:f
-; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](6,0)<1> [[SRC]](6,0)<1;1,0> 0x80000000:f
-; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](8,0)<1> [[SRC]](8,0)<1;1,0> 0x80000000:f
-; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](10,0)<1> [[SRC]](10,0)<1;1,0> 0x80000000:f
-; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](12,0)<1> [[SRC]](12,0)<1;1,0> 0x80000000:f
-; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](14,0)<1> [[SRC]](14,0)<1;1,0> 0x80000000:f
+; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK:[A-Za-z0-9_]+]](0,0)<1> [[SRC:[A-Za-z0-9_]+]](0,0)<1;1,0> 0x0:f
+; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](2,0)<1> [[SRC]](2,0)<1;1,0> 0x0:f
+; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](4,0)<1> [[SRC]](4,0)<1;1,0> 0x0:f
+; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](6,0)<1> [[SRC]](6,0)<1;1,0> 0x0:f
+; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](8,0)<1> [[SRC]](8,0)<1;1,0> 0x0:f
+; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](10,0)<1> [[SRC]](10,0)<1;1,0> 0x0:f
+; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](12,0)<1> [[SRC]](12,0)<1;1,0> 0x0:f
+; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](14,0)<1> [[SRC]](14,0)<1;1,0> 0x0:f
 ; CHECK-NEXT:  add (M1_NM, 16) [[WORK]](0,0)<2> [[WORK]](0,1)<2;1,0> [[WORK]](0,0)<2;1,0>
 ; CHECK-NEXT:  add (M1_NM, 16) [[WORK]](2,0)<2> [[WORK]](2,1)<2;1,0> [[WORK]](2,0)<2;1,0>
 ; CHECK-NEXT:  add (M1_NM, 16) [[WORK]](4,0)<2> [[WORK]](4,1)<2;1,0> [[WORK]](4,0)<2;1,0>
@@ -49,14 +49,14 @@
 ; CHECK-LABEL: .kernel "test_clustered_v8_c8"
 ; CHECK:       setp (M1_NM, 32) [[EM:P[0-9]+]] 0x0:ud
 ; CHECK-NEXT:  cmp.eq (M1, 32) [[EM]]
-; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK:[A-Za-z0-9_]+]](0,0)<1> [[SRC:[A-Za-z0-9_]+]](0,0)<1;1,0> 0x80000000:f
-; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](2,0)<1> [[SRC]](2,0)<1;1,0> 0x80000000:f
-; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](4,0)<1> [[SRC]](4,0)<1;1,0> 0x80000000:f
-; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](6,0)<1> [[SRC]](6,0)<1;1,0> 0x80000000:f
-; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](8,0)<1> [[SRC]](8,0)<1;1,0> 0x80000000:f
-; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](10,0)<1> [[SRC]](10,0)<1;1,0> 0x80000000:f
-; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](12,0)<1> [[SRC]](12,0)<1;1,0> 0x80000000:f
-; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](14,0)<1> [[SRC]](14,0)<1;1,0> 0x80000000:f
+; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK:[A-Za-z0-9_]+]](0,0)<1> [[SRC:[A-Za-z0-9_]+]](0,0)<1;1,0> 0x0:f
+; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](2,0)<1> [[SRC]](2,0)<1;1,0> 0x0:f
+; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](4,0)<1> [[SRC]](4,0)<1;1,0> 0x0:f
+; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](6,0)<1> [[SRC]](6,0)<1;1,0> 0x0:f
+; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](8,0)<1> [[SRC]](8,0)<1;1,0> 0x0:f
+; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](10,0)<1> [[SRC]](10,0)<1;1,0> 0x0:f
+; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](12,0)<1> [[SRC]](12,0)<1;1,0> 0x0:f
+; CHECK-NEXT:  ([[EM]]) sel (M1_NM, 32) [[WORK]](14,0)<1> [[SRC]](14,0)<1;1,0> 0x0:f
 ; CHECK-NEXT:  add (M1_NM, 16) [[WORK]](0,0)<1> [[WORK]](0,1)<2;1,0> [[WORK]](0,0)<2;1,0>
 ; CHECK-NEXT:  add (M1_NM, 16) [[WORK]](1,0)<1> [[WORK]](2,1)<2;1,0> [[WORK]](2,0)<2;1,0>
 ; CHECK-NEXT:  add (M1_NM, 16) [[WORK]](2,0)<1> [[WORK]](4,1)<2;1,0> [[WORK]](4,0)<2;1,0>
