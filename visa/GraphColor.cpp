@@ -8310,6 +8310,39 @@ bool GraphColor::assignColors(ColorHeuristic colorHeuristicGRF,
   // between parent/child since doing so cannot result in a coalesceable
   // assignment.
 
+  // On a VRT spill retry, a long chain of MADs can read all three
+  // operands from the same bank. A wide vector supplies consecutive
+  // GRFs, so use its channel offset as a bank hint for the scalarized
+  // accumulator. Never override mandatory alignment or force a spill.
+  std::unordered_map<G4_Declare *, BankAlign> preferred;
+  if (rFile == G4_GRF && !allocFromBanks && kernel.useAutoGRFSelection() &&
+      (kernel.getuInt32Option(vISA_preRA_ScheduleCtrl) & (1u << 7))) {
+    const unsigned grfBytes = kernel.numEltPerGRF<Type_UB>();
+    for (auto *bb : kernel.fg) {
+      for (auto *inst : *bb) {
+        if (inst->opcode() != G4_mad || inst->getExecType() != Type_F)
+          continue;
+        auto *src0 = inst->getSrc(0);
+        auto *src1 = inst->getSrc(1);
+        auto *src2 = inst->getSrc(2);
+        if (!src0->isSrcRegRegion() || !src1->isSrcRegRegion() || !src2->isSrcRegRegion())
+          continue;
+        auto *a = src0->getTopDcl();
+        auto *b = src1->getTopDcl();
+        auto *c = src2->getTopDcl();
+        if (!a || !b || !c || b->getNumRows() < 4 || c->getByteSize() != grfBytes)
+          continue;
+        unsigned bank = (src1->getLeftBound() / grfBytes) & 1;
+        if (a->getNumRows() > 1 && ((src0->getLeftBound() / grfBytes) & 1) != bank)
+          continue;
+        BankAlign hint = bank ? BankAlign::Even : BankAlign::Odd;
+        auto [it, inserted] = preferred.emplace(c, hint);
+        if (!inserted && it->second != hint)
+          it->second = BankAlign::Either;
+      }
+    }
+  }
+
   auto assignColor = [&](LiveRange *lr) {
     auto lrVar = lr->getVar();
 
@@ -8367,10 +8400,15 @@ bool GraphColor::assignColors(ColorHeuristic colorHeuristicGRF,
           failed_alloc |= !regUsage.assignGRFRegsFromBanks(
               lr, align, lr->getForbidden(), heuristic, oneGRFBankDivision);
         } else {
-          failed_alloc |= !regUsage.assignRegs(
-              highInternalConflict, lr, lr->getForbidden(), align,
-              gra.getSubRegAlign(lrVar->getDeclare()), heuristic,
-              lr->getSpillCost());
+          auto tryAssign = [&](BankAlign bank) {
+            return regUsage.assignRegs(highInternalConflict, lr, lr->getForbidden(), bank,
+                                       gra.getSubRegAlign(lrVar->getDeclare()), heuristic,
+                                       lr->getSpillCost());
+          };
+          auto it = preferred.find(dcl);
+          if (align != BankAlign::Either || it == preferred.end() ||
+              it->second == BankAlign::Either || !tryAssign(it->second))
+            failed_alloc |= !tryAssign(align);
         }
       }
 

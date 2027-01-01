@@ -112,6 +112,7 @@ class MemOpt : public FunctionPass {
 
   bool AllowNegativeSymPtrsForLoad = false;
   bool AllowVector8LoadStore = false;
+  bool AllowWideRetryLoads = false;
 
   // Map of profit vector lengths per scalar type. Each entry specifies the
   // profit vector length of a given scalar type.
@@ -645,6 +646,15 @@ bool MemOpt::runOnFunction(Function &F) {
 
   if (ProfitVectorLengths.empty())
     buildProfitVectorLengths(F);
+
+  // Keep the shared store and load profitability table unchanged. Only
+  // the retried kernel can amortize the address calculation of adjacent
+  // global vector loads over a full 8-DW LSC response.
+  AllowWideRetryLoads = !AllowVector8LoadStore && CGC->type == ShaderType::OPENCL_SHADER &&
+                        CGC->platform.supports8DWLSCMessage() && CGC->m_retryManager &&
+                        !CGC->m_retryManager->IsFirstTry() && CGC->m_retryManager->partialVRTSinks.count(F.getName().str()) &&
+                        !IGC_IS_FLAG_SET(EnableVector8LoadStore) && !IGC_GET_FLAG_VALUE(MaxLoadVectorSizeInBytes) &&
+                        !static_cast<OpenCLProgramContext *>(CGC)->m_InternalOptions.MaxLoadBytes;
 
   // If LdStCombining is on, no need to do memopt.
   const bool DisableMergeStore = (doLdStCombine(CGC) && IGC_IS_FLAG_ENABLED(DisableMergeStore));
@@ -1245,6 +1255,9 @@ bool MemOpt::mergeLoad(ALoadInst &LeadingLoad, MemRefListTy::iterator aMI, MemRe
         Out.push_back(C);
     } else {
       auto &Vec = ProfitVectorLengths[Bits];
+      if (AllowWideRetryLoads && Bits == 32 && TypeSizeInBits == Bits && getNumElements(LeadingLoadType) == 4 &&
+          LeadingLoad.getPointerAddressSpace() == ADDRESS_SPACE_GLOBAL)
+        Out.push_back(8);
       Out.append(Vec.begin(), Vec.end());
     }
   };

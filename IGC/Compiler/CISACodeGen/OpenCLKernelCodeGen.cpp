@@ -2709,6 +2709,9 @@ void CodeGen(OpenCLProgramContext *ctx) {
   // The skip set to avoid retry is not needed. Clear it and collect a new set
   // during retry compilation.
   ctx->m_retryManager->kernelSkip.clear();
+  // The retry's pre-RA scheduler needs the first attempt's per-kernel result.
+  if (!ctx->m_retryManager->IsFirstTry())
+    ctx->m_retryManager->partialVRTSinks.clear();
 #endif // ifndef VK_ONLY_IGC
 #endif // ifndef DX_ONLY_IGC
 }
