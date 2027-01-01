@@ -18,7 +18,7 @@ float __attribute__((overloadable)) __spirv_ocl_frexp(float x, __global int *exp
 
     *exp = ((as_int(x) & FLOAT_EXPONENT_MASK) >> FLOAT_MANTISSA_BITS) - (FLOAT_BIAS - (int)(1));
   } else if ((x == (float)(0.0f)) | __intel_relaxed_isinf(x) | __intel_relaxed_isnan(x)) {
-    temp = (x == (float)(0.0f)) ? (float)(0.0f) : x;
+    temp = x;
     *exp = 0;
   } else {
     int m = as_int(x) & FLOAT_MANTISSA_MASK;
@@ -129,7 +129,7 @@ float __attribute__((overloadable)) __spirv_ocl_frexp(float x, __private int *ex
 
     *exp = ((as_int(x) & FLOAT_EXPONENT_MASK) >> FLOAT_MANTISSA_BITS) - (FLOAT_BIAS - (int)(1));
   } else if ((x == (float)(0.0f)) | __intel_relaxed_isinf(x) | __intel_relaxed_isnan(x)) {
-    temp = (x == (float)(0.0f)) ? (float)(0.0f) : x;
+    temp = x;
     *exp = 0;
   } else {
     int m = as_int(x) & FLOAT_MANTISSA_MASK;
@@ -240,7 +240,7 @@ float __attribute__((overloadable)) __spirv_ocl_frexp(float x, __local int *exp)
 
     *exp = ((as_int(x) & FLOAT_EXPONENT_MASK) >> FLOAT_MANTISSA_BITS) - (FLOAT_BIAS - (int)(1));
   } else if ((x == (float)(0.0f)) | __intel_relaxed_isinf(x) | __intel_relaxed_isnan(x)) {
-    temp = (x == (float)(0.0f)) ? (float)(0.0f) : x;
+    temp = x;
     *exp = 0;
   } else {
     int m = as_int(x) & FLOAT_MANTISSA_MASK;
@@ -353,7 +353,7 @@ float __attribute__((overloadable)) __spirv_ocl_frexp(float x, __generic int *ex
 
     *exp = ((as_int(x) & FLOAT_EXPONENT_MASK) >> FLOAT_MANTISSA_BITS) - (FLOAT_BIAS - (int)(1));
   } else if ((x == (float)(0.0f)) | __intel_relaxed_isinf(x) | __intel_relaxed_isnan(x)) {
-    temp = (x == (float)(0.0f)) ? (float)(0.0f) : x;
+    temp = x;
     *exp = 0;
   } else {
     int m = as_int(x) & FLOAT_MANTISSA_MASK;
@@ -468,7 +468,7 @@ half __attribute__((overloadable)) __spirv_ocl_frexp(half x, __global int *exp) 
 
     *exp = ((as_short(x) & HALF_EXPONENT_MASK) >> HALF_MANTISSA_BITS) - (HALF_BIAS - (short)(1));
   } else if ((x == (half)(0.0f)) | __intel_relaxed_isinf(x) | __intel_relaxed_isnan(x)) {
-    temp = (x == (float)(0.0f)) ? (float)(0.0f) : x;
+    temp = x;
     *exp = 0;
   } else {
     short m = as_short(x) & HALF_MANTISSA_MASK;
@@ -579,7 +579,7 @@ half __attribute__((overloadable)) __spirv_ocl_frexp(half x, __private int *exp)
 
     *exp = ((as_short(x) & HALF_EXPONENT_MASK) >> HALF_MANTISSA_BITS) - (HALF_BIAS - (short)(1));
   } else if ((x == (half)(0.0f)) | __intel_relaxed_isinf(x) | __intel_relaxed_isnan(x)) {
-    temp = (x == (float)(0.0f)) ? (float)(0.0f) : x;
+    temp = x;
     *exp = 0;
   } else {
     short m = as_short(x) & HALF_MANTISSA_MASK;
@@ -690,7 +690,7 @@ half __attribute__((overloadable)) __spirv_ocl_frexp(half x, __local int *exp) {
 
     *exp = ((as_short(x) & HALF_EXPONENT_MASK) >> HALF_MANTISSA_BITS) - (HALF_BIAS - (short)(1));
   } else if ((x == (half)(0.0f)) | __intel_relaxed_isinf(x) | __intel_relaxed_isnan(x)) {
-    temp = (x == (float)(0.0f)) ? (float)(0.0f) : x;
+    temp = x;
     *exp = 0;
   } else {
     short m = as_short(x) & HALF_MANTISSA_MASK;
@@ -804,7 +804,7 @@ half __attribute__((overloadable)) __spirv_ocl_frexp(half x, __generic int *exp)
 
     *exp = ((as_short(x) & HALF_EXPONENT_MASK) >> HALF_MANTISSA_BITS) - (HALF_BIAS - (short)(1));
   } else if ((x == (half)(0.0f)) | __intel_relaxed_isinf(x) | __intel_relaxed_isnan(x)) {
-    temp = (x == (float)(0.0f)) ? (float)(0.0f) : x;
+    temp = x;
     *exp = 0;
   } else {
     short m = as_short(x) & HALF_MANTISSA_MASK;
@@ -918,7 +918,7 @@ double __attribute__((overloadable)) __spirv_ocl_frexp(double x, __global int *e
 
     *exp = ((as_long(x) & DOUBLE_EXPONENT_MASK) >> DOUBLE_MANTISSA_BITS) - (DOUBLE_BIAS - (long)(1));
   } else if ((x == 0.0) | __intel_relaxed_isinf(x) | __intel_relaxed_isnan(x)) {
-    temp = (x == 0.0) ? 0.0 : x;
+    temp = x;
     *exp = 0;
   } else {
     long m = as_long(x) & DOUBLE_MANTISSA_MASK;
@@ -1029,7 +1029,7 @@ double __attribute__((overloadable)) __spirv_ocl_frexp(double x, __private int *
 
     *exp = ((as_long(x) & DOUBLE_EXPONENT_MASK) >> DOUBLE_MANTISSA_BITS) - (DOUBLE_BIAS - (long)(1));
   } else if ((x == 0.0) | __intel_relaxed_isinf(x) | __intel_relaxed_isnan(x)) {
-    temp = (x == 0.0) ? 0.0 : x;
+    temp = x;
     *exp = 0;
   } else {
     long m = as_long(x) & DOUBLE_MANTISSA_MASK;
@@ -1140,7 +1140,7 @@ double __attribute__((overloadable)) __spirv_ocl_frexp(double x, __local int *ex
 
     *exp = ((as_long(x) & DOUBLE_EXPONENT_MASK) >> DOUBLE_MANTISSA_BITS) - (DOUBLE_BIAS - (long)(1));
   } else if ((x == 0.0) | __intel_relaxed_isinf(x) | __intel_relaxed_isnan(x)) {
-    temp = (x == 0.0) ? 0.0 : x;
+    temp = x;
     *exp = 0;
   } else {
     long m = as_long(x) & DOUBLE_MANTISSA_MASK;
@@ -1253,7 +1253,7 @@ double __attribute__((overloadable)) __spirv_ocl_frexp(double x, __generic int *
 
     *exp = ((as_long(x) & DOUBLE_EXPONENT_MASK) >> DOUBLE_MANTISSA_BITS) - (DOUBLE_BIAS - (long)(1));
   } else if ((x == 0.0) | __intel_relaxed_isinf(x) | __intel_relaxed_isnan(x)) {
-    temp = (x == 0.0) ? 0.0 : x;
+    temp = x;
     *exp = 0;
   } else {
     long m = as_long(x) & DOUBLE_MANTISSA_MASK;
